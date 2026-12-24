@@ -53,8 +53,8 @@ mod usage;
 
 pub use acp_program::{AcpProgram, FolderVariable, MAX_FOLDER_VARIABLES, NotAVariable};
 pub use agent::{
-    AgentStatus, AgentSummary, Effort, EffortSource, HarnessVersion, Mark, PermissionMode,
-    SessionUse, SignInWait, TaskProgress,
+    AgentStatus, AgentSummary, Effort, EffortSource, ForkSupport, HarnessVersion, Mark,
+    PermissionMode, SessionUse, SignInWait, TaskProgress,
 };
 pub use agent_option::{AgentOption, AgentOptionCategory, AgentOptionChoice, AgentOptionValue};
 pub use base64_bytes::{Base64, NotBase64};

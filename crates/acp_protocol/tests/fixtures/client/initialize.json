@@ -11,12 +11,17 @@
       },
       "terminal": false,
       "session": {
+        "compaction": {},
         "configOptions": {
           "boolean": {}
         }
       },
       "elicitation": {
         "form": {}
+      },
+      "subagents": {},
+      "_meta": {
+        "opencode/child-session-updates": true
       }
     },
     "clientInfo": {

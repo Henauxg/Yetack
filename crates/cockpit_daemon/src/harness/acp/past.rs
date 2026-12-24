@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use acp_protocol::SessionUpdate;
+use acp_protocol::{SessionId, SessionUpdate};
 use cockpit_protocol::{ItemBody, Timestamp, TranscriptItem};
 
 use crate::harness::acp::Reader;
@@ -25,8 +25,9 @@ impl Past {
         }
     }
 
-    pub(super) fn add(&mut self, update: SessionUpdate) {
-        self.reader.repeated(&mut self.past.view, update, no_time());
+    pub(super) fn add(&mut self, session: &SessionId, update: SessionUpdate) {
+        self.reader
+            .repeated(&mut self.past.view, session, update, no_time());
         self.past.trim();
     }
 

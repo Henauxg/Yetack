@@ -6,11 +6,11 @@ use crate::ids::SessionId;
 use crate::parse_error::ParseError;
 use crate::wire;
 
-/// The answer to `session/new`, `session/resume` and `session/load`.
+/// The answer to `session/new`, `session/resume`, `session/load` and `session/fork`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionAnswer {
-    /// Set for a new session alone.
+    /// Set for a new session and a fork alone.
     pub session_id: Option<SessionId>,
     #[serde(deserialize_with = "wire::readable_entries")]
     pub config_options: Vec<ConfigOption>,

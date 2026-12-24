@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::time::Duration;
 
 use cockpit_client::{Connection, InAppLink, Transport};
@@ -2334,6 +2335,49 @@ async fn the_status_of_the_mcp_servers_shows_without_a_prompt() {
             tools.iter().map(|tool| tool.calls).sum::<u32>() == 1
         })
         .await;
+}
+
+/// The app asks as soon as the user opens the list, which can be before Codex has a thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_asked_before_the_thread_opens_waits_for_it() {
+    let mut codex = Daemon::start().await;
+    let page = [mcp_server("tracker", "connected", json!({}))];
+    codex.write_home("mcp_servers.json", &json!([page]));
+    let opening = codex.folder("codex").join("opening.json");
+
+    for ends in [false, true] {
+        codex.write_home("opening.json", &json!("wait"));
+        codex.start_agent(codex.start_params(None)).await;
+        let (_, connection) = codex.running.as_ref().unwrap();
+        let requester = connection.requester().clone();
+        let agent = codex.agent;
+        let status = Request::AgentMcpStatus(AgentParams { agent });
+        let mut asked = pin!(requester.request(status));
+        // The daemon answers a request sent after it meanwhile.
+        let details = Request::AgentDetails(AgentParams { agent });
+        tokio::select! {
+            biased;
+            early = &mut asked => panic!("answered before the thread opens: {early:?}"),
+            details = codex.ask(details) => assert!(details.is_ok(), "{details:?}"),
+        }
+
+        if ends {
+            codex.write_home("opening.json", &json!("exit"));
+        } else {
+            std::fs::remove_file(&opening).unwrap();
+        }
+        let answer = tokio::time::timeout(WAIT, asked).await.unwrap();
+
+        match answer {
+            Ok(ResponseBody::McpServers { servers }) if !ends => {
+                assert_eq!(servers[0].name, "tracker");
+            }
+            Err(cockpit_client::RequestError::Failed(error)) if ends => {
+                assert_eq!(error.code, ErrorCode::AgentExited);
+            }
+            other => panic!("{ends}: {other:?}"),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

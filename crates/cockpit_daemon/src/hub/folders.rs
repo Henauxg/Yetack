@@ -9,6 +9,10 @@
 //! Codex keeps the threads of all folders together: within a profile a move copies nothing, and
 //! Codex forks the thread itself ([`ProfileThreads`]), before the fork's agent starts.
 //!
+//! So does the program of an ACP profile ([`acp::helper`]), in the conversation's own folder and
+//! profile alone. Its agents do not move: a program may take a conversation up in another folder,
+//! and go on working in the old one.
+//!
 //! A move goes stop, copy, start, then set the original aside. Until the agent's program answers
 //! in the new place, a failure takes the agent back to the old one, whose files are untouched.
 
@@ -26,6 +30,8 @@ use cockpit_protocol::{
 use tokio::sync::mpsc;
 use tokio::time;
 
+use crate::harness::ChosenOption;
+use crate::harness::acp::{self, AcpCommand};
 use crate::harness::claude::InterruptedTurn;
 use crate::harness::codex::copy_record::{self, CopyRecord, RecordedCopy};
 use crate::harness::codex::thread_files;
@@ -53,6 +59,11 @@ pub(super) const USED_HERE: &str = "another agent has the conversation there";
 /// Why a conversation does not go to a profile of another program.
 pub(super) const OTHER_PROGRAM: &str =
     "this conversation belongs to another program than the profile's";
+/// Why an ACP agent does not move.
+const ACP_STAYS: &str = "Yetack does not move an ACP agent: its program may take the conversation up in the new folder, and go on working in the old one";
+/// Why a fork of an ACP agent goes nowhere else.
+const ACP_FORKS_HERE: &str =
+    "an ACP agent's program forks a conversation only in its own folder and profile";
 /// The least time between two progresses of a copy.
 const PROGRESS_SPACING: Duration = Duration::from_millis(250);
 /// How long Codex and the files of a thread may take for a fork or a move on this machine, which
@@ -175,6 +186,7 @@ pub(crate) struct ForkOf {
     model: Option<String>,
     effort: Option<Effort>,
     mode: Option<PermissionMode>,
+    options: Vec<ChosenOption>,
     plan: MovePlan,
 }
 
@@ -209,6 +221,8 @@ pub(crate) enum ForkCopied {
     },
     /// Codex has made the fork already.
     Thread(SessionId),
+    /// The program of an ACP profile has made the fork already.
+    Session(SessionId),
 }
 
 /// Another agent that needs a session's file in a Claude Code project, which a copy of the
@@ -544,10 +558,9 @@ impl Hub {
     pub(super) fn fork_to(&mut self, target: Target, folder: PathBuf, reply: Reply) {
         let prepared = self.fork_of(target, folder).and_then(|fork| {
             let work = match fork.from.harness {
+                HarnessKind::ClaudeCode => self.copy_for_fork(&fork, target.memory)?,
                 HarnessKind::Codex => self.fork_thread(&fork)?,
-                HarnessKind::ClaudeCode | HarnessKind::Acp => {
-                    self.copy_for_fork(&fork, target.memory)?
-                }
+                HarnessKind::Acp => self.fork_session(&fork)?,
             };
             Ok((fork, work))
         });
@@ -635,6 +648,27 @@ impl Hub {
         )))
     }
 
+    /// Has the program of the ACP profile fork the session, in a run of its own that ends before
+    /// the fork's agent starts. The copy stays among the program's past sessions when that agent
+    /// does not start.
+    fn fork_session(&self, fork: &ForkOf) -> Result<Work<ForkCopied>, ErrorBody> {
+        let folder = fork.to.folder.clone();
+        let command = AcpCommand {
+            folder: folder.clone(),
+            ..self.acp_helper_command(&self.profile(fork.to.profile)?)?
+        };
+        let session = fork.session.clone();
+        let probes = Arc::clone(&self.harness_probes);
+        Ok(Box::pin(async move {
+            let permit = probes.acquire_owned().await;
+            let _permit = permit.map_err(|_| errors::stopping().message)?;
+            let forked = acp::helper::fork_session(command, &session, folder).await;
+            forked
+                .map(ForkCopied::Session)
+                .map_err(|error| error.to_string())
+        }))
+    }
+
     /// Copies a thread and its ancestors to the profile it moves to.
     fn move_thread(
         &self,
@@ -707,10 +741,6 @@ impl Hub {
         folder: PathBuf,
         profile: Option<ProfileId>,
     ) -> Result<Place, ErrorBody> {
-        if from.harness == HarnessKind::Acp {
-            let refused = "Yetack does not fork or move an ACP agent yet";
-            return Err(errors::unsupported(refused.to_owned()));
-        }
         let profile = profile.unwrap_or(from.profile);
         let harness = self.profile(profile)?.harness;
         if harness != from.harness {
@@ -758,6 +788,9 @@ impl Hub {
             .ok_or_else(|| errors::no_session(id))?;
         let from = Place::of(record);
         let to = self.place_for(&from, folder, target.profile)?;
+        if from.harness == HarnessKind::Acp && to != from {
+            return Err(errors::unsupported(ACP_FORKS_HERE.to_owned()));
+        }
         // Its session file is the one it copies: copied into another project, it would replace
         // the session file there, its source's own once the source has left.
         if record.resume_as == ResumeAs::Fork && !to.shares_files(&from) {
@@ -766,9 +799,9 @@ impl Hub {
                     .to_owned(),
             ));
         }
-        // Codex forks a thread in its own profile as often as asked.
-        let shares_threads = to.harness == HarnessKind::Codex && to.shares_files(&from);
-        if !shares_threads && let Some(user) = self.file_user(&session, &to, Some(id)) {
+        // The other programs fork a conversation in its own profile as often as asked.
+        let forks_in_place = to.harness != HarnessKind::ClaudeCode && to.shares_files(&from);
+        if !forks_in_place && let Some(user) = self.file_user(&session, &to, Some(id)) {
             let refused = user.refuses_fork(to.harness);
             return Err(errors::invalid(refused.to_owned()));
         }
@@ -796,12 +829,13 @@ impl Hub {
             model: record.model.clone(),
             effort: record.effort,
             mode: record.mode,
+            options: record.options.clone(),
             plan,
         })
     }
 
     /// The session is in the fork's place: the fork starts there, and goes on top of the list
-    /// once `claude` runs.
+    /// once its program runs.
     pub(super) fn fork_copied(
         &mut self,
         mut fork: ForkOf,
@@ -817,23 +851,34 @@ impl Hub {
                 return respond(reply, Err(cannot("fork the conversation", error)));
             }
         };
-        let (session, past, placed) = match copied {
+        let (session, past, placed, resume_as) = match copied {
             ForkCopied::Claude { past, placed } => {
                 // A fork into its source's own project copies the session's file when it is in
                 // another project.
                 if placed.is_some() {
                     fork.plan.add(MoveStep::Copy);
                 }
-                (fork.session, past, placed.map(PlacedSession::Claude))
+                let placed = placed.map(PlacedSession::Claude);
+                (fork.session, past, placed, ResumeAs::Fork)
             }
             ForkCopied::Thread(thread) => (
                 thread,
                 SessionPast::kept_by_program(),
                 Some(PlacedSession::ForkedThread),
+                ResumeAs::Same,
             ),
+            ForkCopied::Session(session) => {
+                if self.file_user(&session, &fork.to, None).is_some() {
+                    let error = "its program gave the fork the conversation of another agent";
+                    let error = cannot("fork the conversation", error.to_owned());
+                    return respond(reply, Err(error));
+                }
+                let past = SessionPast::kept_by_program();
+                (session, past, None, ResumeAs::Same)
+            }
         };
         self.report(&fork.plan, MoveStep::Start);
-        let has_own_session = matches!(placed, Some(PlacedSession::ForkedThread));
+        let has_own_session = resume_as == ResumeAs::Same;
         let copy = placed.map(|placed| PlacedCopy {
             there: Clearing {
                 session: session.clone(),
@@ -857,15 +902,11 @@ impl Hub {
             profile: fork.to.profile,
             harness: fork.to.harness,
             mark: Mark::Unmarked,
-            resume_as: if has_own_session {
-                ResumeAs::Same
-            } else {
-                ResumeAs::Fork
-            },
+            resume_as,
             task: None,
             named: has_own_session,
             taken_up: has_own_session.then_some(TakenUp::ToShow),
-            options: Vec::new(),
+            options: fork.options,
         };
         self.start_new_agent(record, Some(past.items), Opening::Fork(copy), reply);
     }
@@ -946,6 +987,9 @@ impl Hub {
             return Err(errors::agent_working(id));
         }
         let from = Place::of(&agent.record);
+        if from.harness == HarnessKind::Acp {
+            return Err(errors::unsupported(ACP_STAYS.to_owned()));
+        }
         let to = self.place_for(&from, folder, target.profile)?;
         if let Some(user) = self.file_user(session, &to, Some(id)) {
             let refused = user.refuses_move(to.harness);

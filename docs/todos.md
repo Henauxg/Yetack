@@ -37,19 +37,16 @@ Ideas and fixes noted for later. None of them is planned yet.
   - The open button under a failed read (`pdf_files.rs`) shows for any failure of a `.pdf` on this computer, and opens the path asked for. When the daemon found the file by a bare name and refused it for its size, that path may name no file. The daemon's error would need to say which file it found and that it was too large (a protocol change).
 - **Notes on an agent.** A short Markdown note per agent session, which the user writes and edits by hand: what the agent is for, what to check next. Open question: whether the agent can read the note too, or write to it.
 - **Agents of the Agent Client Protocol** (opencode, Qwen Code, Gemini CLI, goose and others). They work in both apps. opencode 2.6.7 ran in the desktop app against a scripted model server. Not tried: a real model, another program, a real phone.
-  - To do, once a program in use needs it: the default values and the limits of a form's fields, such as a maximum length. The daemon ignores both, so the card starts empty, and the program itself has to refuse a value outside its limits.
+  - To do, once a program in use needs it: the pattern and the format of a form's text field, such as an email address. The daemon checks neither, so the program itself has to refuse such a text.
   - To decide: the exact sign-in command of each program, such as `opencode acp --login`. Today the profile's page shows the command that opens the program, to sign in there.
-  - To decide: what a profile keeps when its command becomes another known program's. Today it keeps the old program's folder variables, no screen edits them, and the new program uses its own folder without a word. Recommended: take those of the new program.
-  - To decide: whether "Compact conversation" shows only when the program lists `/compact`. Today the others get it as text. Recommended: yes.
-  - To decide: whether "Allow once" hides when a program does not offer it. Today the button answers with an error on the card. It takes a field in the protocol. Recommended: yes.
-  - To decide: whether an approval shows the raw parameters of a command that comes without its text. Today it shows only the program's title for it. Recommended: yes, as for a file's change without its lines.
   - To decide: a filter, or groups by provider, for a long list of models. opencode lists about ten hosted models without a login.
   - `yetack profile change` cannot change a profile's command: only the protocol can.
 - **Profiles for a local model server**, for Claude Code and Codex: the server's address on the profile, and the model of each agent from the server's list. To decide whether they are still wanted: opencode and others reach such a server through their own settings.
 - **Known limits of the Agent Client Protocol's agents**:
   - A program that tells its options only after the session opened loses the choices made at the start.
   - A cost told after the turn's answer counts in the next turn, and is lost at a `/clear`.
-  - A stop between two turns leaves an open question open.
+  - An agent that goes on by itself between two turns, as when a subagent reports, shows as idle: the program does not say when it is done. So the apps offer Stop then only while it asks something.
+  - A program that answers a stopped prompt as if it had ended well leaves its question on the screen, although the daemon has answered it.
   - A program that tells its session's cost only after a turn loses the first turn's cost after each start of an agent made from a past session.
   - A closed agent whose program can neither resume nor repeat a session comes back without its conversation, and stops with the reason.
   - A `/clear` the program never answers shows the agent as working until the user stops it.
@@ -58,6 +55,12 @@ Ideas and fixes noted for later. None of them is planned yet.
   - The apps know a program by any word of its command, so a folder named `goose` gives the profile goose's name and logo.
   - The list of agents to move or fork says "an ACP agent" in place of the program's name, and the new agent page shows a copied agent's model by its id.
   - A command the daemon refuses is called a "Claude command" in the error, whatever the program.
+  - A fork whose agent does not start, or whose daemon stops meanwhile, stays among the program's past sessions. Left on purpose: the user can still resume it from there.
+  - The daemon hears nothing of a subagent that a session had before its program started again, unless the program tells of it anew.
+  - A stop leaves the subagents to the program, and the agent map has no Stop for one.
+  - The message of a denied approval goes to the agent, also when one of its subagents asked. Left on purpose: the protocol has no way to write to a subagent.
+  - A form that opencode shows for a subagent shows as the agent's own, since it names no subagent. Its text begins with the subagent's title.
+  - A form that asks for more choices than it has options can only be declined.
 - **Codex's sandbox on Windows.** Codex limits what an agent's commands may touch with a sandbox of its own, which is off on a new Windows install. It then falls back to read only without a word, so the "Work in the folder" mode asks before every command. `-c windows.sandbox="unelevated"` turns it on for one process, without administrator rights, but Codex then leaves a permission entry for an identity of its own on the project's folder and on the user's temp folder. To decide: turn it on for the user, offer it, or say in the app that the mode is read only. Until then "Auto review" is the default mode, which asks nothing either way: a Codex reviewer answers each approval, which took 2 to 3 seconds per command.
 - **What Codex agents lack beside Claude Code's.**
   - A fork from an earlier message of the conversation.
@@ -70,7 +73,7 @@ Ideas and fixes noted for later. None of them is planned yet.
   - A very deep chain of forks may not reach another machine: the copy has 2 minutes there, and Codex reads each ancestor in turn, of at most 64. The copy then fails, and the agent stays where it was.
   - A daemon that stops while it writes a copy leaves a file named `yetack-partial-…` in the profile's sessions folder, which blocks nothing.
   - A daemon that stops between taking a conversation out of Codex's archive and replacing it leaves that conversation among the past sessions.
-- **Moving an ACP agent** to another folder, put off. By its source, goose alone can do it. opencode and Qwen Code accept some folders, then go on in the old one without a word. No program moves a conversation to another profile or machine. The daemon refuses each.
+- **Moving an ACP agent** to another folder, put off. By its source, goose alone can do it. opencode and Qwen Code accept some folders, then go on in the old one without a word. No program moves a conversation to another profile or machine. goose was never run: to check with the real one first, with the folder its list of sessions gives after the move. The daemon refuses each move until then.
 - **An idle Codex agent keeps its old login.** After a sign-in, the daemon restarts the agents that wait for one. An idle agent that has not failed yet, such as one started before the sign-in and never prompted, may still fail its next turn, and the profile then needs another sign-in or the agent a restart. To check with the real Codex: whether it reads `auth.json` again by itself. If not, restart every idle Codex agent of the profile.
 - **A code that another device replaced stays on screen.** When a second device starts or cancels a sign-in by code to the same profile, the first one keeps the dead code with "Waiting for your sign-in", since the daemon says nothing of a sign-in given up. To do: send `ProfileSignInEnded` with a reason.
 - **Copy profiles leaves the letters behind.** "Copy to another machine" copies a profile's color, and not the letters chosen for its badge.

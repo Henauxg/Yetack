@@ -404,6 +404,36 @@ pub(super) fn commands_request(state: &mut AppState, agent: AgentId) -> Option<O
     })
 }
 
+/// The agent's program lists `commands`. In the menu the user has open, the highlight stays on
+/// its entry, since a command that arrives can bring a row above it. Typing's own highlight stays
+/// on the best match.
+pub(super) fn commands_arrived(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    agent: AgentId,
+    commands: Vec<SlashCommand>,
+) {
+    let highlighted = drafts.palette.highlighted;
+    let best_match =
+        state.ui.popover == Some(Popover::Palette(PaletteOrigin::Typed)) && highlighted == 0;
+    let kept = if state.ui.selected == Some(agent) && !best_match {
+        let entries = open_palette_entries(state, drafts, agent);
+        entries.get(highlighted).copied().map(MenuPick::from)
+    } else {
+        None
+    };
+    if let Some(entry) = state.agents.get_mut(&agent) {
+        entry.commands = commands;
+    }
+    if let Some(kept) = kept {
+        let entries = open_palette_entries(state, drafts, agent);
+        let moved_to = entries
+            .into_iter()
+            .position(|entry| MenuPick::from(entry) == kept);
+        drafts.palette.highlighted = moved_to.unwrap_or_default();
+    }
+}
+
 /// How the palette's query picks commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandMatch {
@@ -705,8 +735,7 @@ pub fn palette_entries<'entry>(
 ) -> Vec<PaletteEntry<'entry>> {
     let mut entries = Vec::new();
     if origin == PaletteOrigin::Button {
-        let harness = entry.summary.harness;
-        entries.extend(matching_actions(MenuAction::VARIANTS, harness, query));
+        entries.extend(matching_actions(MenuAction::VARIANTS, entry, query));
     }
     let reloads = reload::offered(state, entry.id());
     entries.extend(command_entries(&entry.commands, &reloads, query, how));
@@ -714,17 +743,28 @@ pub fn palette_entries<'entry>(
 }
 
 /// The actions among `actions` that match the menu's `query`, in their order. An ACP agent has no
-/// row for the app's settings: its program's own have their menus beside the prompt.
+/// row for the app's settings: its program's own have their menus beside the prompt. It has one to
+/// compact the conversation only when its program lists the command, since another would take it for
+/// a text.
 pub fn matching_actions<'command>(
     actions: &[MenuAction],
-    harness: HarnessKind,
+    entry: &AgentEntry,
     query: &str,
 ) -> Vec<PaletteEntry<'command>> {
     let query = query.trim().to_lowercase();
+    let harness = entry.summary.harness;
+    let compacts = entry
+        .commands
+        .iter()
+        .any(|command| command.name == COMPACT_COMMAND);
+    let offered = |action: &MenuAction| match action {
+        MenuAction::CompactConversation => compacts,
+        action => !action.is_setting(),
+    };
     actions
         .iter()
         .copied()
-        .filter(|action| harness != HarnessKind::Acp || !action.is_setting())
+        .filter(|action| harness != HarnessKind::Acp || offered(action))
         .filter(|action| action.matches(harness, &query))
         .map(PaletteEntry::Action)
         .collect()
@@ -1579,36 +1619,32 @@ fn question_draft<'drafts>(
     drafts: &'drafts mut Drafts,
     question: &Question,
 ) -> &'drafts mut QuestionDraft {
-    let count = question.questions.len();
-    let draft = drafts
-        .questions
-        .entry(question.pending.clone())
-        .or_default();
-    draft.picks.resize_with(count, BTreeSet::new);
-    draft.other.resize_with(count, String::new);
-    draft
+    let draft = drafts.questions.entry(question.pending.clone());
+    draft.or_insert_with(|| QuestionDraft::untouched(question))
 }
 
 /// Picks an option. In a single-choice question, a pick replaces the previous one, and picking the
-/// same option again clears it. A new pick shows the next question. In a multiple-choice question,
-/// a pick toggles.
+/// same option again clears it, but the first pick of the proposed option keeps it. A new pick, or
+/// one that keeps, shows the next question. In a multiple-choice question, a pick toggles.
 pub fn pick_option(drafts: &mut Drafts, question: &Question, asked: usize, option: usize) {
     let Some(selection) = question.questions.get(asked).map(|asked| asked.selection) else {
         return;
     };
+    let single = selection == Selection::Single;
     let draft = question_draft(drafts, question);
+    let keeps_proposed = draft.first_pick(asked) && single;
     let Some(picks) = draft.picks.get_mut(asked) else {
         return;
     };
-    if picks.remove(&option) {
+    if picks.remove(&option) && !keeps_proposed {
         return;
     }
-    if selection == Selection::Single {
+    if single {
         picks.clear();
     }
     picks.insert(option);
-    if selection == Selection::Single && asked + 1 < question.questions.len() {
-        draft.shown = asked + 1;
+    if single && asked + 1 < question.questions.len() {
+        draft.show(asked + 1);
     }
 }
 
@@ -1631,29 +1667,42 @@ pub fn set_other_answer(drafts: &mut Drafts, question: &Question, asked: usize, 
 }
 
 /// The question on screen: the draft's, within the card's questions.
-pub fn shown_question(question: &Question, draft: Option<&QuestionDraft>) -> usize {
-    let shown = draft.map_or(0, |draft| draft.shown);
-    shown.min(question.questions.len().saturating_sub(1))
+pub fn shown_question(question: &Question, draft: &QuestionDraft) -> usize {
+    draft.shown.min(question.questions.len().saturating_sub(1))
 }
 
 /// Shows the question at `asked`, as a click on its tab does.
 pub fn show_question(drafts: &mut Drafts, question: &Question, asked: usize) {
     if asked < question.questions.len() {
-        question_draft(drafts, question).shown = asked;
+        question_draft(drafts, question).show(asked);
     }
 }
 
-/// The next question without an answer after the one on screen. After the last question, the
-/// search goes on from the first, for the questions that need an answer.
-pub fn next_unanswered(question: &Question, draft: Option<&QuestionDraft>) -> Option<usize> {
+/// The first question after the one on screen that `stops` holds for, given its index and whether
+/// it lacks an answer. After the last question, the search goes on from the first, where an optional
+/// question does not count as lacking one.
+fn next_where(
+    question: &Question,
+    draft: &QuestionDraft,
+    stops: impl Fn(usize, bool) -> bool,
+) -> Option<usize> {
     let shown = shown_question(question, draft);
-    let unanswered = |asked: usize| !draft.is_some_and(|draft| draft.has_answer(asked));
+    let unanswered = |asked: usize| !draft.has_answer(asked);
     let needs_one = |asked: usize| {
         let asked = question.questions.get(asked);
         asked.is_some_and(|asked| asked.requirement == Requirement::Required)
     };
-    let after = (shown + 1..question.questions.len()).find(|&asked| unanswered(asked));
-    after.or_else(|| (0..shown).find(|&asked| needs_one(asked) && unanswered(asked)))
+    let after =
+        (shown + 1..question.questions.len()).find(|&asked| stops(asked, unanswered(asked)));
+    after.or_else(|| (0..shown).find(|&asked| stops(asked, needs_one(asked) && unanswered(asked))))
+}
+
+/// The question the phone's "Next" shows: the next one without an answer, else the one after the
+/// question on screen.
+pub fn next_question(question: &Question, draft: &QuestionDraft) -> Option<usize> {
+    let after = shown_question(question, draft) + 1;
+    next_where(question, draft, |_, unanswered| unanswered)
+        .or_else(|| (after < question.questions.len()).then_some(after))
 }
 
 /// What Enter does on a question card.
@@ -1664,10 +1713,12 @@ pub enum QuestionEnter {
     Show(usize),
 }
 
-/// Enter goes to the next question without an answer, and sends once there is none. It never
-/// sends a card without any answer: only its button does.
-pub fn question_enter(question: &Question, draft: Option<&QuestionDraft>) -> Option<QuestionEnter> {
-    if let Some(next) = next_unanswered(question, draft) {
+/// Enter goes to the next question that lacks an answer or was not on screen yet, and sends once
+/// there is none: a proposed answer does not go unread. It never sends a card without any answer:
+/// only its button does.
+pub fn question_enter(question: &Question, draft: &QuestionDraft) -> Option<QuestionEnter> {
+    let stops = |asked: usize, unanswered: bool| unanswered || !draft.was_shown(asked);
+    if let Some(next) = next_where(question, draft, stops) {
         return Some(QuestionEnter::Show(next));
     }
     let answers = question_answers(question, draft)?;
@@ -1677,12 +1728,7 @@ pub fn question_enter(question: &Question, draft: Option<&QuestionDraft>) -> Opt
 
 /// One answer per question, or `None` while a question that needs one has neither a pick nor an
 /// "Other" text. A single-choice question with a pick sends the pick alone.
-pub fn question_answers(
-    question: &Question,
-    draft: Option<&QuestionDraft>,
-) -> Option<Vec<QuestionAnswer>> {
-    let none = QuestionDraft::default();
-    let draft = draft.unwrap_or(&none);
+pub fn question_answers(question: &Question, draft: &QuestionDraft) -> Option<Vec<QuestionAnswer>> {
     let mut answers = Vec::with_capacity(question.questions.len());
     for (index, asked) in question.questions.iter().enumerate() {
         let picks = draft.picks.get(index);
@@ -1730,7 +1776,7 @@ pub fn submit_question(
     else {
         return Vec::new();
     };
-    let Some(answers) = question_answers(question, drafts.questions.get(&question.pending)) else {
+    let Some(answers) = question_answers(question, &drafts.question(question)) else {
         return Vec::new();
     };
     answer(
@@ -1763,7 +1809,8 @@ pub fn enter_on_question(
         .agents
         .get(&agent)
         .and_then(|entry| waiting_question(entry, item))?;
-    match question_enter(question, drafts.questions.get(&question.pending))? {
+    let enter = question_enter(question, &drafts.question(question))?;
+    match enter {
         QuestionEnter::Send => Some(submit_question(state, drafts, agent, item)),
         QuestionEnter::Show(next) => {
             show_question(drafts, question, next);
@@ -1787,7 +1834,7 @@ pub fn step_question(
     else {
         return;
     };
-    let shown = shown_question(question, drafts.questions.get(&question.pending));
+    let shown = shown_question(question, &drafts.question(question));
     let next = match step {
         Step::Next => shown.checked_add(1),
         Step::Previous => shown.checked_sub(1),
@@ -1812,7 +1859,7 @@ pub fn pick_by_number(
     else {
         return;
     };
-    let asked = shown_question(question, drafts.questions.get(&question.pending));
+    let asked = shown_question(question, &drafts.question(question));
     if let Some(option) = number.checked_sub(1) {
         let exists = question
             .questions
@@ -4112,6 +4159,48 @@ mod tests {
         assert_eq!(state.agents[&agent()].commands.len(), 1);
     }
 
+    /// The commands of an ACP program arrive after the menu opened, and bring the row that compacts
+    /// the conversation: Enter still picks the row the highlight was on.
+    #[test]
+    fn the_highlight_stays_on_its_row_when_the_commands_arrive() {
+        let mut state = acp_state("example-agent acp", vec![summary(AGENT, AgentStatus::Idle)]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        state.ui.selected = Some(agent());
+        with_commands(&mut state, Vec::new());
+        let mut drafts = Drafts::default();
+        let highlighted = |state: &AppState, drafts: &Drafts| {
+            let entries = open_palette_entries(state, drafts, agent());
+            entries
+                .get(drafts.palette.highlighted)
+                .copied()
+                .map(MenuPick::from)
+        };
+        let export = Some(MenuPick::Action(MenuAction::ExportConversation));
+        toggle_palette(&mut state, &mut drafts, agent());
+        let row = open_palette_entries(&state, &drafts, agent())
+            .into_iter()
+            .position(|entry| Some(MenuPick::from(entry)) == export);
+        palette_point(
+            &state,
+            &mut drafts,
+            agent(),
+            row.expect("a row that exports"),
+        );
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentCommands,
+            Purpose::Commands { agent: agent() },
+            Ok(ResponseBody::Commands {
+                commands: vec![command(COMPACT_COMMAND, "")],
+            }),
+            MACHINE,
+        );
+
+        assert_eq!(highlighted(&state, &drafts), export);
+    }
+
     /// Appends a notice with the id `id` to the agent's transcript.
     fn append_notice(state: &mut AppState, id: u32) {
         if let Some(entry) = state.agents.get_mut(&agent()) {
@@ -6086,12 +6175,33 @@ mod tests {
     #[test]
     fn the_menus_filter_finds_a_level_that_codex_alone_has() {
         let shows_effort = |harness| {
-            let entries = matching_actions(MenuAction::VARIANTS, harness, "ultra");
+            let mut summary = summary(1, AgentStatus::Idle);
+            summary.harness = harness;
+            let entry = AgentEntry::new(summary);
+            let entries = matching_actions(MenuAction::VARIANTS, &entry, "ultra");
             entries.contains(&PaletteEntry::Action(MenuAction::Effort))
         };
 
         assert!(shows_effort(HarnessKind::Codex));
         assert!(!shows_effort(HarnessKind::ClaudeCode));
+    }
+
+    #[test]
+    fn an_acp_agent_compacts_only_when_its_program_lists_the_command() {
+        let compacts = |harness, commands: &[&str]| {
+            let mut summary = summary(1, AgentStatus::Idle);
+            summary.harness = harness;
+            let mut entry = AgentEntry::new(summary);
+            entry.commands = commands.iter().map(|name| command(name, "")).collect();
+            let entries = matching_actions(MenuAction::VARIANTS, &entry, "");
+            entries.contains(&PaletteEntry::Action(MenuAction::CompactConversation))
+        };
+
+        assert!(compacts(HarnessKind::Acp, &["review", "compact"]));
+        assert!(!compacts(HarnessKind::Acp, &["review", "compact-notes"]));
+        assert!(!compacts(HarnessKind::Acp, &[]));
+        assert!(compacts(HarnessKind::ClaudeCode, &[]));
+        assert!(compacts(HarnessKind::Codex, &[]));
     }
 
     /// The app does not know this agent's models, and Codex would fail each turn on one of Claude.
@@ -6379,7 +6489,7 @@ mod tests {
         pick_option(&mut drafts, &question, 0, 0);
         pick_option(&mut drafts, &question, 0, 2);
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         assert_eq!(
             answers,
             Some(vec![QuestionAnswer {
@@ -6399,7 +6509,7 @@ mod tests {
         pick_option(&mut drafts, &question, 0, 0);
         set_other_answer(&mut drafts, &question, 0, " Ask the owner ".to_owned());
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         assert_eq!(
             answers,
             Some(vec![QuestionAnswer {
@@ -6462,7 +6572,7 @@ mod tests {
     }
 
     fn shown(drafts: &Drafts, question: &Question) -> usize {
-        shown_question(question, drafts.questions.get(&question.pending))
+        shown_question(question, &drafts.question(question))
     }
 
     #[test]
@@ -6481,7 +6591,7 @@ mod tests {
         pick_by_number(&state, &mut drafts, agent(), item, 1);
         assert_eq!(shown(&drafts, &question), 2);
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         let picked: Vec<Vec<String>> = answers
             .unwrap()
             .into_iter()
@@ -6548,13 +6658,173 @@ mod tests {
         pick_option(&mut drafts, &question, 1, 0);
         assert_eq!(enter(&mut drafts), (Some(1), 2), "the first stays empty");
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         let empty: Vec<bool> = answers
             .unwrap()
             .iter()
             .map(QuestionAnswer::is_empty)
             .collect();
         assert_eq!(empty, [true, false, true]);
+    }
+
+    #[test]
+    fn a_card_starts_with_what_its_program_proposes_and_sends_it() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let drafts = Drafts::default();
+        let proposed = |selected: &[&str], other: Option<&str>| QuestionAnswer {
+            selected: selected.iter().map(|&label| label.to_owned()).collect(),
+            other: other.map(str::to_owned),
+        };
+        let mut question = three_questions();
+        question.questions[0].default_answer = Some(proposed(&["Rewrite"], None));
+        question.questions[1].default_answer = Some(proposed(&[], Some("Ask the owner")));
+        question.questions[2].default_answer = Some(proposed(&["Keep", "Drop"], Some("Later")));
+        let item = with_question(&mut state, question.clone());
+
+        let pressed = submit_question(&state, &drafts, agent(), item);
+
+        let answer = Answer::Question {
+            answers: vec![
+                proposed(&["Rewrite"], None),
+                proposed(&[], Some("Ask the owner")),
+                proposed(&["Keep", "Drop"], Some("Later")),
+            ],
+        };
+        assert!(matches!(
+            pressed.as_slice(),
+            [Outgoing { request: Request::AgentAnswer(params), .. }]
+                if params.answer == answer
+        ));
+    }
+
+    /// Three questions, each with an answer its program proposes.
+    fn three_proposals() -> Question {
+        let mut question = three_questions();
+        for asked in &mut question.questions {
+            asked.default_answer = Some(QuestionAnswer {
+                selected: vec!["Rewrite".to_owned()],
+                other: None,
+            });
+        }
+        question
+    }
+
+    #[test]
+    fn enter_shows_every_question_before_it_sends_proposed_answers() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let question = three_proposals();
+        let item = with_question(&mut state, question.clone());
+        let enter = |drafts: &mut Drafts| {
+            let sent = enter_on_question(&state, drafts, agent(), item);
+            (
+                sent.map(|requests| requests.len()),
+                shown(drafts, &question),
+            )
+        };
+
+        let mut in_order = Drafts::default();
+        assert_eq!(enter(&mut in_order), (Some(0), 1));
+        assert_eq!(enter(&mut in_order), (Some(0), 2));
+        show_question(&mut in_order, &question, 0);
+        assert_eq!(enter(&mut in_order), (Some(1), 0), "all were shown");
+
+        let mut from_the_last = Drafts::default();
+        show_question(&mut from_the_last, &question, 2);
+        assert_eq!(enter(&mut from_the_last), (Some(0), 1), "round the end");
+        assert_eq!(enter(&mut from_the_last), (Some(1), 1));
+    }
+
+    #[test]
+    fn the_first_pick_of_a_proposed_option_keeps_it_and_moves_on() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut drafts = Drafts::default();
+        let question = three_proposals();
+        let item = with_question(&mut state, question.clone());
+        let picks = |drafts: &Drafts, asked: usize| drafts.question(&question).picks[asked].clone();
+
+        pick_by_number(&state, &mut drafts, agent(), item, 2);
+        assert_eq!(picks(&drafts, 0), BTreeSet::from([1]));
+        assert_eq!(shown(&drafts, &question), 1);
+        pick_option(&mut drafts, &question, 0, 1);
+        assert_eq!(picks(&drafts, 0), BTreeSet::new(), "the second clears it");
+
+        pick_option(&mut drafts, &question, 1, 0);
+        pick_option(&mut drafts, &question, 1, 1);
+        pick_option(&mut drafts, &question, 1, 1);
+        assert_eq!(picks(&drafts, 1), BTreeSet::new(), "picked by the user");
+
+        pick_option(&mut drafts, &question, 2, 1);
+        assert_eq!(picks(&drafts, 2), BTreeSet::new(), "any choice toggles");
+    }
+
+    #[test]
+    fn next_goes_past_answered_questions_and_else_to_the_one_after() {
+        let mut drafts = Drafts::default();
+        let mut question = three_proposals();
+        let next = |drafts: &Drafts, question: &Question| {
+            next_question(question, &drafts.question(question))
+        };
+
+        assert_eq!(next(&drafts, &question), Some(1), "all have an answer");
+        show_question(&mut drafts, &question, 2);
+        assert_eq!(next(&drafts, &question), None);
+
+        question.pending = PendingId::new("request-8".to_owned());
+        question.questions[2].default_answer = None;
+        assert_eq!(next(&drafts, &question), Some(2));
+    }
+
+    #[test]
+    fn what_the_user_changes_leaves_the_other_defaults() {
+        let mut drafts = Drafts::default();
+        let mut question = three_questions();
+        for asked in &mut question.questions {
+            asked.requirement = Requirement::Optional;
+            asked.default_answer = Some(QuestionAnswer {
+                selected: vec!["Keep".to_owned()],
+                other: None,
+            });
+        }
+
+        pick_option(&mut drafts, &question, 0, 0);
+        pick_option(&mut drafts, &question, 0, 0);
+        set_other_answer(&mut drafts, &question, 1, "Ask the owner".to_owned());
+
+        let answers = question_answers(&question, &drafts.question(&question)).unwrap();
+        let given: Vec<(&[String], Option<&str>)> = answers
+            .iter()
+            .map(|answer| (answer.selected.as_slice(), answer.other.as_deref()))
+            .collect();
+        assert_eq!(
+            given,
+            [
+                (&[][..], None),
+                (&[][..], Some("Ask the owner")),
+                (&["Keep".to_owned()][..], None),
+            ]
+        );
+    }
+
+    /// A daemon can propose what the card has no place for.
+    #[test]
+    fn a_proposal_the_question_does_not_take_is_left_out() {
+        let mut question = question(Selection::Single);
+        question.questions[0].free_text = FreeText::Refused;
+        question.questions[0].default_answer = Some(QuestionAnswer {
+            selected: vec!["Burn".to_owned()],
+            other: Some("Ask the owner".to_owned()),
+        });
+        let mut both = question.clone();
+        both.questions[0].default_answer = Some(QuestionAnswer {
+            selected: vec!["Drop".to_owned(), "Keep".to_owned()],
+            other: None,
+        });
+
+        let none = QuestionDraft::untouched(&question);
+        let one = QuestionDraft::untouched(&both);
+
+        assert!(!none.has_answer(0));
+        assert_eq!(one.picks, [BTreeSet::from([0])]);
     }
 
     /// Enter in an empty message would answer the agent without a word from the user.
@@ -6613,7 +6883,7 @@ mod tests {
         let mut drafts = Drafts::default();
         let question = question(Selection::Single);
         let sent = |drafts: &Drafts| {
-            question_answers(&question, drafts.questions.get(&question.pending))
+            question_answers(&question, &drafts.question(&question))
                 .and_then(|answers| answers.into_iter().next())
         };
 

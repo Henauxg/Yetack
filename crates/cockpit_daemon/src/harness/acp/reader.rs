@@ -2,30 +2,32 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use acp_protocol::{
-    Chunk, Command, Content, Cost, FormAnswer, FormRequest, MessageId, OpenWord, OptionId,
-    OptionKind, PermissionRequest, PlanEntry, PlanStatus, PromptAnswer, RequestId,
-    SessionId as AcpSessionId, SessionUpdate, StopReason, TokenCounts, ToolCall as ToldCall,
-    ToolCallId, UsageUpdate,
+    Command, Cost, FormAnswer, FormRequest, OpenWord, OptionId, OptionKind, PermissionRequest,
+    PlanEntry, PlanStatus, PromptAnswer, RequestId, SessionId as AcpSessionId, SessionUpdate,
+    SessionUpdated, StopReason, TokenCounts, UsageUpdate,
 };
 use cockpit_protocol::{
     AgentOption, AllowOnce, AlwaysChoice, AlwaysChoiceId, Answer, AnswerState, Approval,
-    ApprovalDecision, CommandKind, ContextUsage, CostUsd, HarnessVersion, ItemBody, ItemId,
-    PendingId, Prompt, SessionId, SlashCommand, SubagentStatus, TaskListItem, TaskStatus,
-    Timestamp, TokenUsage, ToolCallStatus, ToolKind, TurnEnd as TurnRecord, TurnOutcome,
+    ApprovalDecision, BackgroundTaskStatus, CommandKind, ContextUsage, CostUsd, HarnessVersion,
+    ItemBody, PendingId, Prompt, SessionId, SlashCommand, SubagentStatus, TaskListItem, TaskStatus,
+    Timestamp, TokenUsage, TurnEnd as TurnRecord, TurnOutcome,
 };
 use serde_json::Value;
 
 use crate::harness::acp::form::Form;
 use crate::harness::acp::past::Past;
-use crate::harness::acp::{AcpLine, AcpMessage, AcpPrompt, DEFAULT_MODE, Opened, TurnEnd, calls};
+use crate::harness::acp::subagents::{
+    self, REFUSED, REQUESTS_SPENT, Subagents, TOKENS_SPENT, ToldSubagent,
+};
+use crate::harness::acp::track::{SpeechKind, Track};
+use crate::harness::acp::{
+    AcpLine, AcpMessage, AcpPrompt, DEFAULT_MODE, Interrupted, Opened, TurnEnd, calls,
+};
 use crate::harness::{Answered, Line, ProcessSession};
-use crate::transcript::tools::{ChangedLines, changed_lines};
 use crate::transcript::{
     ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, FollowUp, TurnEnding, user_message,
 };
 
-/// A message or a thought shows as a whole. One that grows past this shows in parts.
-const MAX_MESSAGE_BYTES: usize = 256 * 1024;
 /// The one currency the cockpit counts in.
 const DOLLARS: &str = "USD";
 const NO_ALLOW_ONCE: &str = "The agent offers no way to allow this only once.";
@@ -37,38 +39,12 @@ const NO_IMAGES: &str = "this agent takes no images";
 /// For a prompt whose images the user could not know the agent does not take.
 const IMAGES_LEFT_OUT: &str = "The agent takes no images: the message went without them.";
 
-/// What the agent writes piece by piece.
-#[derive(Debug)]
-struct Speech {
-    kind: SpeechKind,
-    /// The message, for an agent that tells.
-    message: Option<MessageId>,
-    text: String,
-    /// Where it shows already: between two turns, nothing ends a message.
-    item: Option<ItemId>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpeechKind {
-    /// A prompt of the user, which a program repeats.
-    Prompt,
-    Message,
-    Thought,
-}
-
-/// A tool call of the running turn, or of the last one: work an agent leaves running can end later.
-#[derive(Debug)]
-struct Call {
-    item: ItemId,
-    /// All the agent told of it so far.
-    told: ToldCall,
-    turn_ended: bool,
-}
-
 /// A request that waits for the user.
 #[derive(Debug)]
 struct Pending {
     id: RequestId,
+    /// The session whose work waits: a subagent can ask in the session of its parent.
+    asker: AcpSessionId,
     asked: Waits,
 }
 
@@ -116,8 +92,8 @@ pub(crate) struct Reader {
     takes_images: Option<bool>,
     /// A prompt with images went before the agent told.
     images_sent_early: bool,
-    speech: Option<Speech>,
-    calls: HashMap<ToolCallId, Call>,
+    own: Track,
+    subagents: Subagents,
     pending: HashMap<PendingId, Pending>,
     /// The messages that went with a denial. They go once the turn ended.
     denials: VecDeque<String>,
@@ -147,7 +123,8 @@ impl Reader {
 
     /// The process ended: what the agent was saying shows as far as it came.
     pub(crate) fn process_ended(&mut self, view: &mut AgentView, now: Timestamp) {
-        self.say(view, now);
+        self.own.say(view, now);
+        self.subagents.say(view, now);
     }
 
     /// Reads the answer to [`HarnessRequest::Open`](crate::harness::HarnessRequest::Open).
@@ -162,6 +139,7 @@ impl Reader {
         if let Some(version) = opened.version {
             view.set_harness_version(HarnessVersion::new(version));
         }
+        view.set_fork_support(opened.fork_support);
         for notice in opened.notices {
             view.add_notice(notice);
         }
@@ -180,6 +158,25 @@ impl Reader {
         if let Ok(options) = serde_json::from_value::<Vec<AgentOption>>(body) {
             view.set_options(options);
         }
+    }
+
+    /// Reads the answer to [`HarnessRequest::Interrupt`](crate::harness::HarnessRequest::Interrupt).
+    /// True when the stop ended what the agent did between two turns.
+    pub(crate) fn read_interrupted(
+        &mut self,
+        view: &mut AgentView,
+        body: &Value,
+        now: Timestamp,
+    ) -> bool {
+        let read = serde_json::from_value::<Interrupted>(body.clone());
+        if !read.is_ok_and(|interrupted| interrupted.between_turns) {
+            return false;
+        }
+        self.own.stopped(view, now);
+        let subagents = &self.subagents;
+        let is_own = |waits: &Pending| !subagents.is_known(&waits.asker);
+        withdraw(&mut self.pending, view, is_own);
+        true
     }
 
     /// Why the agent cannot take `prompt`. `None` when it can, or has not told.
@@ -210,16 +207,24 @@ impl Reader {
             view.note_output(now);
         }
         match message {
-            AcpMessage::Updated(update) => {
-                self.updated(view, update, now);
+            AcpMessage::Updated(SessionUpdated { session_id, update }) => {
+                self.updated(view, &session_id, update, now);
                 Vec::new()
             }
-            AcpMessage::Repeated(update) => {
+            AcpMessage::Subagent(told) => {
+                let ended = told.drops_questions().then(|| told.session.clone());
+                self.subagents.told(view, &mut self.own, told, now);
+                if let Some(ended) = ended {
+                    withdraw(&mut self.pending, view, |waits| waits.asker == ended);
+                }
+                Vec::new()
+            }
+            AcpMessage::Repeated(SessionUpdated { session_id, update }) => {
                 let folder = &view.summary().folder;
                 let past = self
                     .past
                     .get_or_insert_with(|| Box::new(Past::new(folder.clone())));
-                past.add(update);
+                past.add(&session_id, update);
                 Vec::new()
             }
             AcpMessage::Options(options) => {
@@ -235,13 +240,7 @@ impl Reader {
                 Vec::new()
             }
             AcpMessage::Withdrawn(id) => {
-                self.pending.retain(|pending, waits| {
-                    let withdrawn = waits.id == id;
-                    if withdrawn {
-                        view.cancel_pending(pending);
-                    }
-                    !withdrawn
-                });
+                withdraw(&mut self.pending, view, |waits| waits.id == id);
                 Vec::new()
             }
             AcpMessage::Cleared {
@@ -250,6 +249,7 @@ impl Reader {
                 notices,
                 next,
             } => {
+                self.subagents.say(view, now);
                 // The new session counts its cost from nothing.
                 *self = Self {
                     session: Some(session),
@@ -273,48 +273,79 @@ impl Reader {
     }
 
     /// Reads a part of a past conversation, whose prompts the program tells too.
-    pub(super) fn repeated(&mut self, view: &mut AgentView, update: SessionUpdate, now: Timestamp) {
+    pub(super) fn repeated(
+        &mut self,
+        view: &mut AgentView,
+        session: &AcpSessionId,
+        update: SessionUpdate,
+        now: Timestamp,
+    ) {
         match update {
-            SessionUpdate::UserMessage(chunk) => {
-                let goes_on = self.speech.as_ref().is_some_and(|speech| {
-                    speech.kind == SpeechKind::Prompt && speech.message == chunk.message_id
-                });
-                if !goes_on {
+            SessionUpdate::UserMessage(chunk) if !self.subagents.is_known(session) => {
+                if !self.own.repeats_same_prompt(&chunk) {
                     // Nothing else marks the end of the turn before.
-                    self.forget_calls();
+                    self.own.forget_calls();
                 }
-                self.speak(view, SpeechKind::Prompt, chunk, now);
+                self.own.speak(view, SpeechKind::Prompt, chunk, now);
             }
-            update => self.updated(view, update, now),
+            update => self.updated(view, session, update, now),
         }
     }
 
-    fn updated(&mut self, view: &mut AgentView, update: SessionUpdate, now: Timestamp) {
+    /// Reads what `session` tells: the agent's own, but for that of a known subagent.
+    fn updated(
+        &mut self,
+        view: &mut AgentView,
+        session: &AcpSessionId,
+        update: SessionUpdate,
+        now: Timestamp,
+    ) {
+        if matches!(
+            update,
+            SessionUpdate::AgentMessage(_)
+                | SessionUpdate::AgentThought(_)
+                | SessionUpdate::ToolCall(_)
+                | SessionUpdate::ToolCallUpdate(_)
+        ) {
+            self.keep_session(view);
+        }
+        let is_own = !self.subagents.is_known(session);
+        let track = self.subagents.track_mut(session).unwrap_or(&mut self.own);
         match update {
             SessionUpdate::AgentMessage(chunk) => {
-                self.keep_session(view);
-                self.speak(view, SpeechKind::Message, chunk, now);
+                track.speak(view, SpeechKind::Message, chunk, now);
             }
             SessionUpdate::AgentThought(chunk) => {
-                self.keep_session(view);
-                self.speak(view, SpeechKind::Thought, chunk, now);
+                track.speak(view, SpeechKind::Thought, chunk, now);
             }
             SessionUpdate::ToolCall(call) => {
-                self.keep_session(view);
-                self.call_started(view, call, now);
+                track.call_started(view, call, now);
             }
             SessionUpdate::ToolCallUpdate(call) => {
-                self.keep_session(view);
-                self.call_told(view, call, now);
+                track.call_told(view, call, now);
             }
-            SessionUpdate::Plan(entries) => view.set_task_list(task_list(entries)),
-            SessionUpdate::Commands(commands) => {
+            SessionUpdate::Compaction(told) => track.compaction_told(view, told, now),
+            SessionUpdate::CompactionSummary(piece) => track.summary_told(view, piece, now),
+            SessionUpdate::SessionMessage(told) => track.message_told(view, session, told, now),
+            SessionUpdate::SessionMessageChunk(piece) => {
+                track.message_piece_told(view, session, piece, now);
+            }
+            SessionUpdate::Subagent(update) => {
+                let told = ToldSubagent::new(session.clone(), update);
+                self.subagents.told(view, &mut self.own, told, now);
+            }
+            SessionUpdate::Plan(entries) if is_own => view.set_task_list(task_list(entries)),
+            SessionUpdate::Commands(commands) if is_own => {
                 let commands: Vec<SlashCommand> = commands.into_iter().map(slash_command).collect();
                 view.replace_commands(commands);
             }
-            SessionUpdate::Usage(usage) => self.count(view, usage),
-            // The daemon shows a prompt as it sends it, and the protocol's state keeps the options.
+            SessionUpdate::Usage(usage) if is_own => self.count(view, usage),
+            // The daemon shows a prompt as it sends it, and the protocol's state keeps the
+            // options. The agent's own plan, commands and use of tokens are the ones that show.
             SessionUpdate::UserMessage(_)
+            | SessionUpdate::Plan(_)
+            | SessionUpdate::Commands(_)
+            | SessionUpdate::Usage(_)
             | SessionUpdate::ConfigOptions(_)
             | SessionUpdate::CurrentMode(_)
             | SessionUpdate::Unknown(_) => {}
@@ -336,95 +367,6 @@ impl Reader {
         {
             view.set_session(SessionId::new(session.as_str().to_owned()));
         }
-    }
-
-    fn speak(&mut self, view: &mut AgentView, kind: SpeechKind, chunk: Chunk, now: Timestamp) {
-        let text = match chunk.content {
-            Content::Text(text) | Content::Resource { text, .. } => text,
-            Content::Link { name, uri } => format!("[{name}]({uri})"),
-            Content::Other(_) => return,
-        };
-        let goes_on = self.speech.as_ref().is_some_and(|speech| {
-            speech.kind == kind
-                && speech.message == chunk.message_id
-                && speech.text.len() < MAX_MESSAGE_BYTES
-                && speech.item.is_none() == view.is_working()
-        });
-        if !goes_on {
-            self.say(view, now);
-        }
-        let speech = self.speech.get_or_insert_with(|| Speech {
-            kind,
-            message: chunk.message_id,
-            text: String::new(),
-            item: None,
-        });
-        speech.text.push_str(&text);
-        if !view.is_working() {
-            show(speech, view, now);
-        }
-    }
-
-    /// Shows what the agent said so far: something else starts.
-    fn say(&mut self, view: &mut AgentView, now: Timestamp) {
-        if let Some(mut speech) = self.speech.take()
-            && speech.item.is_none()
-        {
-            show(&mut speech, view, now);
-        }
-    }
-
-    /// The agent tells a call. Some models number their calls again in each turn, so one with a
-    /// title is none of the last turn's.
-    fn call_started(&mut self, view: &mut AgentView, told: ToldCall, now: Timestamp) -> ItemId {
-        let last = self.calls.get(&told.id);
-        if told.title.is_some() && last.is_some_and(|call| call.turn_ended) {
-            self.calls.remove(&told.id);
-        }
-        self.call_told(view, told, now)
-    }
-
-    fn call_told(&mut self, view: &mut AgentView, told: ToldCall, now: Timestamp) -> ItemId {
-        let folder = view.summary().folder.clone();
-        let id = told.id.clone();
-        let Some(call) = self.calls.get_mut(&id) else {
-            self.say(view, now);
-            let shown = calls::shown(&told, &folder);
-            let done = shown.status == ToolCallStatus::Done;
-            let item = view.start_tool_call(None, shown);
-            if done {
-                note_changes(view, &told);
-            }
-            let call = Call {
-                item,
-                told,
-                turn_ended: false,
-            };
-            self.calls.insert(id, call);
-            return item;
-        };
-        let was_done = calls::status(&call.told) == ToolCallStatus::Done;
-        let tells_status = told.status.is_some();
-        calls::merge(&mut call.told, told);
-        let mut shown = calls::shown(&call.told, &folder);
-        // The turn's end said how the call ended, for want of the agent's word.
-        if call.turn_ended
-            && !tells_status
-            && let Some(ItemBody::ToolCall(settled)) = view.item(call.item).map(|item| &item.body)
-        {
-            shown.status = settled.status;
-        }
-        let done = shown.status == ToolCallStatus::Done;
-        let differs = view
-            .item(call.item)
-            .is_some_and(|item| item.body != ItemBody::ToolCall(shown.clone()));
-        if differs && let Some(item) = view.item_mut(call.item) {
-            item.body = ItemBody::ToolCall(shown);
-        }
-        if done && !was_done {
-            note_changes(view, &call.told);
-        }
-        call.item
     }
 
     fn count(&mut self, view: &mut AgentView, usage: UsageUpdate) {
@@ -463,11 +405,13 @@ impl Reader {
         dropped: Vec<String>,
         now: Timestamp,
     ) -> Vec<FollowUp> {
-        self.say(view, now);
         if end.is_complete() {
             self.keep_session(view);
         } else {
-            self.pending.clear();
+            // What a subagent asked waits on.
+            let subagents = &self.subagents;
+            self.pending
+                .retain(|_, waits| subagents.is_known(&waits.asker));
         }
         let (outcome, error, usage) = match end {
             TurnEnd::Answered(answer) => answered(answer),
@@ -475,15 +419,19 @@ impl Reader {
             TurnEnd::SignedOut(error) => (TurnOutcome::NotSignedIn, Some(error), None),
             TurnEnd::Failed(error) => (TurnOutcome::Failed, Some(error), None),
         };
-        self.settle_calls(view, outcome);
+        let (work, subagents) = match outcome {
+            TurnOutcome::Completed => (BackgroundTaskStatus::Done, SubagentStatus::Done),
+            TurnOutcome::Stopped => (BackgroundTaskStatus::Stopped, SubagentStatus::Stopped),
+            TurnOutcome::Failed | TurnOutcome::NotSignedIn => {
+                (BackgroundTaskStatus::Failed, SubagentStatus::Failed)
+            }
+        };
+        self.own.settle(view, work, now);
+        self.subagents.turn_ended(view, now);
         let cost = self.turn_cost();
         let not_signed_in = outcome == TurnOutcome::NotSignedIn;
         let ending = TurnEnding {
-            subagents: match outcome {
-                TurnOutcome::Completed => SubagentStatus::Done,
-                TurnOutcome::Stopped => SubagentStatus::Stopped,
-                TurnOutcome::Failed | TurnOutcome::NotSignedIn => SubagentStatus::Failed,
-            },
+            subagents,
             error: error.clone(),
             not_signed_in,
             // Work the agent left running can still ask.
@@ -536,33 +484,6 @@ impl Reader {
         }
     }
 
-    /// Ends the calls whose end the agent did not tell, and forgets those of the turn before.
-    fn settle_calls(&mut self, view: &mut AgentView, outcome: TurnOutcome) {
-        if outcome != TurnOutcome::Completed {
-            view.fail_running_calls_under(None);
-        }
-        for call in self.calls.values() {
-            let shown = view.item(call.item).map(|item| &item.body);
-            let runs = matches!(
-                shown,
-                Some(ItemBody::ToolCall(shown)) if shown.status == ToolCallStatus::Running
-            );
-            if runs
-                && let Some(item) = view.item_mut(call.item)
-                && let ItemBody::ToolCall(call) = &mut item.body
-            {
-                call.status = ToolCallStatus::Done;
-            }
-        }
-        self.forget_calls();
-    }
-
-    /// A turn ended: its calls can still end, and those of the turn before are forgotten.
-    fn forget_calls(&mut self) {
-        self.calls
-            .retain(|_, call| !std::mem::replace(&mut call.turn_ended, true));
-    }
-
     /// What the turn cost, from the session's total.
     fn turn_cost(&mut self) -> CostUsd {
         let Some(total) = self.told_cost else {
@@ -581,7 +502,7 @@ impl Reader {
         now: Timestamp,
     ) {
         self.keep_session(view);
-        self.say(view, now);
+        let asker = subagents::asker(&asked, |session| self.subagents.is_known(session)).clone();
         let pending = self.pending_id(&id, now);
         let option = |kind| asked.option(kind).map(|option| option.id.clone());
         let always = always_choices(&asked);
@@ -594,34 +515,45 @@ impl Reader {
             deny: option(OptionKind::RejectOnce),
         };
         let call = asked.tool_call.id.clone();
-        let item = self.call_started(view, asked.tool_call, now);
+        let track = self.subagents.track_mut(&asker).unwrap_or(&mut self.own);
+        track.say(view, now);
+        let item = track.call_started(view, asked.tool_call, now);
         let shown = match view.item(item).map(|item| &item.body) {
-            Some(ItemBody::ToolCall(call)) => call.clone(),
+            Some(ItemBody::ToolCall(call) | ItemBody::Subagent(call)) => call.clone(),
             _ => return,
         };
         let tool = shown.tool.clone();
-        let told = self.calls.get(&call).map(|call| &call.told);
-        let input = told.and_then(calls::untold_change);
+        let input = track.call(&call).and_then(calls::untold_parameters);
+        let parent = track.parent();
         let approval = Approval {
             pending: pending.clone(),
             tool: shown.tool,
             summary: shown.summary,
             input: input.unwrap_or(shown.input),
             edit: shown.edit,
+            // An app older than `allow_once` offers it all the same.
             reason: offered.allow.is_none().then(|| NO_ALLOW_ONCE.to_owned()),
             answer: AnswerState::Waiting,
             tool_call: Some(item),
             always,
-            allow_once: AllowOnce::Offered,
+            allow_once: if offered.allow.is_some() {
+                AllowOnce::Offered
+            } else {
+                AllowOnce::Unavailable
+            },
         };
         let place = Asked {
-            parent: None,
+            parent,
             replaces: None,
             tool,
         };
         view.ask(pending.clone(), ItemBody::Approval(approval), place, now);
-        let asked = Waits::Permission(offered);
-        self.pending.insert(pending, Pending { id, asked });
+        let waits = Pending {
+            id,
+            asker,
+            asked: Waits::Permission(offered),
+        };
+        self.pending.insert(pending, waits);
     }
 
     fn form_asked(
@@ -632,18 +564,25 @@ impl Reader {
         now: Timestamp,
     ) {
         self.keep_session(view);
-        self.say(view, now);
+        let asker = asked.session_id.clone();
+        let track = self.subagents.track_mut(&asker).unwrap_or(&mut self.own);
+        track.say(view, now);
+        let parent = track.parent();
         let pending = self.pending_id(&id, now);
         let form = Form::new(asked);
         let question = form.question(pending.clone(), &asked.message);
         let place = Asked {
-            parent: None,
+            parent,
             replaces: None,
             tool: QUESTION_TOOL.to_owned(),
         };
         view.ask(pending.clone(), ItemBody::Question(question), place, now);
-        let asked = Waits::Form(form);
-        self.pending.insert(pending, Pending { id, asked });
+        let waits = Pending {
+            id,
+            asker,
+            asked: Waits::Form(form),
+        };
+        self.pending.insert(pending, waits);
     }
 
     /// The lines that answer a permission request or a form, whose item is marked answered.
@@ -698,23 +637,22 @@ impl Reader {
     }
 }
 
-/// Shows what the agent said so far, in the item it shows in already if any.
-fn show(speech: &mut Speech, view: &mut AgentView, now: Timestamp) {
-    let text = speech.text.clone();
-    if text.trim().is_empty() {
-        return;
-    }
-    let body = match speech.kind {
-        SpeechKind::Prompt => user_message(text, Vec::new(), Some(now), None),
-        SpeechKind::Message => ItemBody::AssistantText {
-            markdown: text,
-            sent_at: Some(now),
-        },
-        SpeechKind::Thought => ItemBody::Thinking { text },
-    };
-    match speech.item.and_then(|item| view.item_mut(item)) {
-        Some(item) => item.body = body,
-        None => speech.item = Some(view.push_item(None, body)),
+/// Takes back the cards of the requests that `is_over` picks.
+fn withdraw(
+    pending: &mut HashMap<PendingId, Pending>,
+    view: &mut AgentView,
+    is_over: impl Fn(&Pending) -> bool,
+) {
+    let before = pending.len();
+    pending.retain(|pending, waits| {
+        let over = is_over(waits);
+        if over {
+            view.cancel_pending(pending);
+        }
+        !over
+    });
+    if pending.len() < before && !view.waits_for_user() {
+        view.set_activity(None);
     }
 }
 
@@ -738,39 +676,13 @@ fn always_choices(asked: &PermissionRequest) -> Vec<AlwaysChoice> {
         .collect()
 }
 
-/// The files a finished call changed, and an item for each after the first.
-fn note_changes(view: &mut AgentView, call: &ToldCall) {
-    let folder = view.summary().folder.clone();
-    let edits = calls::edits(call, &folder);
-    if edits.is_empty()
-        && let Some(ToolKind::FileEdit { path }) = calls::shown(call, &folder).kind
-    {
-        let untold = ChangedLines {
-            added: 0,
-            removed: 0,
-        };
-        view.add_changed_file(&path, untold);
-    }
-    for edit in edits {
-        let lines = changed_lines(&edit.old_text, &edit.new_text);
-        view.add_changed_file(&edit.path, lines);
-    }
-    for change in calls::more_changes(call, &folder) {
-        view.start_tool_call(None, change);
-    }
-}
-
 fn answered(answer: PromptAnswer) -> (TurnOutcome, Option<String>, Option<TokenCounts>) {
     let failed = |why: &str| (TurnOutcome::Failed, Some(why.to_owned()));
     let (outcome, error) = match answer.stop_reason {
         Some(OpenWord::Known(StopReason::Cancelled)) => (TurnOutcome::Stopped, None),
-        Some(OpenWord::Known(StopReason::MaxTokens)) => {
-            failed("the model reached the most tokens it may write")
-        }
-        Some(OpenWord::Known(StopReason::MaxTurnRequests)) => {
-            failed("the agent reached the most requests of a turn")
-        }
-        Some(OpenWord::Known(StopReason::Refusal)) => failed("the agent refused to go on"),
+        Some(OpenWord::Known(StopReason::MaxTokens)) => failed(TOKENS_SPENT),
+        Some(OpenWord::Known(StopReason::MaxTurnRequests)) => failed(REQUESTS_SPENT),
+        Some(OpenWord::Known(StopReason::Refusal)) => failed(REFUSED),
         Some(OpenWord::Known(StopReason::EndTurn) | OpenWord::Unknown(_)) | None => {
             (TurnOutcome::Completed, None)
         }
@@ -829,11 +741,16 @@ fn elapsed(since: Option<Timestamp>, now: Timestamp) -> Duration {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use acp_protocol::{AgentMessage, AgentNotification, AgentRequest};
-    use cockpit_protocol::{AgentStatus, ApprovalAnswer, Event, QuestionAnswer, ToolCall};
+    use acp_protocol::{AgentMessage, AgentNotification, AgentRequest, ChildSession, ChildStatus};
+    use cockpit_protocol::{
+        AgentStatus, ApprovalAnswer, Event, ItemId, NoticeKind, QuestionAnswer, Subagent, ToolCall,
+        ToolCallStatus, TranscriptItem,
+    };
     use serde_json::json;
 
     use super::*;
+    use crate::transcript::tools::MAX_OUTPUT_BYTES;
+    use crate::transcript::{COMPACTED_NOTICE, SUMMARY_TITLE};
 
     /// A reader whose agent runs a turn, and the agent's view.
     struct Talk {
@@ -847,18 +764,22 @@ mod tests {
 
     fn opened() -> Value {
         json!({"session": "s1", "options": [], "version": "2.6.0", "takes_images": false,
-            "notices": []})
+            "fork_support": "unsupported", "notices": []})
     }
 
-    fn update_of(update: &Value) -> SessionUpdate {
+    fn update_of(update: &Value) -> SessionUpdated {
+        update_in("s1", update)
+    }
+
+    fn update_in(session: &str, update: &Value) -> SessionUpdated {
         let line = json!({"jsonrpc": "2.0", "method": "session/update",
-            "params": {"sessionId": "s1", "update": update}});
+            "params": {"sessionId": session, "update": update}});
         let AgentMessage::Notification(AgentNotification::SessionUpdated(updated)) =
             line.to_string().parse().unwrap()
         else {
             panic!("not an update");
         };
-        updated.update
+        *updated
     }
 
     impl Talk {
@@ -906,6 +827,16 @@ mod tests {
         /// The question asked last.
         fn waiting(&self) -> PendingId {
             self.approval().pending.clone()
+        }
+
+        fn waiting_approvals(&self) -> Vec<&TranscriptItem> {
+            let items = self.view.items().iter();
+            items
+                .filter(|item| {
+                    matches!(&item.body, ItemBody::Approval(approval)
+                        if approval.answer == AnswerState::Waiting)
+                })
+                .collect()
         }
 
         fn approval(&self) -> &Approval {
@@ -998,9 +929,23 @@ mod tests {
     }
 
     fn question(id: i64, options: &Value) -> AcpMessage {
+        question_in("s1", id, &cargo_test("c1"), options)
+    }
+
+    fn cargo_test(call: &str) -> Value {
+        json!({"toolCallId": call, "title": "cargo test", "kind": "execute"})
+    }
+
+    /// What opencode asks for its subagent `s2`, in the session of the parent.
+    fn question_of_child(id: i64) -> AcpMessage {
+        let mut call = cargo_test("s2:c1");
+        call["_meta"] = json!({"opencode/child-session": {"id": "s2", "parentID": "s1"}});
+        question_in("s1", id, &call, &once())
+    }
+
+    fn question_in(session: &str, id: i64, call: &Value, options: &Value) -> AcpMessage {
         let line = json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
-            "params": {"sessionId": "s1", "options": options,
-                "toolCall": {"toolCallId": "c1", "title": "cargo test", "kind": "execute"}}});
+            "params": {"sessionId": session, "options": options, "toolCall": call}});
         let AgentMessage::Request {
             id,
             request: AgentRequest::Permission(asked),
@@ -1044,6 +989,610 @@ mod tests {
                 "$ cargo test",
                 "All pass."
             ]
+        );
+    }
+
+    fn compaction(status: &str, more: &Value) -> Value {
+        let mut update = json!({"sessionUpdate": "compaction_update", "compactionId": "k1",
+            "status": status});
+        let more = more.as_object().unwrap().clone();
+        update.as_object_mut().unwrap().extend(more);
+        update
+    }
+
+    fn summary_piece(text: &str) -> Value {
+        json!({"sessionUpdate": "compaction_summary_chunk", "compactionId": "k1",
+            "content": {"type": "text", "text": text}})
+    }
+
+    impl Talk {
+        fn notices(&self) -> Vec<(&str, Option<&str>)> {
+            let items = self.view.items().iter();
+            items
+                .filter_map(|item| match &item.body {
+                    ItemBody::Notice { text, detail, .. } => {
+                        Some((text.as_str(), detail.as_deref()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_compaction_shows_while_it_runs_and_once_it_ends() {
+        let mut talk = Talk::new();
+        talk.piece("agent_message_chunk", None, "One moment.");
+        talk.update(&compaction("in_progress", &json!({})));
+        let running = talk.view.summary().activity.clone();
+        // The program tries again, and tells the whole at the end.
+        for text in ["Taxes ", "are done.", "Taxes "] {
+            talk.update(&summary_piece(text));
+        }
+        assert_eq!(running.as_deref(), Some("Compacting the conversation"));
+        assert_eq!(talk.shown(), ["One moment."]);
+
+        let whole = json!({"summary": [{"type": "text", "text": "Taxes are done."}]});
+        talk.update(&compaction("completed", &whole));
+
+        let done = |summary| [(COMPACTED_NOTICE, None), (SUMMARY_TITLE, Some(summary))];
+        assert_eq!(talk.view.summary().activity, None);
+        assert_eq!(talk.notices(), done("Taxes are done."));
+
+        // A piece can come late.
+        talk.update(&summary_piece(" The cart is next."));
+        assert_eq!(talk.notices(), done("Taxes are done. The cart is next."));
+    }
+
+    #[test]
+    fn a_compaction_that_does_not_end_well_says_so() {
+        let failed = json!({"summary": null, "error": "The model is busy\nTry later"});
+        for (status, more, notice) in [
+            (
+                "failed",
+                &failed,
+                "The conversation was not compacted: The model is busy",
+            ),
+            ("failed", &json!({}), "The conversation was not compacted"),
+            ("cancelled", &json!({}), "The compaction was stopped"),
+        ] {
+            let mut talk = Talk::new();
+            talk.update(&summary_piece("Taxes"));
+
+            talk.update(&compaction(status, more));
+
+            assert_eq!(talk.notices(), [(notice, None)]);
+            assert_eq!(talk.view.summary().activity, None);
+        }
+    }
+
+    /// The sidebar tells what waits for the user from it.
+    #[test]
+    fn a_compaction_leaves_what_waits_for_the_user_in_sight() {
+        let mut talk = Talk::new();
+        let pending = talk.ask(7, &json!([]));
+        let waiting = talk.view.summary().activity.clone();
+        assert!(waiting.as_deref().unwrap().starts_with("Waiting for you"));
+
+        for update in [
+            compaction("in_progress", &json!({})),
+            summary_piece("Taxes"),
+            compaction("completed", &json!({})),
+        ] {
+            talk.update(&update);
+            assert_eq!(talk.view.summary().activity, waiting);
+        }
+
+        talk.answer(&pending, ApprovalDecision::Deny, None).unwrap();
+        assert_eq!(talk.view.summary().activity, None);
+    }
+
+    #[test]
+    fn a_question_taken_back_no_longer_waits_for_the_user() {
+        let mut talk = Talk::new();
+        talk.ask(7, &json!([]));
+
+        talk.apply(AcpMessage::Withdrawn(RequestId::Number(7)));
+
+        assert_eq!(talk.view.summary().activity, None);
+    }
+
+    /// Nothing but the daemon's own answer says that it stopped. What the program tells after it,
+    /// if anything, still counts.
+    #[test]
+    fn a_stop_between_two_turns_ends_the_agents_own_work() {
+        for (told, status) in [
+            (None, ToolCallStatus::Failed),
+            (Some("failed"), ToolCallStatus::Failed),
+            (Some("completed"), ToolCallStatus::Done),
+        ] {
+            let mut talk = Talk::new();
+            talk.update(&subagent_update(&json!({"state": {"state": "running"}})));
+            talk.stop_reason("end_turn");
+            talk.call("c1", "in_progress");
+            talk.ask(7, &json!([]));
+            let call = json!({"toolCallId": "c2"});
+            talk.apply(question_in("s2", 8, &call, &json!([])));
+
+            let turn = json!({"between_turns": false});
+            assert!(
+                !talk
+                    .reader
+                    .read_interrupted(&mut talk.view, &turn, at(5000))
+            );
+            assert_eq!(talk.waiting_approvals().len(), 2);
+            let alone = json!({"between_turns": true});
+            assert!(
+                talk.reader
+                    .read_interrupted(&mut talk.view, &alone, at(5000))
+            );
+
+            assert_eq!(talk.waiting_approvals().len(), 1, "the subagent's");
+            assert_eq!(talk.calls()[0].status, ToolCallStatus::Failed);
+            assert!(talk.view.has_running_subagents());
+            let calls = talk.calls().len();
+            if let Some(told) = told {
+                talk.update(
+                    &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                    "status": told}),
+                );
+            }
+            assert_eq!(talk.calls()[0].status, status);
+            assert_eq!(talk.calls().len(), calls, "no other call");
+        }
+    }
+
+    /// Its program may never tell the end.
+    #[test]
+    fn a_compaction_left_running_ends_with_the_turn() {
+        let mut talk = Talk::new();
+        talk.update(&compaction("in_progress", &json!({})));
+
+        talk.stop_reason("end_turn");
+        talk.update(&summary_piece("Taxes"));
+
+        assert_eq!(talk.view.summary().activity, None);
+        assert_eq!(talk.notices(), []);
+    }
+
+    #[test]
+    fn a_compactions_summary_stays_small() {
+        let mut talk = Talk::new();
+        for _ in 0..40 {
+            talk.update(&summary_piece(&"tax ".repeat(1024)));
+        }
+        talk.update(&compaction("completed", &json!({})));
+
+        let notices = talk.notices();
+        let summary = notices.last().and_then(|(_, detail)| *detail).unwrap();
+        assert!(summary.len() <= MAX_OUTPUT_BYTES);
+    }
+
+    /// opencode's own word on the subagent `child` of the session `parent`.
+    fn child_status(parent: &str, child: &str, status: &str) -> ToldSubagent {
+        let session = |id: &str| AcpSessionId::new(id.to_owned());
+        let child = ChildSession {
+            id: session(child),
+            parent: session(parent),
+            title: Some("Check the rates".to_owned()),
+        };
+        let Ok(status) = status.parse::<OpenWord<ChildStatus>>();
+        let error = (status == OpenWord::Known(ChildStatus::Failed))
+            .then(|| "The model is busy".to_owned());
+        ToldSubagent::of_opencode(child, &status, error)
+    }
+
+    fn subagent_update(fields: &Value) -> Value {
+        let mut update = json!({"sessionUpdate": "subagent_update", "sessionId": "s2"});
+        let fields = fields.as_object().unwrap().clone();
+        update.as_object_mut().unwrap().extend(fields);
+        update
+    }
+
+    impl Talk {
+        fn update_in(&mut self, session: &str, update: &Value) {
+            self.apply(AcpMessage::Updated(update_in(session, update)));
+        }
+
+        fn say_in(&mut self, session: &str, text: &str) {
+            let update = json!({"sessionUpdate": "agent_message_chunk", "messageId": text,
+                "content": {"type": "text", "text": text}});
+            self.update_in(session, &update);
+        }
+
+        /// opencode starts a subagent as `s2`.
+        fn launch(&mut self) {
+            let input = json!({"agent": "explore", "description": "Check the rates",
+                "prompt": "Look for old rates"});
+            self.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+                "name": "subagent", "title": "subagent", "kind": "think", "status": "pending",
+                "rawInput": {}}));
+            self.update(
+                &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                "title": "subagent", "status": "in_progress", "rawInput": input}),
+            );
+            self.child("s1", "s2", "created");
+            self.update(
+                &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+                "status": "completed", "content": [{"type": "content",
+                    "content": {"type": "text", "text": "It works in the background."}}]}),
+            );
+            self.child("s1", "s2", "running");
+        }
+
+        fn child(&mut self, parent: &str, child: &str, status: &str) {
+            self.apply(AcpMessage::Subagent(child_status(parent, child, status)));
+        }
+
+        fn subagents(&self) -> &[Subagent] {
+            &self.view.details().subagents
+        }
+
+        fn statuses(&self) -> Vec<SubagentStatus> {
+            let subagents = self.subagents().iter();
+            subagents.map(|subagent| subagent.status).collect()
+        }
+
+        /// The call that started the subagent `index`.
+        fn launch_of(&self, index: usize) -> &ToolCall {
+            let item = self.view.item(self.subagents()[index].item).unwrap();
+            let ItemBody::Subagent(call) = &item.body else {
+                panic!("not a subagent: {item:?}");
+            };
+            call
+        }
+
+        /// The texts under `parent`.
+        fn texts_under(&self, parent: Option<ItemId>) -> Vec<&str> {
+            let items = self.view.items().iter();
+            items
+                .filter(|item| item.parent == parent)
+                .filter_map(|item| match &item.body {
+                    ItemBody::AssistantText { markdown, .. } => Some(markdown.as_str()),
+                    ItemBody::ToolCall(call) => Some(call.summary.as_str()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_subagent_of_opencode_shows_under_the_call_that_starts_it() {
+        let mut talk = Talk::new();
+        talk.launch();
+        talk.call("c2", "in_progress");
+        // It numbers its calls as its parent does.
+        for status in ["pending", "in_progress"] {
+            talk.update_in(
+                "s2",
+                &json!({"sessionUpdate": "tool_call", "toolCallId": "c2", "kind": "other",
+                    "title": "Check the rates: Read the rates", "status": status}),
+            );
+        }
+        talk.say_in("s2", "Two rates are old.");
+        talk.child("s1", "s2", "completed");
+        talk.say_in("s1", "Done.");
+        talk.stop_reason("end_turn");
+
+        let [subagent] = talk.subagents() else {
+            panic!("one subagent: {:?}", talk.subagents());
+        };
+        assert_eq!(subagent.description, "Check the rates");
+        assert_eq!(subagent.agent_type.as_deref(), Some("explore"));
+        assert_eq!(subagent.status, SubagentStatus::Done);
+        assert_eq!(subagent.tool_calls, 1);
+        assert_eq!(
+            talk.texts_under(Some(subagent.item)),
+            ["Read the rates", "Two rates are old."]
+        );
+        assert_eq!(talk.texts_under(None), ["cargo test", "Done."]);
+        let launch = talk.launch_of(0);
+        assert_eq!(launch.summary, "Check the rates");
+        assert_eq!(launch.output.as_deref(), Some("Two rates are old."));
+    }
+
+    #[test]
+    fn a_subagent_runs_on_after_the_turn_and_its_question_waits() {
+        let mut talk = Talk::new();
+        talk.launch();
+        talk.update_in(
+            "s2",
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "s2:c1", "title": "cargo test",
+                "kind": "execute", "status": "in_progress"}),
+        );
+        talk.stop_reason("end_turn");
+        talk.apply(question_of_child(7));
+        talk.view.take_events();
+
+        let item = talk.subagents()[0].item;
+        let running = talk.calls().last().unwrap().status;
+        assert_eq!(running, ToolCallStatus::Running);
+        assert_eq!(talk.statuses(), [SubagentStatus::NeedsYou]);
+        assert_eq!(talk.texts_under(Some(item)), ["cargo test"]);
+        assert!(matches!(
+            talk.waiting_approvals().as_slice(),
+            [asked] if asked.parent == Some(item)
+        ));
+
+        let pending = talk.waiting();
+        let lines = talk.answer(&pending, ApprovalDecision::Allow, None);
+        assert_eq!(lines.unwrap().len(), 1);
+        talk.child("s1", "s2", "completed");
+        assert_eq!(talk.statuses(), [SubagentStatus::Done]);
+    }
+
+    #[test]
+    fn a_subagent_that_stops_takes_its_question_and_its_calls_with_it() {
+        for (status, shown) in [
+            ("interrupted", SubagentStatus::Stopped),
+            ("failed", SubagentStatus::Failed),
+        ] {
+            let mut talk = Talk::new();
+            talk.apply(AcpMessage::Updated(update_of(&subagent_update(
+                &json!({"title": "Check the rates", "state": {"state": "running"}}),
+            ))));
+            talk.apply(question_in("s2", 7, &cargo_test("c1"), &once()));
+            let own = talk.ask(8, &once());
+
+            talk.child("s1", "s2", status);
+
+            assert_eq!(talk.statuses(), [shown]);
+            assert_eq!(talk.waiting(), own);
+            let states: Vec<bool> = talk
+                .view
+                .items()
+                .iter()
+                .filter_map(|item| match &item.body {
+                    ItemBody::Approval(approval) => Some(approval.answer == AnswerState::Waiting),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(states, [false, true]);
+            assert_eq!(talk.calls()[0].status, ToolCallStatus::Failed);
+        }
+    }
+
+    /// A stop is of the agent's own session alone.
+    #[test]
+    fn a_stop_leaves_the_question_of_a_subagent() {
+        let mut talk = Talk::new();
+        talk.update(&subagent_update(&json!({"state": {"state": "running"}})));
+        talk.apply(question_in("s2", 7, &cargo_test("c1"), &once()));
+        let pending = talk.waiting();
+
+        talk.stop_reason("cancelled");
+
+        assert_eq!(talk.statuses(), [SubagentStatus::Running]);
+        let lines = talk.answer(&pending, ApprovalDecision::Deny, None);
+        assert_eq!(lines.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn subagents_in_the_protocols_form_nest_and_work_again() {
+        let mut talk = Talk::new();
+        talk.update(&subagent_update(
+            &json!({"description": "Looks for old rates"}),
+        ));
+        talk.update(&subagent_update(
+            &json!({"title": "Check the rates", "state": {"state": "running"}}),
+        ));
+        talk.update_in(
+            "s2",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "s3", "title": "Count",
+                "state": {"state": "requires_action"}}),
+        );
+        talk.say_in("s3", "Two.");
+        talk.update_in(
+            "s2",
+            &json!({"sessionUpdate": "subagent_update", "sessionId": "s3",
+                "state": {"state": "idle", "stopReason": "error",
+                    "error": {"code": 1, "message": "The model is busy"}}}),
+        );
+        talk.update(&subagent_update(&json!({"state": {"state": "idle"}})));
+        // It is no subagent of its own subagent, nor of itself.
+        talk.update_in("s3", &subagent_update(&json!({"title": "Check the rates"})));
+
+        let [first, second] = talk.subagents() else {
+            panic!("two subagents: {:?}", talk.subagents());
+        };
+        assert_eq!(first.description, "Check the rates");
+        assert_eq!((first.parent, second.parent), (None, Some(first.item)));
+        assert_eq!(second.error.as_deref(), Some("The model is busy"));
+        assert_eq!(talk.texts_under(Some(second.item)), ["Two."]);
+        assert_eq!(talk.launch_of(0).summary, "Check the rates");
+        assert_eq!(
+            talk.statuses(),
+            [SubagentStatus::Done, SubagentStatus::Failed]
+        );
+
+        talk.update(&subagent_update(&json!({"state": {"state": "running"}})));
+        assert_eq!(talk.statuses()[0], SubagentStatus::Running);
+    }
+
+    /// Its program may never tell how it goes.
+    #[test]
+    fn a_subagent_without_a_state_ends_with_the_turn() {
+        let mut talk = Talk::new();
+        talk.update(&subagent_update(&json!({"state": {"state": "unknown"}})));
+        talk.say_in("s2", "Two rates are old.");
+        let before = talk.statuses();
+
+        talk.stop_reason("end_turn");
+
+        assert_eq!(before, [SubagentStatus::Running]);
+        assert_eq!(talk.statuses(), [SubagentStatus::Done]);
+        assert_eq!(talk.launch_of(0).summary, "Subagent");
+        let result = talk.launch_of(0).output.as_deref();
+        assert_eq!(result, Some("Two rates are old."));
+    }
+
+    /// Another program can name a tool so, and tell nothing of what it starts.
+    #[test]
+    fn a_subagent_known_by_its_call_alone_ends_with_it() {
+        let launch = |status: &str| {
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "subagent",
+                "title": "subagent", "status": status,
+                "rawInput": {"description": "Check the rates"},
+                "content": [{"type": "content", "content": {"type": "text", "text": "Two."}}]})
+        };
+        for (status, shown) in [
+            ("completed", SubagentStatus::Done),
+            ("failed", SubagentStatus::Failed),
+        ] {
+            let mut talk = Talk::new();
+            talk.update(&launch("in_progress"));
+            assert_eq!(talk.statuses(), [SubagentStatus::Running]);
+
+            talk.update(&launch(status));
+
+            assert_eq!(talk.statuses(), [shown]);
+            assert_eq!(talk.launch_of(0).output.as_deref(), Some("Two."));
+        }
+
+        let mut talk = Talk::new();
+        talk.update(&launch("in_progress"));
+        talk.stop_reason("cancelled");
+        assert_eq!(talk.statuses(), [SubagentStatus::Stopped]);
+    }
+
+    /// The model tries again in the same words when a launch fails.
+    #[test]
+    fn a_subagent_shows_under_the_launch_that_did_not_fail() {
+        let mut talk = Talk::new();
+        for (call, status) in [("c0", "failed"), ("c9", "completed"), ("c1", "in_progress")] {
+            talk.update(&json!({"sessionUpdate": "tool_call", "toolCallId": call,
+                "name": "subagent", "title": "subagent", "status": status,
+                "rawInput": {"description": "Check the rates"}}));
+        }
+
+        talk.child("s1", "s2", "created");
+        talk.child("s1", "s2", "running");
+
+        assert_eq!(
+            talk.statuses(),
+            [
+                SubagentStatus::Failed,
+                SubagentStatus::Done,
+                SubagentStatus::Running
+            ]
+        );
+    }
+
+    /// The program lost sight of it, and may never tell of it again: a restart would wait for it
+    /// for ever.
+    #[test]
+    fn a_subagent_in_an_unknown_state_does_not_run_on_after_the_turn() {
+        let runs = json!({"title": "Check the rates", "state": {"state": "running"}});
+        for lost in [
+            json!({"state": {"state": "unknown"}}),
+            json!({"state": null}),
+        ] {
+            let mut talk = Talk::new();
+            talk.update(&subagent_update(&runs));
+            talk.update(&subagent_update(&lost));
+            assert_eq!(talk.statuses(), [SubagentStatus::Running]);
+            talk.stop_reason("end_turn");
+            assert_eq!(talk.statuses(), [SubagentStatus::Done]);
+
+            // It is seen again, and lost once more, between two turns.
+            talk.update(&subagent_update(&runs));
+            assert_eq!(talk.statuses(), [SubagentStatus::Running]);
+            talk.update(&subagent_update(&lost));
+            assert_eq!(talk.statuses(), [SubagentStatus::Done]);
+        }
+    }
+
+    #[test]
+    fn a_subagent_told_without_a_state_between_two_turns_does_not_run() {
+        let mut talk = Talk::new();
+        talk.stop_reason("end_turn");
+
+        talk.update(&subagent_update(&json!({"title": "Check the rates"})));
+
+        assert!(!talk.view.has_running_subagents());
+    }
+
+    /// A stop can come between the two words of opencode.
+    #[test]
+    fn a_subagent_that_was_made_and_never_ran_ends_with_the_turn() {
+        let mut talk = Talk::new();
+        talk.child("s1", "s2", "created");
+        assert_eq!(talk.statuses(), [SubagentStatus::Running]);
+
+        talk.stop_reason("cancelled");
+
+        assert_eq!(talk.statuses(), [SubagentStatus::Done]);
+    }
+
+    /// opencode asks in the session of the parent, whose turn ends in any way.
+    #[test]
+    fn what_opencode_asks_for_a_subagent_outlives_the_parents_turn() {
+        for reason in ["cancelled", "max_tokens", "end_turn"] {
+            let mut talk = Talk::new();
+            talk.launch();
+            talk.ask(7, &once());
+            talk.apply(question_of_child(8));
+            let pending = talk.waiting();
+
+            talk.stop_reason(reason);
+
+            let lines = talk.answer(&pending, ApprovalDecision::Allow, None);
+            assert_eq!(lines.map(|lines| lines.len()), Ok(1), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_clear_keeps_what_a_subagent_was_saying() {
+        let mut talk = Talk::new();
+        talk.launch();
+        talk.say_in("s2", "Two rates are old.");
+        talk.stop_reason("end_turn");
+        let item = talk.subagents()[0].item;
+
+        talk.apply(AcpMessage::Cleared {
+            session: AcpSessionId::new("s9".to_owned()),
+            options: Vec::new(),
+            notices: Vec::new(),
+            next: None,
+        });
+
+        assert_eq!(talk.texts_under(Some(item)), ["Two rates are old."]);
+    }
+
+    #[test]
+    fn a_message_between_sessions_shows_where_it_goes() {
+        let mut talk = Talk::new();
+        talk.update(&subagent_update(&json!({"title": "Check the rates"})));
+        let piece = json!({"sessionUpdate": "session_message_chunk", "messageId": "m1",
+            "content": {"type": "text", "text": "Look for old rates.\nBe quick."}});
+        let reader = json!({"sessionUpdate": "session_message", "messageId": "m1",
+            "senderSessionId": "s1", "recipientSessionId": "s2"});
+        // Both sessions tell it.
+        for session in ["s1", "s2"] {
+            talk.update_in(session, &piece);
+            talk.update_in(session, &reader);
+        }
+
+        let messages: Vec<(Option<ItemId>, &str, Option<&str>)> = talk
+            .view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::Notice { text, detail, kind } => {
+                    assert_eq!(*kind, NoticeKind::Message);
+                    Some((item.parent, text.as_str(), detail.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        let item = talk.subagents()[0].item;
+        assert_eq!(
+            messages,
+            [(
+                Some(item),
+                "Look for old rates.",
+                Some("Look for old rates.\nBe quick.")
+            )]
         );
     }
 
@@ -1233,7 +1782,7 @@ mod tests {
         let mut talk = Talk::new();
         let mut other = Talk::new();
         let session = json!({"session": "s2", "options": [], "version": null,
-            "takes_images": false, "notices": []});
+            "takes_images": false, "fork_support": "unsupported", "notices": []});
         other.reader.read_opened(&mut other.view, &session).unwrap();
 
         let first = talk.ask(7, &once());
@@ -1241,11 +1790,8 @@ mod tests {
         talk.reader
             .process_started(&mut talk.view, ProcessSession::Resumed);
         talk.reader.read_opened(&mut talk.view, &opened()).unwrap();
-        let AcpMessage::Permission { id, asked } = question(7, &once()) else {
-            panic!("a question");
-        };
-        let message = AcpMessage::Permission { id, asked };
-        talk.reader.apply(&mut talk.view, message, at(9000));
+        talk.reader
+            .apply(&mut talk.view, question(7, &once()), at(9000));
         let next_process = talk.waiting();
 
         assert_ne!(first, same_number);
@@ -1320,9 +1866,11 @@ mod tests {
             ]),
         );
 
+        let offered = talk.approval().allow_once;
         let allowed = talk.answer(&pending, ApprovalDecision::Allow, None);
         let denied = talk.answer(&pending, ApprovalDecision::Deny, None);
 
+        assert_eq!(offered, AllowOnce::Unavailable);
         assert!(matches!(allowed, Err(AnswerError::Mismatch(_))));
         assert!(matches!(
             denied.unwrap().as_slice(),
@@ -1389,16 +1937,8 @@ mod tests {
         talk.call("c1", "in_progress");
         talk.stop_reason("end_turn");
 
-        let line = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
-            "params": {"sessionId": "s1", "options": once(), "toolCall": {"toolCallId": "c1"}}});
-        let AgentMessage::Request {
-            id,
-            request: AgentRequest::Permission(asked),
-        } = line.to_string().parse().unwrap()
-        else {
-            panic!("not a permission request");
-        };
-        talk.apply(AcpMessage::Permission { id, asked });
+        let call = json!({"toolCallId": "c1"});
+        talk.apply(question_in("s1", 7, &call, &once()));
 
         assert_eq!(talk.approval().summary, "cargo test");
         assert_eq!(talk.calls().len(), 1);
@@ -1406,21 +1946,12 @@ mod tests {
 
     /// The daemon's card is all the user sees of what they allow.
     #[test]
-    fn a_question_about_a_file_says_what_happens_to_it() {
+    fn a_question_says_what_the_call_does() {
         let ask = |kind: &str, input: &Value| {
-            let line = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
-                "params": {"sessionId": "s1", "options": once(), "toolCall": {
-                    "toolCallId": "c1", "kind": kind, "rawInput": input,
-                    "locations": [{"path": "/srv/shop/a.rs"}]}}});
-            let AgentMessage::Request {
-                id,
-                request: AgentRequest::Permission(asked),
-            } = line.to_string().parse().unwrap()
-            else {
-                panic!("not a permission request");
-            };
+            let call = json!({"toolCallId": "c1", "kind": kind, "rawInput": input,
+                "locations": [{"path": "/srv/shop/a.rs"}]});
             let mut talk = Talk::new();
-            talk.apply(AcpMessage::Permission { id, asked });
+            talk.apply(question_in("s1", 7, &call, &once()));
             let approval = talk.approval();
             (approval.tool.clone(), approval.input.clone())
         };
@@ -1433,6 +1964,17 @@ mod tests {
         assert_eq!(ask("delete", &Value::Null), path("Delete"));
         // The app reads a `command` as a shell's.
         assert_eq!(ask("edit", &json!({"command": "insert"})), path("Edit"));
+
+        let shell = |input: &Value| ("Shell".to_owned(), input.clone());
+        let in_words = json!({"command": ["rm", "-r", "dist"], "cwd": "/srv/shop"});
+        let named_otherwise = json!({"cmd": "rm -r dist"});
+        let whole = json!({"command": "rm -r dist", "cwd": "/srv/shop"});
+        assert_eq!(ask("execute", &in_words), shell(&in_words));
+        assert_eq!(ask("execute", &named_otherwise), shell(&named_otherwise));
+        assert_eq!(
+            ask("execute", &whole),
+            shell(&json!({"command": "rm -r dist"}))
+        );
     }
 
     #[test]

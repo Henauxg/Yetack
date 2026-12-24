@@ -10,10 +10,10 @@ use cockpit_protocol::{
     AgentDetails, AgentId, AgentOption, AgentOptionId, AgentOptionValue, AgentStatus, AgentSummary,
     Answer, AnswerState, Approval, AskedQuestion, BackgroundTask, BackgroundTaskId,
     BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, CostUsd, Decline, Effort, EffortSource,
-    Event, HarnessKind, HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer, McpToolId,
-    MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan, Position, ProfileId, Prompt,
-    PromptId, Question, QuestionAnswer, Repository, Requirement, ScheduledPrompt, SessionId,
-    SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall,
+    Event, ForkSupport, HarnessKind, HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer,
+    McpToolId, MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan, Position, ProfileId,
+    Prompt, PromptId, Question, QuestionAnswer, Repository, Requirement, ScheduledPrompt,
+    SessionId, SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall,
     TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
     UserMessage, WaitingPrompt, WaitingState,
 };
@@ -110,6 +110,8 @@ pub(crate) const UNREAD_PROMPT_NOTICE: &str = "Message not sent";
 /// The user starts the conversation over with `/clear`.
 pub(crate) const CLEARED_NOTICE: &str = "Conversation cleared";
 pub(crate) const COMPACTED_NOTICE: &str = "Conversation compacted";
+/// Titles what an agent keeps of a conversation it compacted.
+pub(crate) const SUMMARY_TITLE: &str = "Conversation summary";
 /// Why an answer of one kind cannot answer an item that waits for another.
 pub(crate) const ANSWER_KIND_MISMATCH: &str = "the answer's kind does not match what waits";
 const NO_DECLINE: &str = "this question cannot be declined";
@@ -257,6 +259,7 @@ impl AgentView {
             mark: Mark::Unmarked,
             repository: None,
             harness_version: None,
+            fork_support: None,
             next_scheduled_at: None,
             task: None,
         };
@@ -334,9 +337,14 @@ impl AgentView {
         !self.origins.is_empty()
     }
 
+    /// Whether an approval, a question or a plan waits for an answer.
+    pub(crate) fn waits_for_user(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Whether a prompt sent now would wait for the current turn.
     pub(crate) fn is_busy(&self) -> bool {
-        self.working || !self.pending.is_empty()
+        self.working || self.waits_for_user()
     }
 
     /// Whether `claude` holds a prompt that Claude has not read yet. It starts a turn with it
@@ -925,6 +933,10 @@ impl AgentView {
         self.version_known = true;
     }
 
+    pub(crate) fn set_fork_support(&mut self, support: ForkSupport) {
+        self.summary.fork_support = Some(support);
+    }
+
     /// The harness on the machine has `version`. A process says its own only as its first turn
     /// starts: until then, it counts as running this one.
     pub(crate) fn assume_harness_version(&mut self, version: &HarnessVersion) {
@@ -1266,6 +1278,38 @@ impl AgentView {
         };
         if subagents::end(&mut self.details.subagents, item, &ended) {
             self.details_changed = true;
+        }
+    }
+
+    /// The subagent of `item` works, for the first time or again.
+    pub(crate) fn subagent_works(&mut self, item: ItemId) {
+        if let Some(subagent) = subagents::find_mut(&mut self.details.subagents, item)
+            && !subagent.status.is_running()
+        {
+            subagent.status = SubagentStatus::Running;
+            subagent.ended_at = None;
+            subagent.error = None;
+            self.details_changed = true;
+        }
+    }
+
+    /// The program gives the subagent of `item` another name.
+    pub(crate) fn rename_subagent(&mut self, item: ItemId, name: &str) {
+        let name = tools::one_line(name);
+        if let Some(subagent) = subagents::find_mut(&mut self.details.subagents, item)
+            && subagent.description != name
+        {
+            subagent.description.clone_from(&name);
+            self.details_changed = true;
+        }
+        let named = find_item(&self.items, item).is_some_and(
+            |item| matches!(&item.body, ItemBody::Subagent(call) if call.summary == name),
+        );
+        if !named
+            && let Some(item) = self.item_mut(item)
+            && let ItemBody::Subagent(call) = &mut item.body
+        {
+            call.summary = name;
         }
     }
 

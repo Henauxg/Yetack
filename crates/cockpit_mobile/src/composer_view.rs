@@ -177,7 +177,7 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
     let entry = state.agents.get(&agent)?;
     let exited = entry.summary.status == AgentStatus::Exited;
     let query = drafts.palette.query.as_str();
-    let mut entries = actions::matching_actions(&MENU_ACTIONS, entry.summary.harness, query);
+    let mut entries = actions::matching_actions(&MENU_ACTIONS, entry, query);
     entries.extend(actions::command_entries(
         &entry.commands,
         &reload::offered(state, agent),

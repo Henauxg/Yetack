@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "compaction_summary_chunk",
+      "compactionId": "compaction-1",
+      "content": {
+        "type": "text",
+        "text": "The cart counts"
+      }
+    }
+  }
+}

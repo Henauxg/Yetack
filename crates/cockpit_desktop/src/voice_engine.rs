@@ -883,12 +883,8 @@ fn append_to_answer(
     else {
         return;
     };
-    let mut other = drafts
-        .questions
-        .get(&question.pending)
-        .and_then(|draft| draft.other.get(asked))
-        .cloned()
-        .unwrap_or_default();
+    let draft = drafts.question(question);
+    let mut other = draft.other.get(asked).cloned().unwrap_or_default();
     append_to(&mut other, text);
     actions::set_other_answer(drafts, question, asked, other);
 }

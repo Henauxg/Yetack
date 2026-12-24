@@ -388,6 +388,7 @@ fn new_summary(
         mark: Mark::Unmarked,
         repository: None,
         harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
     }

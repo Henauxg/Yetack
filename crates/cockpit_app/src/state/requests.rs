@@ -1076,9 +1076,7 @@ pub fn apply_response(
             }
             match result {
                 Ok(ResponseBody::Commands { commands }) => {
-                    if let Some(entry) = state.agents.get_mut(&agent) {
-                        entry.commands = commands;
-                    }
+                    actions::commands_arrived(state, drafts, agent, commands);
                 }
                 other => report(state, method, other),
             }

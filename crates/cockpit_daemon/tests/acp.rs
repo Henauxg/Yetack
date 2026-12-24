@@ -18,13 +18,14 @@ use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentId, AgentOptionCategory, AgentOptionId, AgentOptionValue,
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Decline, Effort,
-    ErrorBody, ErrorCode, Event, ExportStartParams, HarnessKind, HarnessVersion, HistoryParams,
-    Image, ImageMediaType, ItemBody, ItemId, MemoryCopy, PastSession, PendingId, PermissionMode,
-    ProfileAddParams, ProfileChangeParams, ProfileId, Prompt, PromptDelivery, PromptParams,
-    Question, QuestionAnswer, QueuedPromptParams, RenameParams, Request, ResponseBody,
-    SessionCursor, SessionId, SessionResumeParams, SessionsOlderParams, SetEffortParams,
-    SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams, TaskStatus, ToolCall,
-    ToolCallStatus, TranscriptItem, TransferAction, TurnEnd, TurnOutcome, WaitingState,
+    ErrorBody, ErrorCode, Event, ExportStartParams, ForkSupport, HarnessKind, HarnessVersion,
+    HistoryParams, Image, ImageMediaType, ItemBody, ItemId, MemoryCopy, PastSession, PendingId,
+    PermissionMode, PlaceParams, ProfileAddParams, ProfileChangeParams, ProfileId, Prompt,
+    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, RenameParams,
+    Request, ResponseBody, SessionCursor, SessionId, SessionResumeParams, SessionsOlderParams,
+    SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams,
+    SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TurnEnd,
+    TurnOutcome, WaitingState,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -91,7 +92,8 @@ impl Daemon {
         let connect = Connection::connect(&transport, None);
         let (connection, welcome) = tokio::time::timeout(WAIT, connect).await.unwrap().unwrap();
         if let Catchup::Snapshot(snapshot) = welcome.catchup {
-            self.summary = snapshot.agents.into_iter().next();
+            let mut agents = snapshot.agents.into_iter();
+            self.summary = agents.find(|summary| summary.id == self.agent);
         }
         self.running = Some((daemon, connection));
     }
@@ -220,14 +222,21 @@ impl Daemon {
                 panic!("never {what}: {:?} {:#?}", self.summary, self.items);
             };
             match record.expect("the connection is open").event {
-                Event::AgentAdded(summary) | Event::AgentUpdated(summary) => {
+                Event::AgentAdded(summary) | Event::AgentUpdated(summary)
+                    if summary.id == self.agent =>
+                {
                     self.summary = Some(summary);
                 }
-                Event::TranscriptAppended { item, .. } | Event::TranscriptChanged { item, .. } => {
+                Event::TranscriptAppended { agent, item }
+                | Event::TranscriptChanged { agent, item }
+                    if agent == self.agent =>
+                {
                     self.items.insert(item.id, item);
                 }
-                Event::DetailsChanged { details, .. } => self.details = details,
-                Event::DetailsUpdated { changes, .. } => {
+                Event::DetailsChanged { agent, details } if agent == self.agent => {
+                    self.details = details;
+                }
+                Event::DetailsUpdated { agent, changes } if agent == self.agent => {
                     for change in changes {
                         self.details.apply(change);
                     }
@@ -293,6 +302,28 @@ impl Daemon {
         self.agent = agent;
         self.items.clear();
         Ok(())
+    }
+
+    /// Forks the agent into `folder` of the test's own, and follows the fork.
+    async fn fork(&mut self, folder: &str, profile: u32) -> Result<(), ErrorBody> {
+        let params = self.place(folder, profile);
+        let started = self.ask(Request::AgentFork(params)).await?;
+        let ResponseBody::AgentStarted { agent } = started else {
+            panic!("expected AgentStarted: {started:?}");
+        };
+        self.agent = agent;
+        self.summary = None;
+        self.items.clear();
+        Ok(())
+    }
+
+    fn place(&self, folder: &str, profile: u32) -> PlaceParams {
+        PlaceParams {
+            agent: self.agent,
+            folder: self.folder(folder),
+            profile: Some(ProfileId::new(profile)),
+            memory: MemoryCopy::Leave,
+        }
     }
 
     async fn history(&self) -> Result<ResponseBody, RequestError> {
@@ -548,6 +579,40 @@ async fn a_plan_and_what_the_session_used_show() {
 }
 
 #[tokio::test]
+async fn a_subagent_shows_its_work_after_the_turn() {
+    let mut daemon = Daemon::agent("subagent Check the rates").await;
+    daemon
+        .until("the subagent is done", |daemon| {
+            let subagents = daemon.details.subagents.iter();
+            subagents
+                .map(|subagent| subagent.status)
+                .eq([SubagentStatus::Done])
+        })
+        .await;
+    daemon.until_turns(1).await;
+
+    let subagent = &daemon.details.subagents[0];
+    assert_eq!(subagent.description, "Check the rates");
+    assert_eq!(subagent.tool_calls, 1);
+    let under: Vec<&TranscriptItem> = daemon
+        .items
+        .values()
+        .filter(|item| item.parent == Some(subagent.item))
+        .collect();
+    assert!(
+        matches!(
+            under.as_slice(),
+            [
+                TranscriptItem { body: ItemBody::ToolCall(call), .. },
+                TranscriptItem { body: ItemBody::AssistantText { markdown, .. }, .. },
+            ] if call.summary == "cargo test" && markdown == "Subagent done."
+        ),
+        "{under:?}"
+    );
+    assert_eq!(daemon.outcomes(), [TurnOutcome::Completed]);
+}
+
+#[tokio::test]
 async fn an_approval_takes_the_users_answer() {
     let mut daemon = Daemon::agent("approve").await;
     daemon.until_status(AgentStatus::NeedsYou).await;
@@ -727,6 +792,27 @@ async fn an_answer_between_two_turns_lets_the_next_prompt_go() {
     assert_eq!(
         &said[said.len() - 2..],
         ["> Use nextest", "Echo: Use nextest"]
+    );
+}
+
+/// No answer tells that the agent stopped. The prompt that waited for the user goes then.
+#[tokio::test]
+async fn a_stop_between_two_turns_ends_the_question_and_lets_the_next_prompt_go() {
+    let mut daemon = Daemon::agent("later").await;
+    daemon.until_turns(1).await;
+    assert_eq!(daemon.status(), Some(AgentStatus::NeedsYou));
+    daemon.prompt("Then this").await;
+
+    daemon.interrupt().await;
+    daemon.until_turns(2).await;
+
+    assert_eq!(daemon.approval().answer, AnswerState::Cancelled);
+    assert_eq!(daemon.said().last().unwrap(), "Echo: Then this");
+    assert_eq!(daemon.summary().activity, None);
+    assert_eq!(daemon.sent("session/cancel"), 1);
+    assert_eq!(
+        daemon.outcomes(),
+        [TurnOutcome::Completed, TurnOutcome::Completed]
     );
 }
 
@@ -1520,4 +1606,162 @@ async fn a_program_that_lists_or_repeats_nothing_says_so() {
         daemon.said(),
         ["! The agent does not repeat this conversation: its earlier messages do not show"]
     );
+}
+
+#[tokio::test]
+async fn a_fork_shows_the_conversation_and_goes_on_apart() {
+    let (mut daemon, session) = after_a_turn("--past --fork").await;
+    let source = daemon.agent;
+    let dry = choice("dry");
+    daemon.choose("tone", dry.clone()).await.unwrap();
+    daemon.until_option("tone", &dry).await;
+
+    daemon.fork("work", PROFILE).await.unwrap();
+    daemon
+        .until("the conversation shows", |daemon| daemon.said() == REPEATED)
+        .await;
+    daemon.until_option("tone", &dry).await;
+    daemon.prompt("Hello").await;
+    daemon.until_turns(1).await;
+
+    let fork = daemon.summary().clone();
+    assert_ne!(daemon.agent, source);
+    assert_eq!(fork.title, "Greeting (fork)");
+    assert!(fork.session.is_some() && fork.session.as_ref() != Some(&session));
+    // The program lists both, and forks the fork too.
+    let (kept, _) = daemon.past(None).await.unwrap();
+    assert!(
+        kept.iter()
+            .any(|kept| Some(&kept.id) == fork.session.as_ref())
+    );
+    daemon.fork("work", PROFILE).await.unwrap();
+    daemon
+        .until("a session", |daemon| {
+            daemon
+                .summary
+                .as_ref()
+                .is_some_and(|summary| summary.session.is_some())
+        })
+        .await;
+    assert_ne!(daemon.summary().session, fork.session);
+}
+
+/// A restart before the first message would lose a fork the program had not made yet.
+#[tokio::test]
+async fn a_fork_keeps_its_session_over_a_restart() {
+    let (mut daemon, session) = after_a_turn("--past --fork").await;
+    daemon.fork("work", PROFILE).await.unwrap();
+    daemon
+        .until("the conversation shows", |daemon| daemon.said() == REPEATED)
+        .await;
+    let fork = daemon.summary().session.clone();
+
+    daemon.stop();
+    daemon.run().await;
+    daemon.prompt("Hello").await;
+    daemon.until_turns(1).await;
+
+    assert!(fork.is_some() && fork.as_ref() != Some(&session));
+    assert_eq!(daemon.summary().session, fork);
+}
+
+/// The app greys "Fork to…" out by it, also while the agent does not run.
+#[tokio::test]
+async fn an_agent_says_whether_its_program_forks() {
+    for (args, support) in [
+        ("--past --fork", ForkSupport::Supported),
+        ("--past", ForkSupport::Unsupported),
+    ] {
+        let (mut daemon, _) = after_a_turn(args).await;
+        assert_eq!(daemon.summary().fork_support, Some(support), "{args}");
+        let agent = daemon.agent;
+        daemon
+            .ask(Request::AgentStop(AgentParams { agent }))
+            .await
+            .unwrap();
+        daemon.until_status(AgentStatus::Exited).await;
+
+        daemon.stop();
+        daemon.summary = None;
+        daemon.run().await;
+
+        assert_eq!(daemon.status(), Some(AgentStatus::Exited));
+        assert_eq!(daemon.summary().fork_support, Some(support), "{args}");
+    }
+}
+
+/// An update of the program can bring the fork.
+#[tokio::test]
+async fn a_program_that_starts_again_says_anew_whether_it_forks() {
+    let (mut daemon, _) = after_a_turn("--past").await;
+    let change = Request::ProfilesChange(ProfileChangeParams {
+        profile: ProfileId::new(PROFILE),
+        name: None,
+        credentials: None,
+        program: Some(program("--past --fork")),
+    });
+    daemon.ask(change).await.unwrap();
+    assert_eq!(
+        daemon.summary().fork_support,
+        Some(ForkSupport::Unsupported)
+    );
+
+    let agent = daemon.agent;
+    let restart = Request::AgentRestart(AgentParams { agent });
+    daemon.ask(restart).await.unwrap();
+
+    daemon
+        .until("the program says it forks", |daemon| {
+            daemon.summary().fork_support == Some(ForkSupport::Supported)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_program_that_cannot_fork_says_so_and_starts_no_agent() {
+    for (args, reason) in [
+        ("--past", "does not fork a conversation"),
+        ("--bare --fork", "cannot take up a past session"),
+        ("--past --same-fork", "made a fork that cannot be opened"),
+    ] {
+        let (mut daemon, _) = after_a_turn(args).await;
+
+        let refused = daemon.fork("work", PROFILE).await.unwrap_err();
+        daemon.prompt("Again").await;
+        daemon.until_turns(2).await;
+
+        assert!(refused.message.contains(reason), "{args}: {refused:?}");
+        assert_eq!(daemon.said().last().unwrap(), "Echo: Again");
+    }
+}
+
+/// The program would go on in the old folder, and keeps its sessions in its own profile.
+#[tokio::test]
+async fn an_agent_forks_only_in_its_place_and_does_not_move() {
+    let (mut daemon, _) = after_a_turn("--past --fork").await;
+    let other = Request::ProfilesAdd(ProfileAddParams {
+        name: "Other".to_owned(),
+        folder: Some(daemon.folder("other")),
+        credentials: CredentialSource::SignIn,
+        harness: HarnessKind::Acp,
+        program: Some(program("--past --fork")),
+    });
+    let Ok(ResponseBody::Profile(other)) = daemon.ask(other).await else {
+        panic!("expected the profile to be added");
+    };
+
+    let folder = daemon.fork("state", PROFILE).await.unwrap_err();
+    let profile = daemon
+        .fork("work", other.profile.id.get())
+        .await
+        .unwrap_err();
+    let place = daemon.place("state", PROFILE);
+    let moved = daemon.ask(Request::AgentChangeFolder(place)).await;
+    let moved = moved.unwrap_err();
+
+    for refused in [&folder, &profile, &moved] {
+        assert_eq!(refused.code, ErrorCode::Unsupported, "{refused:?}");
+    }
+    assert!(folder.message.contains("only in its own folder"));
+    assert!(moved.message.contains("does not move"), "{moved:?}");
 }

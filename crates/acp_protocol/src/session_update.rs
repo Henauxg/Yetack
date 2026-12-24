@@ -2,10 +2,12 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::compaction::{Compaction, SummaryChunk};
 use crate::config_option::ConfigOptions;
 use crate::content::Content;
 use crate::ids::{MessageId, SessionId};
 use crate::open_word::OpenWord;
+use crate::subagent::{SessionMessage, SessionMessageChunk, SubagentUpdate};
 use crate::tool_call::ToolCall;
 use crate::wire;
 
@@ -41,6 +43,13 @@ pub enum SessionUpdate {
     /// The mode in force, by its id, for an agent that tells modes without options.
     CurrentMode(String),
     Usage(UsageUpdate),
+    Compaction(Compaction),
+    /// A piece of a compaction's summary.
+    CompactionSummary(SummaryChunk),
+    Subagent(SubagentUpdate),
+    SessionMessage(SessionMessage),
+    /// A piece of a message between two sessions.
+    SessionMessageChunk(SessionMessageChunk),
     /// JSON of a kind this crate does not know, or without a kind, as the agent wrote it.
     Unknown(Value),
 }
@@ -58,6 +67,11 @@ enum UpdateKind {
     ConfigOptionUpdate,
     CurrentModeUpdate,
     UsageUpdate,
+    CompactionUpdate,
+    CompactionSummaryChunk,
+    SubagentUpdate,
+    SessionMessage,
+    SessionMessageChunk,
 }
 
 /// A piece of a message. Nothing marks the last one.
@@ -155,6 +169,17 @@ impl<'de> Deserialize<'de> for SessionUpdate {
                 CurrentMode::deserialize(value).map(|mode| Self::CurrentMode(mode.current_mode_id))
             }
             UpdateKind::UsageUpdate => UsageUpdate::deserialize(value).map(Self::Usage),
+            UpdateKind::CompactionUpdate => Compaction::deserialize(value).map(Self::Compaction),
+            UpdateKind::CompactionSummaryChunk => {
+                SummaryChunk::deserialize(value).map(Self::CompactionSummary)
+            }
+            UpdateKind::SubagentUpdate => SubagentUpdate::deserialize(value).map(Self::Subagent),
+            UpdateKind::SessionMessage => {
+                SessionMessage::deserialize(value).map(Self::SessionMessage)
+            }
+            UpdateKind::SessionMessageChunk => {
+                SessionMessageChunk::deserialize(value).map(Self::SessionMessageChunk)
+            }
         };
         read.map_err(|error| serde::de::Error::custom(format!("`{kind}` update: {error}")))
     }
@@ -184,6 +209,11 @@ mod tests {
                 "config_option_update",
                 "current_mode_update",
                 "usage_update",
+                "compaction_update",
+                "compaction_summary_chunk",
+                "subagent_update",
+                "session_message",
+                "session_message_chunk",
             ]
         );
     }

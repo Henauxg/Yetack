@@ -212,6 +212,20 @@ impl Harness {
         }
     }
 
+    /// Reads the answer to [`HarnessRequest::Interrupt`] into the view. True when it ended work
+    /// that no turn's end tells of: a queued prompt can go then.
+    pub(crate) fn read_interrupted(
+        &mut self,
+        view: &mut AgentView,
+        body: &Value,
+        now: Timestamp,
+    ) -> bool {
+        match self {
+            Self::Acp(reader) => reader.read_interrupted(view, body, now),
+            Self::Claude(_) | Self::Codex(_) => false,
+        }
+    }
+
     /// Reads the answer to [`HarnessRequest::ContextUsage`] into the view.
     pub(crate) fn read_context(
         &self,

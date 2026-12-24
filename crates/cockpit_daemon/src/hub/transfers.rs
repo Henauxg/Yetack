@@ -975,7 +975,7 @@ fn goes_between_machines(harness: HarnessKind) -> Result<(), ErrorBody> {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => Ok(()),
         HarnessKind::Acp => Err(errors::unsupported(
-            "Yetack does not send an ACP agent to another machine yet".to_owned(),
+            "an ACP agent's program keeps its conversations on its own machine".to_owned(),
         )),
     }
 }

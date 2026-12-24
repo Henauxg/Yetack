@@ -11,8 +11,8 @@ use cockpit_app::state::code_sign_in::{self, CodeSignIn};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
 use cockpit_app::state::{QuestionDraft, SentAnswer, actions, profiles};
 use cockpit_protocol::{
-    AgentId, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, ProfileId, Question,
-    Selection,
+    AgentId, AllowOnce, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, ProfileId,
+    Question, Selection,
 };
 use dioxus::prelude::*;
 
@@ -58,6 +58,7 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
         input,
         edit,
         reason,
+        allow_once,
         always,
         sent,
     } = approval;
@@ -112,12 +113,14 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
                 span { class: "card-note", "{reason}" }
             }
             div { class: "card-actions stretch",
-                button {
-                    class: "button primary",
-                    r#type: "button",
-                    disabled: sent,
-                    onclick: answer(ApprovalDecision::Allow),
-                    "{cards::ALLOW_ONCE}"
+                if allow_once == AllowOnce::Offered {
+                    button {
+                        class: "button primary",
+                        r#type: "button",
+                        disabled: sent,
+                        onclick: answer(ApprovalDecision::Allow),
+                        "{cards::ALLOW_ONCE}"
+                    }
                 }
                 for choice in always {
                     {
@@ -371,11 +374,11 @@ fn WaitingQuestion(
     refusal: Option<String>,
 ) -> Element {
     let phone: Phone = use_context();
-    let pending = question.pending.clone();
+    let for_draft = question.clone();
     // Its own draft alone: typing elsewhere leaves the card as it is.
-    let draft = use_memo(move || phone.drafts.read().questions.get(&pending).cloned());
+    let draft = use_memo(move || phone.drafts.read().question(&for_draft).into_owned());
     // Once answered, the card folds shut as it was: the state has let its draft go.
-    let mut last = use_hook(|| CopyValue::new((None::<QuestionDraft>, None::<SentAnswer>)));
+    let mut last = use_hook(|| CopyValue::new((QuestionDraft::default(), None::<SentAnswer>)));
     let (draft, sent_answer) = if question.answer == AnswerState::Waiting {
         let live = (draft(), sent);
         last.set(live.clone());
@@ -386,11 +389,10 @@ fn WaitingQuestion(
     let sent = sent_answer.is_some();
     let moved_at = use_signal(|| None::<Instant>);
     let count = question.questions.len();
-    let shown = actions::shown_question(&question, draft.as_ref());
-    let has_answer = |asked: usize| draft.as_ref().is_some_and(|draft| draft.has_answer(asked));
-    let answered = (0..count).filter(|&asked| has_answer(asked)).count();
-    let complete = actions::question_answers(&question, draft.as_ref()).is_some();
-    let next = actions::next_unanswered(&question, draft.as_ref()).and_then(|next| {
+    let shown = actions::shown_question(&question, &draft);
+    let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
+    let complete = actions::question_answers(&question, &draft).is_some();
+    let next = actions::next_question(&question, &draft).and_then(|next| {
         let asked = question.questions.get(next)?;
         Some((next, cards::tab_label(asked, next)))
     });
@@ -419,7 +421,7 @@ fn WaitingQuestion(
                 div { class: "question-tabs", role: "tablist",
                     for (index , tab) in question.questions.iter().enumerate() {
                         {
-                            let done = has_answer(index);
+                            let done = draft.has_answer(index);
                             let question = for_tabs.clone();
                             let label = cards::tab_label(tab, index);
                             rsx! {
@@ -453,8 +455,8 @@ fn WaitingQuestion(
                         question: question.clone(),
                         index,
                         shown: index == shown,
-                        picks: draft.as_ref().and_then(|draft| draft.picks.get(index).cloned()).unwrap_or_default(),
-                        other: draft.as_ref().and_then(|draft| draft.other.get(index).cloned()).unwrap_or_default(),
+                        picks: draft.picks.get(index).cloned().unwrap_or_default(),
+                        other: draft.other.get(index).cloned().unwrap_or_default(),
                         multiple: asked.selection == Selection::Multiple,
                         sent,
                         moved_at,
@@ -467,7 +469,7 @@ fn WaitingQuestion(
                     button {
                         class: "button next-question",
                         r#type: "button",
-                        disabled: next.is_none() || sent,
+                        disabled: next.is_none(),
                         onclick: move |_| {
                             if let Some((next, _)) = next {
                                 let mut drafts = phone.drafts;
@@ -590,7 +592,7 @@ fn QuestionPanel(
                                     actions::pick_option(&mut drafts, &question, index, option_index);
                                     let now_shown = actions::shown_question(
                                         &question,
-                                        drafts.questions.get(&question.pending),
+                                        &drafts.question(&question),
                                     );
                                     if now_shown != index {
                                         moved_at.set(Some(Instant::now()));

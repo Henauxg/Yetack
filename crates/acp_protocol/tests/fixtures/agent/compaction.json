@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "compaction_update",
+      "compactionId": "compaction-1",
+      "status": "in_progress"
+    }
+  }
+}

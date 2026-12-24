@@ -33,7 +33,7 @@ use crate::transcript::details::{command_changes, commands_from_names, mark_skil
 use crate::transcript::tools::{ChangedLines, changed_lines, without_large_texts};
 use crate::transcript::{
     ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, CLEARED_NOTICE, COMPACTED_NOTICE,
-    FollowUp, SubagentStart, TaskCounts, TurnEnding, user_message,
+    FollowUp, SUMMARY_TITLE, SubagentStart, TaskCounts, TurnEnding, user_message,
 };
 
 /// `system` subtypes the reader reads that `claude_protocol` leaves untyped.
@@ -72,7 +72,6 @@ const REFUSED_STATUS: &str = "API Error: 403";
 /// The notice of a refused request, with Claude Code's text as its detail.
 const REFUSED_NOTICE: &str =
     "The API refused the request (HTTP 403). No sign-in fixes it: send the message again.";
-const SUMMARY_TITLE: &str = "Conversation summary";
 /// Titles context Claude Code adds that no line before it explains.
 const CONTEXT_TITLE: &str = "Context added by Claude Code";
 /// A new conversation for a reason this daemon does not know.
@@ -1420,6 +1419,7 @@ mod tests {
             repository: None,
             background_running: 0,
             harness_version: None,
+            fork_support: None,
             next_scheduled_at: None,
             task: None,
         };

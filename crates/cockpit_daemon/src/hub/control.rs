@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::harness::{ChosenOption, HarnessKind, HarnessRequest, PluginsReloaded, SkillsReloaded};
 use crate::hub::input::{ControlPurpose, Reply};
 use crate::hub::state::Hub;
-use crate::hub::{agents, errors};
+use crate::hub::{agents, errors, state};
 use crate::process::ControlFailure;
 use crate::store::{AgentRecord, TakenUp};
 use crate::transcript::AgentView;
@@ -85,6 +85,7 @@ impl Hub {
         let mut rename_session = false;
         let mut refresh_effort = false;
         let mut send_queued = false;
+        let mut rests = false;
         let mut reconnect_after_sign_in = None;
         let mut arrival = None;
         match purpose {
@@ -152,6 +153,9 @@ impl Hub {
                     .as_ref()
                     .is_ok_and(|body| harness.read_holds_no_prompt(body));
                 send_queued = holds_none && view.release_unheld_prompts();
+                rests = result
+                    .as_ref()
+                    .is_ok_and(|body| harness.read_interrupted(view, body, state::now()));
                 let result = result
                     .map(|_| ResponseBody::Done)
                     .map_err(|failure| errors::control_failed(id, kind, failure));
@@ -287,6 +291,9 @@ impl Hub {
         }
         if send_queued {
             self.send_next_queued(id);
+        }
+        if rests {
+            self.send_queued_to_idle(id);
         }
         if past_shown {
             // Its log has the past before the record says so: a daemon that dies between the two

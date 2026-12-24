@@ -26,7 +26,7 @@ class FakeElement {
 
 /** Runs the script in a page. Returns what it sent, how to give it an event, and its live mode. */
 async function runBridge(given) {
-  const mode = { bindings: [], map_answers: [], ...given };
+  const mode = { bindings: [], answer_letters: [], map_answers: [], ...given };
   const sent = [];
   const listeners = [];
   const received = [
@@ -88,7 +88,7 @@ Deno.test("a held Enter answers a question card once", async () => {
 
 Deno.test("the keys on a waiting card answer that card, whichever waits last", async () => {
   // The last card to wait is an approval, which takes no Enter, digit or arrow.
-  const { sent, dispatch } = await runBridge({ answer_letters: true });
+  const { sent, dispatch } = await runBridge({ answer_letters: ["y", "n"] });
   const card = new FakeElement({ dataset: { waitingItem: "7" }, marks: ["[data-question-item]"] });
   const onCard = new FakeElement({ dataset: {} }, {
     "[data-waiting-item]": card,
@@ -131,7 +131,10 @@ Deno.test("an approval with the focus takes its letters while a question waits l
 });
 
 Deno.test("a held Y or N answers one card, in the chat, the composer and the map", async () => {
-  const { sent, dispatch } = await runBridge({ answer_letters: true, map_answers: ["map-1"] });
+  const { sent, dispatch } = await runBridge({
+    answer_letters: ["y", "n"],
+    map_answers: ["map-1"],
+  });
   const card = new FakeElement({ dataset: { waitingItem: "5" } });
   const map = { getAttribute: () => "map-1" };
   const targets = [
@@ -153,14 +156,25 @@ Deno.test("a held Y or N answers one card, in the chat, the composer and the map
 });
 
 Deno.test("the rest of a held Y or N types nothing once no card waits", async () => {
-  const { sent, dispatch, mode } = await runBridge({ answer_letters: true });
+  const { sent, dispatch, mode } = await runBridge({ answer_letters: ["y", "n"] });
   const target = new FakeElement({ id: COMPOSER, tagName: "TEXTAREA", value: "" });
   const typed = (key, repeat) => !dispatch("keydown", { key, repeat, target });
 
   assertEquals(typed("n", false), false, "the press answers the last card");
-  mode.answer_letters = false;
+  mode.answer_letters = [];
   assertEquals([typed("n", true), typed("n", true)], [false, false]);
   assertEquals([typed("n", false), typed("n", true)], [true, true], "a new press types");
+  assertEquals(sent.filter((message) => message.type === "key").length, 1);
+});
+
+Deno.test("a letter the waiting card does not take is typed in the composer", async () => {
+  // An approval its program cannot give just once: Y does nothing to it.
+  const { sent, dispatch } = await runBridge({ answer_letters: ["n"] });
+  const target = new FakeElement({ id: COMPOSER, tagName: "TEXTAREA", value: "" });
+
+  assertEquals(dispatch("keydown", { key: "y", target }), false);
+  assertEquals(sent.filter((message) => message.type === "key"), []);
+  assertEquals(dispatch("keydown", { key: "n", target }), true);
   assertEquals(sent.filter((message) => message.type === "key").length, 1);
 });
 

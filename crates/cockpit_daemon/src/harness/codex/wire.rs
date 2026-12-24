@@ -32,7 +32,6 @@ const CLIENT_NAME: &str = "yetack";
 const NOT_FOR_CODEX: &str = "Codex agents do not have this yet";
 const NO_SUCH_MODE: &str = "Codex has no such permission mode";
 const NOT_OPEN: &str = "Codex did not open the conversation";
-const NOT_OPEN_YET: &str = "Codex still opens the conversation";
 const PAST_NOT_READ: &str = "Codex did not give the conversation so far";
 const NOT_CLEARED: &str = "Codex did not start a new conversation";
 /// How many turns the daemon asks for at once.
@@ -106,6 +105,14 @@ enum Purpose {
     ReloadSkills,
     /// No one waits for the answer.
     Quiet,
+}
+
+/// A request of the hub's that needs the thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThreadRequest {
+    McpStatus,
+    ReloadMcpServers,
+    ReloadSkills,
 }
 
 /// Where Codex takes a list of the skills from.
@@ -196,6 +203,8 @@ pub(crate) struct Wire {
     /// The prompts a turn refused or left unread, which go before those held.
     returned: VecDeque<Vec<UserInput>>,
     held: VecDeque<CodexLine>,
+    /// The hub's requests that wait for the thread, each with the number it goes under.
+    early: Vec<(i64, ThreadRequest)>,
     /// The user stopped the first turn before its thread opened, at the start or after a clear.
     stops_first_turn: bool,
     purposes: HashMap<i64, Purpose>,
@@ -228,6 +237,7 @@ impl Wire {
             unread_start: None,
             returned: VecDeque::new(),
             held: VecDeque::new(),
+            early: Vec::new(),
             stops_first_turn: false,
             purposes: HashMap::new(),
             requests: 0,
@@ -267,34 +277,14 @@ impl Wire {
             HarnessRequest::AppliedSettings => {
                 Requested::Answered(Ok(json!({ "effort": self.effort })))
             }
-            HarnessRequest::McpStatus => match &self.phase {
-                Phase::Open(thread) => {
-                    let listing = McpListing {
-                        thread: thread.clone(),
-                        first: None,
-                        pages: Vec::new(),
-                    };
-                    self.awaits_mcp = true;
-                    Requested::Waits(request_id(self.ask_mcp_servers(listing, None, out)))
-                }
-                Phase::Opening { .. } | Phase::Failed => refused(NOT_OPEN_YET),
-            },
+            HarnessRequest::McpStatus => self.request_in_thread(ThreadRequest::McpStatus, out),
             // Codex starts every server that failed again, and has no request for one of them.
-            HarnessRequest::McpReconnect { .. } => match &self.phase {
-                Phase::Open(_) => {
-                    self.awaits_mcp = true;
-                    let reload = ClientRequest::McpServerReload;
-                    Requested::Waits(request_id(self.ask(reload, Purpose::ReloadMcpServers, out)))
-                }
-                Phase::Opening { .. } | Phase::Failed => refused(NOT_OPEN_YET),
-            },
-            HarnessRequest::ReloadSkills => match &self.phase {
-                Phase::Open(_) => {
-                    let list = self.skill_list(SkillsFrom::Files);
-                    Requested::Waits(request_id(self.ask(list, Purpose::ReloadSkills, out)))
-                }
-                Phase::Opening { .. } | Phase::Failed => refused(NOT_OPEN_YET),
-            },
+            HarnessRequest::McpReconnect { .. } => {
+                self.request_in_thread(ThreadRequest::ReloadMcpServers, out)
+            }
+            HarnessRequest::ReloadSkills => {
+                self.request_in_thread(ThreadRequest::ReloadSkills, out)
+            }
             // Codex tells the context after each of its steps.
             HarnessRequest::ContextUsage
             | HarnessRequest::PlanUsage
@@ -304,6 +294,50 @@ impl Wire {
             | HarnessRequest::SetOption(_)
             | HarnessRequest::StopTask(_)
             | HarnessRequest::ReloadPlugins => refused(NOT_FOR_CODEX),
+        }
+    }
+
+    /// Sends a request that needs the thread, or holds it back until the thread opens. When it
+    /// never does, the hub stops the process, whose end answers what waits.
+    fn request_in_thread(&mut self, request: ThreadRequest, out: &mut Vec<Outgoing>) -> Requested {
+        if matches!(self.phase, Phase::Failed) {
+            return Requested::Answered(Err(NOT_OPEN.to_owned()));
+        }
+        let number = self.next_request();
+        self.early.push((number, request));
+        self.send_early(out);
+        Requested::Waits(request_id(number))
+    }
+
+    /// Sends the requests that waited for the thread, once it is open.
+    fn send_early(&mut self, out: &mut Vec<Outgoing>) {
+        let Phase::Open(thread) = &self.phase else {
+            return;
+        };
+        let thread = thread.clone();
+        for (number, request) in std::mem::take(&mut self.early) {
+            match request {
+                ThreadRequest::McpStatus => {
+                    self.awaits_mcp = true;
+                    let params = McpServerListParams::new(thread.clone(), None);
+                    let listing = McpListing {
+                        thread: thread.clone(),
+                        first: None,
+                        pages: Vec::new(),
+                    };
+                    let request = ClientRequest::McpServerList(params);
+                    self.ask_as(number, request, Purpose::McpServers(listing), out);
+                }
+                ThreadRequest::ReloadMcpServers => {
+                    self.awaits_mcp = true;
+                    let request = ClientRequest::McpServerReload;
+                    self.ask_as(number, request, Purpose::ReloadMcpServers, out);
+                }
+                ThreadRequest::ReloadSkills => {
+                    let request = self.skill_list(SkillsFrom::Files);
+                    self.ask_as(number, request, Purpose::ReloadSkills, out);
+                }
+            }
         }
     }
 
@@ -907,6 +941,7 @@ impl Wire {
         let (thread, model) = self.take_thread(answer, out);
         // The hub asks for it once the thread is open.
         self.awaits_mcp = true;
+        self.send_early(out);
         self.send_held(out);
         let opened = Opened {
             thread,
@@ -1204,10 +1239,25 @@ impl Wire {
     }
 
     fn ask(&mut self, request: ClientRequest, purpose: Purpose, out: &mut Vec<Outgoing>) -> i64 {
-        self.requests = self.requests.saturating_add(1);
-        let id = CodexRequestId::Number(self.requests);
+        let number = self.next_request();
+        self.ask_as(number, request, purpose, out);
+        number
+    }
+
+    fn ask_as(
+        &mut self,
+        number: i64,
+        request: ClientRequest,
+        purpose: Purpose,
+        out: &mut Vec<Outgoing>,
+    ) {
+        let id = CodexRequestId::Number(number);
         out.push(outgoing(&ClientMessage::request(id, request)));
-        self.purposes.insert(self.requests, purpose);
+        self.purposes.insert(number, purpose);
+    }
+
+    fn next_request(&mut self) -> i64 {
+        self.requests = self.requests.saturating_add(1);
         self.requests
     }
 }
@@ -2384,26 +2434,70 @@ mod tests {
         let reconnect = || HarnessRequest::McpReconnect {
             server: "tracker".to_owned(),
         };
-        let mut talk = Talk::new(None);
-        talk.request(HarnessRequest::Open);
-        let too_early = [
-            talk.request(reconnect()),
-            talk.request(HarnessRequest::McpStatus),
-        ];
-        talk.answer(1, &initialize_answer());
-        talk.answer(2, &thread_answer());
-        talk.written();
+        let mut talk = Talk::open();
 
         let Requested::Waits(asked) = talk.request(reconnect()) else {
             panic!("a reconnect waits for Codex");
         };
         let done = talk.answer(3, &json!({}));
 
-        for early in too_early {
-            assert!(matches!(early, Requested::Answered(Err(_))));
-        }
         assert_eq!(talk.written(), ["config/mcpServer/reload"]);
         assert!(matches!(done, Received::Answer { id, result: Ok(_) } if id == asked));
+    }
+
+    /// The app may ask right after the agent starts.
+    #[test]
+    fn what_needs_the_thread_waits_until_it_opens() {
+        let mut talk = Talk::new(None);
+        talk.request(HarnessRequest::Open);
+        let early = [
+            HarnessRequest::McpStatus,
+            HarnessRequest::McpReconnect {
+                server: "tracker".to_owned(),
+            },
+            HarnessRequest::ReloadSkills,
+        ];
+        let asked = early.map(|request| match talk.request(request) {
+            Requested::Waits(id) => id,
+            Requested::Answered(answer) => panic!("answered before the thread opens: {answer:?}"),
+        });
+        assert_eq!(talk.written(), ["initialize"]);
+
+        talk.answer(1, &initialize_answer());
+        talk.written();
+        // The requests that waited have the numbers from 2 on.
+        talk.answer(5, &thread_answer());
+        let written = talk.written();
+        let page = json!({"data": [{"name": "tracker"}], "nextCursor": null});
+        let mut skills = skills_answer(&["review"]);
+        let answers = [
+            talk.answer(2, &page),
+            talk.answer(3, &json!({})),
+            talk.answer(4, &skills["result"].take()),
+        ];
+
+        assert_eq!(
+            written,
+            [
+                "mcpServerStatus/list thread-1",
+                "config/mcpServer/reload",
+                "skills/list"
+            ]
+        );
+        for (answer, asked) in answers.into_iter().zip(asked) {
+            assert!(matches!(answer, Received::Answer { id, result: Ok(_) } if id == asked));
+        }
+    }
+
+    #[test]
+    fn what_needs_a_thread_that_did_not_open_is_refused() {
+        let mut talk = Talk::new(None);
+        talk.request(HarnessRequest::Open);
+        talk.refuse(1);
+
+        let refused = talk.request(HarnessRequest::McpStatus);
+
+        assert!(matches!(refused, Requested::Answered(Err(why)) if why == NOT_OPEN));
     }
 
     /// Its answer would show in the transcript and in the logs.

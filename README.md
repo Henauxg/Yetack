@@ -65,6 +65,7 @@ An agent runs in the program of the profile you pick for it.
 Yetack also runs programs that speak the [Agent Client Protocol](https://agentclientprotocol.com), such as opencode, Qwen Code and goose.
 Install the program, add a profile and pick it from the list. **Another program** takes any other command.
 The program keeps its own models, modes and settings, and shows them in the composer's menus.
+You can resume its past conversations and fork one in its folder, when the program has a way to.
 
 ## Add a server
 

@@ -115,8 +115,9 @@ impl Hub {
             && !agent.view.is_busy()
             && agent.queue.is_empty()
             && !agent.view.has_unread_prompts()
-            // Codex's subagents are no background tasks, which the summary counts.
-            && !(harness == HarnessKind::Codex && agent.view.has_running_subagents());
+            // The subagents of the other harnesses are no background tasks, which the summary
+            // counts.
+            && (harness == HarnessKind::Claude || !agent.view.has_running_subagents());
         if !rests {
             return Err(errors::agent_working(id));
         }

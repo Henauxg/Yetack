@@ -12,7 +12,8 @@ pub enum ClientRequest {
     /// The first request. Answered by [`InitializeAnswer`](crate::InitializeAnswer).
     #[serde(rename = "initialize")]
     Initialize(InitializeParams),
-    /// Answered by [`SessionAnswer`](crate::SessionAnswer), as are a resume and a load.
+    /// Answered by [`SessionAnswer`](crate::SessionAnswer), as are a resume, a load and a
+    /// fork.
     #[serde(rename = "session/new")]
     SessionNew(SessionNew),
     /// Takes a session up again, for an agent whose
@@ -23,6 +24,11 @@ pub enum ClientRequest {
     /// agent repeats the conversation before it answers.
     #[serde(rename = "session/load")]
     SessionLoad(SessionRef),
+    /// Copies a session into a new one, for an agent whose
+    /// [`SessionCapabilities`](crate::SessionCapabilities) say so. The agent does not repeat the
+    /// conversation.
+    #[serde(rename = "session/fork")]
+    SessionFork(SessionRef),
     /// The sessions the agent keeps, for one whose
     /// [`SessionCapabilities`](crate::SessionCapabilities) say so. Answered by
     /// [`SessionList`](crate::SessionList).
@@ -47,7 +53,7 @@ pub enum ClientRequest {
 }
 
 /// The client's name and version. It offers the agent no file system and no terminal, and says
-/// that it shows forms and reads options that are on or off.
+/// that it shows forms, compactions and subagents, and reads options that are on or off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
@@ -70,6 +76,9 @@ struct ClientCapabilities {
     terminal: bool,
     session: SessionFeatures,
     elicitation: QuestionFeatures,
+    subagents: Feature,
+    #[serde(rename = "_meta")]
+    extensions: Extensions,
 }
 
 /// What the client reads of a session beyond the protocol's core. An empty object turns a feature
@@ -77,6 +86,7 @@ struct ClientCapabilities {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionFeatures {
+    compaction: Feature,
     config_options: OptionFeatures,
 }
 
@@ -89,6 +99,14 @@ struct OptionFeatures {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 struct QuestionFeatures {
     form: Feature,
+}
+
+/// What the client reads beyond the protocol. A program that does not know a key ignores it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Extensions {
+    /// opencode tells of its subagents, as a [`ChildUpdate`](crate::ChildUpdate).
+    #[serde(rename = "opencode/child-session-updates")]
+    opencode_child_updates: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -114,6 +132,10 @@ impl InitializeParams {
                 terminal: false,
                 session: SessionFeatures::default(),
                 elicitation: QuestionFeatures::default(),
+                subagents: Feature::default(),
+                extensions: Extensions {
+                    opencode_child_updates: true,
+                },
             },
             client_info,
         }

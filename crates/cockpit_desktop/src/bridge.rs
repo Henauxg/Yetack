@@ -11,7 +11,8 @@ use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::sidebar_keys::{self, SidebarItem};
 use cockpit_app::state::{
     ANSWER_KEYS, AppState, KeyPress, PAGE_RELOAD_KEY, PaletteOrigin, Popover, Travel, Utf16Offset,
-    WaitingKind, actions, agent_map, escape_under_cover, find, handle_key, profiles,
+    WaitingKind, actions, agent_map, answer_letters, escape_under_cover, find, handle_key,
+    profiles,
 };
 use cockpit_protocol::{AgentId, Base64, Image, ItemBody};
 use dioxus::dioxus_core::{queue_effect, spawn_forever};
@@ -312,8 +313,9 @@ struct Binding {
 /// the plain keys of the open card, palette or map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct KeyMode {
-    /// Y and N answer an approval or a plan: in the agent map, the selected subagent's.
-    answer_letters: bool,
+    /// Of Y and N, those the approval or the plan that waits last takes. The composer types the
+    /// others.
+    answer_letters: Vec<&'static str>,
     /// 1 to 9 answer a question: one of a card that has options.
     answer_numbers: bool,
     /// Enter answers a question.
@@ -376,6 +378,7 @@ impl KeyMode {
             .unwrap_or_default();
         let question_tabs = asked.len() > 1;
         let answer_numbers = asked.iter().any(|asked| !asked.options.is_empty());
+        let answer_letters = waiting.as_ref().map(answer_letters).unwrap_or_default();
         let waiting = waiting.map(|waiting| waiting.kind);
         let writing = voice.writing().is_some();
         // The last words of a dictation a dialog stopped land whatever Esc does: Esc goes to the
@@ -386,7 +389,7 @@ impl KeyMode {
             && desktop.prefs.voice.enabled
             && (writing || dictation_target(state).is_some() || dictating_prompt_shown(state));
         Self {
-            answer_letters: matches!(waiting, Some(WaitingKind::Approval | WaitingKind::Plan)),
+            answer_letters,
             map_answers,
             answer_numbers,
             answer_enter: waiting == Some(WaitingKind::Question),
@@ -1290,7 +1293,7 @@ mod tests {
             find_field_ids: FIND_FIELD_IDS,
         };
         let mode = KeyMode {
-            answer_letters: true,
+            answer_letters: vec!["y", "n"],
             answer_numbers: false,
             answer_enter: false,
             question_tabs: false,
@@ -1353,7 +1356,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(mode).unwrap(),
             json!({
-                "answer_letters": true,
+                "answer_letters": ["y", "n"],
                 "answer_numbers": false,
                 "answer_enter": false,
                 "question_tabs": false,

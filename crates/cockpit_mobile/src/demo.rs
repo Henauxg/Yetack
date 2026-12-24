@@ -749,6 +749,7 @@ fn sample() -> Vec<AgentSummary> {
             mark: Mark::Unmarked,
             repository: Some(Repository::from_remote(repository)),
             harness_version: None,
+            fork_support: None,
             next_scheduled_at: None,
             task: None,
         }

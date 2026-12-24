@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use cockpit_app::render::{Diff, Language, MAX_RENDERED_LINES, diff_lines};
 use cockpit_app::state::{SentAnswer, actions, cards};
 use cockpit_protocol::{
-    AgentId, AnswerState, Approval, ApprovalDecision, EditTexts, ItemId, PendingId, Plan,
-    PlanDecision,
+    AgentId, AllowOnce, AnswerState, Approval, ApprovalDecision, EditTexts, ItemId, PendingId,
+    Plan, PlanDecision,
 };
 use dioxus::prelude::*;
 
@@ -153,15 +153,17 @@ pub fn ApprovalCard(
             }
             if waiting {
                 div { class: "card-actions",
-                    button {
-                        class: "button primary",
-                        disabled: sent,
-                        onclick: move |_| {
-                            let pending = allow_pending.clone();
-                            cockpit.change(|_| actions::answer_approval(agent, pending, ApprovalDecision::Allow));
-                        },
-                        span { class: "key-hint", "Y" }
-                        "{cards::ALLOW_ONCE}"
+                    if approval.allow_once == AllowOnce::Offered {
+                        button {
+                            class: "button primary",
+                            disabled: sent,
+                            onclick: move |_| {
+                                let pending = allow_pending.clone();
+                                cockpit.change(|_| actions::answer_approval(agent, pending, ApprovalDecision::Allow));
+                            },
+                            span { class: "key-hint", "Y" }
+                            "{cards::ALLOW_ONCE}"
+                        }
                     }
                     for choice in approval.always.clone() {
                         {

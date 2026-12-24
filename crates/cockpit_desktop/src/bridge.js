@@ -1,6 +1,6 @@
 const settings = await dioxus.recv();
 let mode = {
-  answer_letters: false,
+  answer_letters: [],
   map_answers: [],
   answer_numbers: false,
   answer_enter: false,
@@ -318,8 +318,9 @@ document.addEventListener("keydown", (event) => {
     (key === "ArrowLeft" || key === "ArrowRight") &&
     (composer || target === null || target === document.body ||
       target.closest(".question-card") !== null);
-  const answers = ((card === null ? mode.answer_letters : !onQuestion) &&
-    settings.answer_keys.includes(letter)) ||
+  const answers = (card === null
+    ? mode.answer_letters.includes(letter)
+    : !onQuestion && settings.answer_keys.includes(letter)) ||
     ((card === null ? mode.answer_numbers : onQuestion) && /^[1-9]$/.test(key)) ||
     ((card === null ? mode.answer_enter : onQuestion) && key === "Enter") ||
     questionArrow;

@@ -429,7 +429,7 @@ impl Hub {
 
     /// Sends the prompts queued while a Codex subagent, or work an ACP agent left running, waited
     /// for the user between the agent's turns: no turn ends then, which would send them.
-    fn send_queued_to_idle(&mut self, id: AgentId) {
+    pub(super) fn send_queued_to_idle(&mut self, id: AgentId) {
         let waits_for_nothing = self.agents.get(&id).is_some_and(|agent| {
             agent.harness.kind() != HarnessKind::Claude
                 && !agent.view.is_busy()
@@ -1146,6 +1146,7 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         // Read off the hub: `read_repository`.
         repository: None,
         harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: record.task,
     }

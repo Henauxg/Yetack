@@ -10,11 +10,13 @@
 use std::path::{Path, PathBuf};
 
 use acp_protocol::{
-    AgentCapabilities, AgentMessage, AgentNotification, AgentRequest, Chunk, ConfigOptions,
-    ConfigValue, Content, FieldKind, FieldOption, FormRequest, InitializeAnswer, Location,
-    MessageId, OpenWord, OptionCategory, OptionKind, OptionValue, ParseError, PlanStatus,
-    PromptAnswer, RequestId, RpcError, SessionAnswer, SessionList, SessionUpdate, StopReason,
-    TokenCounts, ToolCall, ToolCallContent, ToolCallStatus, ToolKind,
+    AgentCapabilities, AgentMessage, AgentNotification, AgentRequest, ChildEvent, ChildStatus,
+    Chunk, CompactionStatus, ConfigOptions, ConfigValue, Content, FieldKind, FieldOption,
+    FieldValue, FormRequest, InitializeAnswer, Limits, Location, MessageId, OpenWord,
+    OptionCategory, OptionKind, OptionValue, ParseError, Patch, PlanStatus, PromptAnswer,
+    RequestId, RpcError, SessionAnswer, SessionId, SessionList, SessionUpdate, StopReason,
+    SubagentActivity, SubagentError, SubagentState, SubagentStop, TokenCounts, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolKind,
 };
 use serde_json::{Value, json};
 
@@ -118,6 +120,121 @@ fn the_pieces_of_messages() {
         }
     );
     assert_eq!(content("message_image"), Content::Other("image".to_owned()));
+}
+
+#[test]
+fn a_compaction_tells_what_changed() {
+    let compaction = |name| match update(name) {
+        SessionUpdate::Compaction(compaction) => compaction,
+        other => panic!("not a compaction: {other:?}"),
+    };
+    let started = compaction("compaction");
+    let failed = compaction("compaction_failed");
+    let done = compaction("compaction_done");
+    let SessionUpdate::CompactionSummary(piece) = update("compaction_summary") else {
+        panic!("not a summary");
+    };
+
+    assert_eq!(started.id.as_str(), "compaction-1");
+    assert_eq!(piece.compaction_id, started.id);
+    assert_eq!(piece.content, Content::Text("The cart counts".to_owned()));
+    assert_eq!(
+        started.status,
+        OpenWord::Known(CompactionStatus::InProgress)
+    );
+    assert_eq!(
+        (started.summary, started.error),
+        (Patch::Unchanged, Patch::Unchanged)
+    );
+    assert_eq!(failed.summary, Patch::Cleared);
+    assert_eq!(failed.error, Patch::Set("The model is busy".to_owned()));
+    // What does not read is left out.
+    let summary = vec![Content::Text("The cart counts the tax once.".to_owned())];
+    assert_eq!(done.summary, Patch::Set(summary));
+    assert_eq!(done.error, Patch::Unchanged);
+}
+
+#[test]
+fn a_subagent_tells_what_changed() {
+    let subagent = |name| match update(name) {
+        SessionUpdate::Subagent(subagent) => subagent,
+        other => panic!("not a subagent: {other:?}"),
+    };
+    let started = subagent("subagent");
+    let failed = subagent("subagent_failed");
+
+    assert_eq!(started.session_id.as_str(), "session-2");
+    assert_eq!(started.title, Patch::Set("Check the rates".to_owned()));
+    assert_eq!(started.state, Patch::Unchanged);
+    assert_eq!(
+        (failed.title, failed.description),
+        (Patch::Unchanged, Patch::Cleared)
+    );
+    assert_eq!(
+        failed.state,
+        Patch::Set(SubagentState {
+            state: OpenWord::Known(SubagentActivity::Idle),
+            stop_reason: Some(OpenWord::Known(SubagentStop::Error)),
+            error: Some(SubagentError {
+                message: "The model is busy".to_owned(),
+            }),
+        })
+    );
+}
+
+#[test]
+fn a_message_between_sessions_names_its_reader() {
+    let text = |text: &str| Content::Text(text.to_owned());
+    let SessionUpdate::SessionMessage(message) = update("session_message") else {
+        panic!("not a message");
+    };
+    let SessionUpdate::SessionMessageChunk(piece) = update("session_message_chunk") else {
+        panic!("not a piece");
+    };
+
+    assert_eq!(
+        message.to,
+        Patch::Set(SessionId::new("session-1".to_owned()))
+    );
+    assert_eq!(
+        message.content,
+        Patch::Set(vec![text("Two rates are old.")])
+    );
+    assert_eq!(piece.message_id, message.id);
+    assert_eq!(piece.content, text("Two rates"));
+}
+
+#[test]
+fn opencode_tells_of_a_subagent_in_its_own_form() {
+    let child = |name| match message(name) {
+        AgentMessage::Notification(AgentNotification::OpencodeChild(update)) => *update,
+        other => panic!("not a subagent: {other:?}"),
+    };
+    let ended = child("child_status");
+    let wrote = child("child_update");
+    let AgentMessage::Request {
+        request: AgentRequest::Permission(asked),
+        ..
+    } = message("permission_child")
+    else {
+        panic!("not a permission request");
+    };
+
+    assert_eq!(ended.child.id.as_str(), "session-2");
+    assert_eq!(ended.child.parent.as_str(), "session-1");
+    assert_eq!(ended.child.title.as_deref(), Some("Check the rates"));
+    assert_eq!(
+        ended.event,
+        ChildEvent::Status {
+            status: OpenWord::Known(ChildStatus::Failed),
+            error: Some("The model is busy".to_owned()),
+        }
+    );
+    assert!(matches!(
+        wrote.event,
+        ChildEvent::Update(SessionUpdate::AgentMessage(_))
+    ));
+    assert_eq!(asked.tool_call.child.as_deref(), Some(&ended.child));
 }
 
 #[test]
@@ -272,24 +389,36 @@ fn a_form_keeps_its_fields_in_their_order() {
                     option("redis", "Redis", None),
                 ])
             ),
-            ("store_custom", &FieldKind::Text),
+            ("store_custom", &FieldKind::Text(Limits::NONE)),
             (
                 "days",
-                &FieldKind::Choices(vec![
-                    option("sat", "Saturday", None),
-                    option("sun", "Sunday", None),
-                ])
+                &FieldKind::Choices {
+                    options: vec![
+                        option("sat", "Saturday", None),
+                        option("sun", "Sunday", None),
+                    ],
+                    count: Limits::NONE,
+                }
             ),
             (
                 "colors",
-                &FieldKind::Choices(vec![bare("red"), bare("blue")])
+                &FieldKind::Choices {
+                    options: vec![bare("red"), bare("blue")],
+                    count: Limits::NONE,
+                }
             ),
             (
                 "size",
                 &FieldKind::Choice(vec![bare("small"), bare("large")])
             ),
-            ("hours", &FieldKind::Integer),
-            ("ratio", &FieldKind::Number),
+            (
+                "hours",
+                &FieldKind::Integer(Limits {
+                    least: Some(1),
+                    most: None,
+                })
+            ),
+            ("ratio", &FieldKind::Number(Limits::NONE)),
             ("again", &FieldKind::Switch),
         ]
     );
@@ -302,6 +431,71 @@ fn a_form_keeps_its_fields_in_their_order() {
     let required = asked.fields.iter().filter(|field| field.required);
     let required: Vec<&str> = required.map(|field| field.id.as_str()).collect();
     assert_eq!(required, ["store"]);
+}
+
+#[test]
+fn a_field_tells_its_limits_and_its_default() {
+    let read = |properties: Value| {
+        let line = json!({"jsonrpc": "2.0", "id": 4, "method": "elicitation/create",
+            "params": {"mode": "form", "sessionId": "session-1",
+                "requestedSchema": {"type": "object", "properties": {"field": properties}}}});
+        let AgentMessage::Request {
+            request: AgentRequest::Form(asked),
+            ..
+        } = line.to_string().parse().unwrap()
+        else {
+            panic!("not a form");
+        };
+        let field = asked.fields.into_iter().next().unwrap();
+        (field.kind, field.default)
+    };
+    let text = |text: &str| Some(FieldValue::Text(text.to_owned()));
+    let limits = |least: u64, most: u64| Limits {
+        least: Some(least),
+        most: Some(most),
+    };
+
+    assert_eq!(
+        read(json!({"type": "string", "minLength": 2, "maxLength": 9, "default": "Oslo"})),
+        (FieldKind::Text(limits(2, 9)), text("Oslo"))
+    );
+    assert_eq!(
+        read(json!({"type": "integer", "minimum": -1, "maximum": null, "default": 3})),
+        (
+            FieldKind::Integer(Limits {
+                least: Some(-1),
+                most: None,
+            }),
+            Some(FieldValue::Integer(3))
+        )
+    );
+    assert_eq!(
+        read(json!({"type": "number", "minimum": 0, "maximum": 0.5, "default": 1})),
+        (
+            FieldKind::Number(Limits {
+                least: Some(0.0),
+                most: Some(0.5),
+            }),
+            Some(FieldValue::Number(1.0))
+        )
+    );
+    assert_eq!(
+        read(json!({"type": "boolean", "default": false})),
+        (FieldKind::Switch, Some(FieldValue::Switch(false)))
+    );
+    let (days, default) = read(json!({"type": "array", "items": {"enum": ["sat", "sun"]},
+        "minItems": 1, "maxItems": 2, "default": ["sun", 7]}));
+    assert!(matches!(days, FieldKind::Choices { count, .. } if count == limits(1, 2)));
+    assert_eq!(default, Some(FieldValue::Choices(vec!["sun".to_owned()])));
+    // What does not read, or what no value meets, is no limit and no default.
+    assert_eq!(
+        read(json!({"type": "string", "minLength": -2, "maxLength": "9", "default": 4})),
+        (FieldKind::Text(Limits::NONE), None)
+    );
+    assert_eq!(
+        read(json!({"type": "integer", "minimum": 5, "maximum": 1})).0,
+        FieldKind::Integer(Limits::NONE)
+    );
 }
 
 #[test]
@@ -363,6 +557,7 @@ fn the_answer_to_initialize() {
     assert!(told.capabilities.load_session);
     assert!(told.capabilities.session.resume);
     assert!(told.capabilities.session.list);
+    assert!(told.capabilities.session.fork);
     assert!(!told.capabilities.session.title);
     assert!(told.capabilities.prompt.image);
     assert_eq!(told.auth_methods[0].name, "Log in with Example");

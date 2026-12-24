@@ -3,7 +3,7 @@
 //! of them by that command: it fills in the form of a new profile, and gives their agents a name
 //! and a logo.
 
-use cockpit_protocol::{AgentId, AgentSummary, HarnessKind, Profile};
+use cockpit_protocol::{AgentId, AgentSummary, ClaudeCommandLine, HarnessKind, Profile};
 use strum::VariantArray;
 
 use super::app_state::AppState;
@@ -59,12 +59,18 @@ impl From<HarnessKind> for Product {
 
 impl Product {
     pub fn of_profile(profile: &Profile) -> Self {
-        let words = profile.program.iter().flat_map(|own| own.command.words());
-        let mut known = words.filter_map(|word| Self::of_command_word(word));
-        match profile.harness {
-            HarnessKind::ClaudeCode | HarnessKind::Codex => profile.harness.into(),
-            HarnessKind::Acp => known.next().unwrap_or(Self::OtherAcp),
+        match (profile.harness, &profile.program) {
+            (HarnessKind::Acp, Some(own)) => Self::of_command(&own.command),
+            (harness, _) => harness.into(),
         }
+    }
+
+    /// The program of the ACP that a profile's command starts.
+    pub fn of_command(command: &ClaudeCommandLine) -> Self {
+        let mut words = command.words().iter();
+        words
+            .find_map(|word| Self::of_command_word(word))
+            .unwrap_or(Self::OtherAcp)
     }
 
     /// The program an agent runs in: the one of its profile, unless that profile has another kind

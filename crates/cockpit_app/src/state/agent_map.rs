@@ -10,15 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cockpit_protocol::{
-    AgentDetails, AgentId, AgentStatus, AgentSummary, ApprovalDecision, Capability, ItemId,
-    PlanDecision, Subagent, SubagentRun, SubagentStatus,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, Capability, ItemId, Subagent, SubagentRun,
+    SubagentStatus,
 };
 
 use super::app_state::AppState;
 use super::pages::{self, Page, PageKey};
 use super::requests::Outgoing;
-use super::shortcuts::{KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_NO, KEY_RIGHT, KEY_UP, KEY_YES};
-use super::transcript::{Transcript, Waiting, WaitingKind};
+use super::shortcuts::{self, KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_RIGHT, KEY_UP};
+use super::transcript::{Transcript, Waiting};
 use super::ui_state::RevealPlace;
 use super::{actions, chat_reveal, harnesses};
 
@@ -591,22 +591,7 @@ pub fn press(state: &mut AppState, key: &str) -> Vec<Outgoing> {
     let (Some(view), Some(waiting)) = (shown_map(state), selected_waiting(state)) else {
         return Vec::new();
     };
-    let agent = view.agent;
-    match (waiting.kind, key.to_lowercase().as_str()) {
-        (WaitingKind::Approval, KEY_YES) => {
-            actions::answer_approval(agent, waiting.pending, ApprovalDecision::Allow)
-        }
-        (WaitingKind::Approval, KEY_NO) => {
-            actions::answer_approval(agent, waiting.pending, ApprovalDecision::Deny)
-        }
-        (WaitingKind::Plan, KEY_YES) => {
-            actions::answer_plan(agent, waiting.pending, PlanDecision::AcceptEdits)
-        }
-        (WaitingKind::Plan, KEY_NO) => {
-            actions::answer_plan(agent, waiting.pending, PlanDecision::KeepPlanning)
-        }
-        _ => Vec::new(),
-    }
+    shortcuts::letter_answer(view.agent, waiting, &key.to_lowercase()).unwrap_or_default()
 }
 
 /// The map the user acts on: the one whose page they pressed in last while it shows, else the

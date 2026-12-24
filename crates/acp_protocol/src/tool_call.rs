@@ -7,6 +7,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::content::Content;
 use crate::ids::ToolCallId;
 use crate::open_word::OpenWord;
+use crate::opencode::{self, ChildSession};
 use crate::wire;
 
 /// What a message says of a tool call: a whole call as it starts, or the fields that changed.
@@ -34,6 +35,13 @@ pub struct ToolCall {
     /// The tool's own parameters. `null` when the agent tells none.
     #[serde(default)]
     pub raw_input: Value,
+    /// The subagent that makes the call, where opencode asks for one in the session of its parent.
+    #[serde(
+        default,
+        rename = "_meta",
+        deserialize_with = "opencode::child_of_meta"
+    )]
+    pub child: Option<Box<ChildSession>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]

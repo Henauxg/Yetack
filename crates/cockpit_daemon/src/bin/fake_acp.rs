@@ -10,6 +10,8 @@
 //! - `change <file>`: a change of that file and of `other.md`, which it does not write.
 //! - `pieces`: a thought and two messages, in pieces, around a call.
 //! - `plan`: a task list of two steps, then answers.
+//! - `subagent <task>`: starts a subagent and ends its turn, then the subagent runs a command and
+//!   answers its task, as opencode tells it. A client that did not ask to hear of it hears nothing.
 //! - `tokens`: says how full its context is and what the session cost, then answers.
 //! - `slow`: starts a command and waits until it is stopped. `stubborn` then fails instead of
 //!   saying that it was stopped.
@@ -34,7 +36,8 @@
 //! repeating the conversation, names its modes and models without options, and takes no images.
 //! `--bare` makes it one that can take up no session. `--past` makes the current one repeat a
 //! conversation too, and list the sessions in `FAKE_ACP_HOME`, one per page. `--same-page` after it
-//! answers each page with all of them.
+//! answers each page with all of them. `--fork` makes it copy a session, in the session's own folder
+//! alone, and `--same-fork` give the copy the id of its source.
 
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -48,6 +51,8 @@ const OLD_ARG: &str = "--old";
 const BARE_ARG: &str = "--bare";
 const PAST_ARG: &str = "--past";
 const SAME_PAGE_ARG: &str = "--same-page";
+const FORK_ARG: &str = "--fork";
+const SAME_FORK_ARG: &str = "--same-fork";
 /// What the name of each session's file starts with.
 const SESSION_PREFIX: &str = "session-";
 const HOME_ENV: &str = "FAKE_ACP_HOME";
@@ -69,6 +74,13 @@ enum Age {
     Current,
     Old,
     Bare,
+}
+
+/// The id a copy of a session gets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForkId {
+    Own,
+    Source,
 }
 
 /// What the turn waits for.
@@ -93,6 +105,8 @@ struct Fake {
     past: bool,
     /// Whether it ignores which page of its sessions the client asks for.
     same_page: bool,
+    /// `None` when it copies no session.
+    forks: Option<ForkId>,
     initialized: bool,
     /// How many it opened.
     sessions: u32,
@@ -106,6 +120,8 @@ struct Fake {
     web: Option<bool>,
     /// Whether the client shows forms.
     forms: bool,
+    /// Whether it reads what opencode tells of subagents.
+    subagents: bool,
     turn: Option<Turn>,
     last_request: i64,
     last_call: u32,
@@ -152,6 +168,11 @@ fn run() -> io::Result<()> {
         age,
         past: has(PAST_ARG),
         same_page: has(SAME_PAGE_ARG),
+        forks: match (has(SAME_FORK_ARG), has(FORK_ARG)) {
+            (true, _) => Some(ForkId::Source),
+            (_, true) => Some(ForkId::Own),
+            _ => None,
+        },
         initialized: false,
         sessions: 0,
         session: String::new(),
@@ -162,6 +183,7 @@ fn run() -> io::Result<()> {
         tone: DEFAULT_TONE.to_owned(),
         web: None,
         forms: false,
+        subagents: false,
         turn: None,
         last_request: 0,
         last_call: 0,
@@ -274,6 +296,8 @@ impl Fake {
             self.web = params.pointer(boolean).map(|_| false);
             let form = params.pointer("/clientCapabilities/elicitation/form");
             self.forms = form.is_some();
+            let subagents = "/clientCapabilities/_meta/opencode~1child-session-updates";
+            self.subagents = params.pointer(subagents) == Some(&Value::Bool(true));
             return Ok(Ok(self.initialize()));
         }
         if !self.initialized {
@@ -285,8 +309,7 @@ impl Fake {
                 if home_file(SIGNED_OUT_FILE).is_some_and(|file| file.exists()) {
                     return Ok(Err(Failure::new(AUTH_REQUIRED, "Authentication required")));
                 }
-                self.sessions += 1;
-                let session = format!("{SESSION_PREFIX}{}-{}", std::process::id(), self.sessions);
+                let session = self.next_session();
                 self.open(session, params);
                 DEFAULT_MODEL.clone_into(&mut self.model);
                 DEFAULT_MODE.clone_into(&mut self.mode);
@@ -318,6 +341,7 @@ impl Fake {
                 }
                 opened
             }
+            "session/fork" => self.fork(&asked, text_of(params, "/cwd")),
             "session/list" if self.past => {
                 list_sessions(text_of(params, "/cursor"), self.same_page)
             }
@@ -336,11 +360,14 @@ impl Fake {
     }
 
     fn initialize(&self) -> Value {
-        let session = match self.age {
+        let mut session = match self.age {
             Age::Current if self.past => json!({"resume": {}, "list": {}}),
             Age::Current => json!({"resume": {}, "close": {}, "title": {}}),
             Age::Old | Age::Bare => json!({}),
         };
+        if let (Some(_), Value::Object(fields)) = (self.forks, &mut session) {
+            fields.insert("fork".to_owned(), json!({}));
+        }
         json!({
             "protocolVersion": 1,
             "agentInfo": {"name": "fake", "title": "Fake Agent", "version": "9.9.9"},
@@ -351,6 +378,30 @@ impl Fake {
             },
             "authMethods": [{"id": "fake-login", "name": "Log in with Fake"}],
         })
+    }
+
+    fn next_session(&mut self) -> String {
+        self.sessions += 1;
+        format!("{SESSION_PREFIX}{}-{}", std::process::id(), self.sessions)
+    }
+
+    /// Copies the session's file, which holds its folder.
+    fn fork(&mut self, source: &str, folder: &str) -> Result<Value, Failure> {
+        let id = match self.forks {
+            None => return Err(Failure::new(NO_METHOD, "Method not found")),
+            Some(ForkId::Own) => self.next_session(),
+            Some(ForkId::Source) => source.to_owned(),
+        };
+        let kept = home_file(source).and_then(|file| std::fs::read_to_string(file).ok());
+        let kept = kept.ok_or_else(|| Failure::new(NO_SESSION, "Resource not found"))?;
+        if kept != folder {
+            return Err(Failure::new(INVALID, "The session has another folder"));
+        }
+        let copied = home_file(&id).is_some_and(|file| std::fs::write(file, kept).is_ok());
+        if !copied {
+            return Err(Failure::new(-32603, "Internal error"));
+        }
+        Ok(json!({"sessionId": id}))
     }
 
     fn open(&mut self, session: String, params: &Value) {
@@ -572,6 +623,7 @@ impl Fake {
                 ]}))?;
                 self.say("Planned.")?;
             }
+            "subagent" => return self.run_subagent(rest),
             "tokens" => {
                 self.update(
                     &json!({"sessionUpdate": "usage_update", "used": 5000, "size": 20000,
@@ -649,6 +701,45 @@ impl Fake {
             _ => self.say(&format!("Echo: {prompt}"))?,
         }
         self.end(&json!({"stopReason": "end_turn"}))
+    }
+
+    fn run_subagent(&mut self, task: &str) -> io::Result<()> {
+        self.last_call += 1;
+        self.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": self.call(), "name": "subagent",
+            "title": "subagent", "kind": "think", "status": "pending", "rawInput": {}}),
+        )?;
+        self.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": self.call(),
+            "status": "in_progress", "rawInput": {"agent": "explore", "description": task,
+                "prompt": task}}),
+        )?;
+        self.tell_subagent(task, &json!({"type": "status", "status": "created"}))?;
+        self.end_command("completed", "It works in the background.")?;
+        self.tell_subagent(task, &json!({"type": "status", "status": "running"}))?;
+        self.say("Started.")?;
+        self.end(&json!({"stopReason": "end_turn"}))?;
+        for update in [
+            json!({"sessionUpdate": "tool_call", "toolCallId": "sub:call-1", "kind": "execute",
+                "title": format!("{task}: cargo test"), "status": "completed",
+                "rawInput": {"command": "cargo test"}}),
+            json!({"sessionUpdate": "agent_message_chunk", "content": text("Subagent done.")}),
+        ] {
+            self.tell_subagent(task, &json!({"type": "update", "update": update}))?;
+        }
+        self.tell_subagent(task, &json!({"type": "status", "status": "completed"}))
+    }
+
+    fn tell_subagent(&self, task: &str, event: &Value) -> io::Result<()> {
+        if !self.subagents {
+            return Ok(());
+        }
+        let mut params = json!({"rootSessionId": self.session, "parentSessionId": self.session,
+            "childSessionId": format!("{}-sub", self.session), "depth": 1, "title": task});
+        if let (Value::Object(params), Value::Object(event)) = (&mut params, event) {
+            params.extend(event.clone());
+        }
+        write(json!({"method": "opencode/session/child_update", "params": params}))
     }
 
     fn change(&mut self, file: &str) -> io::Result<()> {

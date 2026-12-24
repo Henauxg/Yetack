@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "subagent_update",
+      "sessionId": "session-2",
+      "description": null,
+      "state": {
+        "state": "idle",
+        "stopReason": "error",
+        "error": {
+          "code": -32603,
+          "message": "The model is busy"
+        }
+      }
+    }
+  }
+}

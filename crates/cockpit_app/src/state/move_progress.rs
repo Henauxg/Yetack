@@ -139,6 +139,7 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub to: Destination,
+    /// Empty before the first step starts.
     steps: Vec<StepKind>,
     /// The index of the step under way, or of the one that failed.
     current: usize,
@@ -174,10 +175,13 @@ impl Run {
         lines.collect()
     }
 
-    /// "2 of 4", for the agent's row: a narrow sidebar keeps room for the title. `None` once it
-    /// failed: the bar says so.
+    /// "2 of 4", for the agent's row: a narrow sidebar keeps room for the title. "Forking" before
+    /// the first step. `None` once it failed: the bar says so.
     pub fn row_text(&self) -> Option<String> {
         match self.phase {
+            Phase::Running { .. } if !self.has_step() => {
+                Some(doing_word(self.to.action).to_owned())
+            }
             Phase::Running { .. } => Some(format!(
                 "{} of {}",
                 self.current.saturating_add(1),
@@ -192,8 +196,10 @@ impl Run {
     pub fn row_words(&self) -> Option<String> {
         let text = self.row_text()?;
         Some(match self.phase {
-            Phase::Running { .. } => format!("{} \u{b7} {text}", doing_word(self.to.action)),
-            Phase::GivingUp | Phase::Failed { .. } => text,
+            Phase::Running { .. } if self.has_step() => {
+                format!("{} \u{b7} {text}", doing_word(self.to.action))
+            }
+            Phase::Running { .. } | Phase::GivingUp | Phase::Failed { .. } => text,
         })
     }
 
@@ -205,10 +211,10 @@ impl Run {
         match &self.phase {
             Phase::Running { .. } => {
                 let doing = doing_word(self.to.action);
-                let step = self
-                    .steps
-                    .get(self.current)
-                    .map_or_else(String::new, |kind| names.bar_step(*kind));
+                let Some(step) = self.steps.get(self.current) else {
+                    return format!("{doing} to {place}");
+                };
+                let step = names.bar_step(*step);
                 match self.bytes {
                     Some(bytes) => format!(
                         "{doing} to {place}: {step}, {}",
@@ -221,6 +227,10 @@ impl Run {
             // The bar names what failed beside it.
             Phase::Failed { reason, .. } => format::sentence(reason),
         }
+    }
+
+    pub fn has_step(&self) -> bool {
+        !self.steps.is_empty()
     }
 
     pub fn can_give_up(&self) -> bool {
@@ -394,6 +404,18 @@ pub fn arrived(state: &mut AppState, progress: MoveProgress) {
 }
 
 impl LocalRun {
+    /// The run before its first step too, for the agent's row and bar.
+    fn under_way(&self) -> Run {
+        self.run().unwrap_or_else(|| Run {
+            to: self.to.clone(),
+            steps: Vec::new(),
+            current: 0,
+            bytes: None,
+            phase: Phase::Running { can_give_up: false },
+        })
+    }
+
+    /// The run once a step started.
     fn run(&self) -> Option<Run> {
         let progress = self.progress.as_ref()?;
         let steps: Vec<StepKind> = progress.steps.iter().copied().map(StepKind::from).collect();
@@ -542,7 +564,7 @@ pub fn out_of_sight(state: &AppState, agent: AgentId) -> Option<Run> {
             .local_moves
             .iter()
             .find(|run| run.to.agent == agent)
-            .and_then(LocalRun::run)
+            .map(LocalRun::under_way)
     };
     let failed = || {
         state
@@ -1049,6 +1071,35 @@ mod tests {
 
         assert_eq!(of_form(&state, form(&state)), None);
         assert!(state.failed_moves.is_empty() && state.local_moves.is_empty());
+    }
+
+    /// A program can take a minute to start before the first step.
+    #[test]
+    fn the_row_and_the_bar_follow_a_fork_before_its_first_step() {
+        let mut state = state();
+        let mut drafts = Drafts::default();
+        let sent = move_here(&mut state, RelocateAction::Fork);
+        let id = form(&state);
+        assert_eq!(out_of_sight(&state, agent()), None, "the page shows it");
+        assert_eq!(of_form(&state, id), None, "with no step to list");
+
+        relocate::hide(&mut state, agent());
+
+        let run = out_of_sight(&state, agent()).expect("the fork goes on");
+        assert_eq!(run.row_text().as_deref(), Some("Forking"));
+        assert_eq!(run.row_words().as_deref(), Some("Forking"));
+        assert_eq!(run.bar_text(&state), "Forking to …/shop_fix");
+        relocate::open(&mut state, &mut drafts, agent(), RelocateAction::Fork);
+        assert_eq!(form(&state), id, "the same page");
+        relocate::hide(&mut state, agent());
+
+        answer(&mut state, &sent, Err("the program did not start"));
+
+        assert_eq!(out_of_sight(&state, agent()), None);
+        assert_eq!(
+            notes(&state, NoteKind::Error),
+            ["The conversation was not forked. The program did not start."]
+        );
     }
 
     #[test]

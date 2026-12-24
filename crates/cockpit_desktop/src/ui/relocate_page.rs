@@ -38,7 +38,9 @@ struct Shown {
     several_machines: bool,
     has_profiles: bool,
     changed: Changed,
-    suggestion: Option<String>,
+    folder_hint: Option<String>,
+    /// Whether the folder shows and cannot change.
+    folder_stays: bool,
     what: WhatHappens,
     submit_blocked: Option<&'static str>,
     /// The fork or the move under way, or failed, once it has a step.
@@ -69,7 +71,8 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
             // The machine's only profile is signed out: its row says why the button waits.
             || form.profile.is_none(),
         changed: relocate::changed(&state, form, &form.folder),
-        suggestion: relocate::suggestion(&state, form),
+        folder_hint: relocate::folder_hint(&state, form),
+        folder_stays: relocate::stays_in_place(&state, form.agent),
         what: relocate::what_happens(&state, form, &form.folder),
         submit_blocked: relocate::submit_blocked(&state, form, &form.folder),
         run,
@@ -117,6 +120,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
     let folder_tooltip = path_style::shown(&shown.from_folder);
     let folder_short = relocate::short_folder(&shown.from_folder);
     let steps_open = shown.run.is_some();
+    let folder_stays = shown.folder_stays;
     // The folder list takes its place: both would outgrow a small window.
     let facts_open = !steps_open && form.folders.is_none();
     rsx! {
@@ -179,16 +183,22 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                                     r#type: "text",
                                     spellcheck: false,
                                     disabled: form.sending,
+                                    readonly: folder_stays,
                                     initial_value: "{seed}",
                                     onmounted: move |_| bridge::focus_field_at_end(MOVE_FOLDER_ID),
                                     oninput: move |event: FormEvent| folder_field::type_folder(cockpit, owner, event.value()),
                                     onkeydown: move |event: KeyboardEvent| {
-                                        folder_field::folder_key(cockpit, owner, &event, submit);
+                                        if !folder_stays {
+                                            folder_field::folder_key(cockpit, owner, &event, submit);
+                                        } else if event.key() == Key::Enter {
+                                            event.prevent_default();
+                                            submit();
+                                        }
                                     },
                                 }
                             }
-                            if let Some(suggestion) = &shown.suggestion {
-                                span { class: "relocate-hint", "{suggestion}" }
+                            if let Some(hint) = &shown.folder_hint {
+                                span { class: "relocate-hint", "{hint}" }
                             }
                         }
                     }

@@ -528,9 +528,7 @@ pub fn apply(
             None
         }
         Event::CommandsChanged { agent, commands } => {
-            if let Some(entry) = state.agents.get_mut(&agent) {
-                entry.commands = commands;
-            }
+            actions::commands_arrived(state, drafts, agent, commands);
             None
         }
         Event::PlanUsageChanged(plan_usage) => {

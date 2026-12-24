@@ -91,9 +91,8 @@ fn WaitingQuestion(
     let voice: VoiceDesk = use_context();
     let card_id = card_id(place, agent, item);
     // Only this question's draft: typing in the composer leaves the card alone.
-    let live_draft = use_memo(use_reactive((&question.pending,), move |(pending,)| {
-        let drafts = cockpit.drafts.read();
-        drafts.questions.get(&pending).cloned().unwrap_or_default()
+    let live_draft = use_memo(use_reactive((&question,), move |(question,)| {
+        cockpit.drafts.read().question(&question).into_owned()
     }))();
     // The answer removes the draft: the card folds shut with the picks it last showed.
     let mut last_draft = use_hook(|| CopyValue::new(live_draft.clone()));
@@ -107,7 +106,7 @@ fn WaitingQuestion(
     // behind typing would put an older text back.
     let other_seeds = use_hook(|| draft.other.clone());
     let count = question.questions.len();
-    let shown = actions::shown_question(&question, Some(&draft));
+    let shown = actions::shown_question(&question, &draft);
     // Showing another question makes the focused element inert when it was in the hidden one.
     // The card takes the focus then, so the keys still answer it, and Enter presses no row.
     let mut last_shown = use_hook(|| CopyValue::new(shown));
@@ -118,7 +117,7 @@ fn WaitingQuestion(
             bridge::focus_out_of_inert(focus_card.clone());
         }
     }));
-    let ready = actions::question_answers(&question, Some(&draft)).is_some();
+    let ready = actions::question_answers(&question, &draft).is_some();
     // The daemon's update that folds the card shut also ends the sending: the button keeps
     // "Sending…" while it folds.
     let live_sent = use_answer_sent(agent, &question.pending, !leaving);
@@ -142,7 +141,7 @@ fn WaitingQuestion(
         .questions
         .get(shown)
         .map_or(0, |asked| asked.options.len().min(9));
-    let enter = actions::question_enter(&question, Some(&draft));
+    let enter = actions::question_enter(&question, &draft);
     let enter_text = match enter {
         Some(QuestionEnter::Show(_)) => "next",
         Some(QuestionEnter::Send) | None => "send",

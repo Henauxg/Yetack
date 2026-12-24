@@ -7,6 +7,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::agent_request::{AgentRequest, AgentRequestMethod};
 use crate::answer::{Answer, RpcError};
 use crate::ids::RequestId;
+use crate::opencode::ChildUpdate;
 use crate::parse_error::ParseError;
 use crate::session_update::SessionUpdated;
 
@@ -30,6 +31,8 @@ pub enum AgentNotification {
     SessionUpdated(Box<SessionUpdated>),
     /// The agent no longer needs the answer to one of its requests.
     RequestCancelled(RequestId),
+    /// opencode's own word on a subagent, for a client that asked for it.
+    OpencodeChild(Box<ChildUpdate>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
@@ -38,6 +41,8 @@ enum NotificationMethod {
     SessionUpdate,
     #[strum(serialize = "$/cancel_request")]
     CancelRequest,
+    #[strum(serialize = "opencode/session/child_update")]
+    OpencodeChildUpdate,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +57,9 @@ impl AgentNotification {
             NotificationMethod::SessionUpdate => Box::deserialize(params).map(Self::SessionUpdated),
             NotificationMethod::CancelRequest => CancelRequest::deserialize(params)
                 .map(|cancelled| Self::RequestCancelled(cancelled.request_id)),
+            NotificationMethod::OpencodeChildUpdate => {
+                Box::deserialize(params).map(Self::OpencodeChild)
+            }
         }
     }
 }
@@ -155,7 +163,14 @@ mod tests {
             .map(|&method| method.into())
             .collect();
 
-        assert_eq!(notifications, ["session/update", "$/cancel_request"]);
+        assert_eq!(
+            notifications,
+            [
+                "session/update",
+                "$/cancel_request",
+                "opencode/session/child_update"
+            ]
+        );
         assert_eq!(
             requests,
             ["session/request_permission", "elicitation/create"]

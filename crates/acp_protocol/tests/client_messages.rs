@@ -95,6 +95,7 @@ fn requests() -> Vec<(&'static str, ClientRequest)> {
             ClientRequest::SessionResume(session_ref()),
         ),
         ("session_load", ClientRequest::SessionLoad(session_ref())),
+        ("session_fork", ClientRequest::SessionFork(session_ref())),
         (
             "session_list",
             ClientRequest::SessionList(SessionListParams {

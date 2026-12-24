@@ -1,14 +1,16 @@
-//! An agent's program that opens no session, for the list of those it keeps.
+//! A program of an ACP profile that runs for a question of the daemon's: which sessions it keeps,
+//! or a copy of one.
 
 use std::collections::HashSet;
 use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use acp_protocol::{
-    AgentMessage, ClientMessage, ClientRequest, ListedSession, RequestId, RpcError, SessionList,
-    SessionListParams,
+    AgentCapabilities, AgentMessage, ClientMessage, ClientRequest, ListedSession, RequestId,
+    RpcError, SessionAnswer, SessionId as AcpSessionId, SessionList, SessionListParams, SessionRef,
 };
-use cockpit_protocol::{PastSession, ProfileId, SessionId, Timestamp};
+use cockpit_protocol::{ForkSupport, PastSession, ProfileId, SessionId, Timestamp};
 use serde_json::Value;
 use tokio::time;
 
@@ -16,9 +18,10 @@ use crate::harness::acp::{AcpCommand, wire};
 use crate::harness::helper_process::HelperProcess;
 use crate::harness::kept_session::{self, KeptSession, MAX_LISTED};
 
-/// How long the program has to start and list its sessions. A first start can take most of a
-/// minute.
-const LIST_TIME: Duration = Duration::from_secs(90);
+/// How long the program has to start and answer. A first start can take most of a minute.
+const ANSWER_TIME: Duration = Duration::from_secs(90);
+/// The longest id the daemon keeps of a session the program made.
+const MAX_ID_BYTES: usize = 1024;
 const MAX_PAGES: usize = 50;
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +36,10 @@ pub(crate) enum HelperError {
     NoList,
     #[error("the profile's program cannot take up a past session")]
     NoReturn,
+    #[error("the profile's program does not fork a conversation")]
+    NoFork,
+    #[error("the profile's program made a fork that cannot be opened")]
+    NoForkId,
     #[error("{0}")]
     Refused(String),
 }
@@ -43,6 +50,21 @@ struct Helper {
 }
 
 impl Helper {
+    async fn start(command: AcpCommand) -> Result<Self, HelperError> {
+        let prepared = tokio::task::spawn_blocking(move || command.prepare()).await;
+        let (_, command) = prepared.map_err(io::Error::other)?;
+        Ok(Self {
+            process: HelperProcess::start(command?)?,
+            requests: 0,
+        })
+    }
+
+    async fn initialize(&mut self) -> Result<AgentCapabilities, HelperError> {
+        let answer = self.ask(wire::initialize()).await?;
+        let answer = wire::read_initialize(answer).map_err(HelperError::Refused)?;
+        Ok(answer.capabilities)
+    }
+
     async fn ask(
         &mut self,
         request: ClientRequest,
@@ -70,33 +92,98 @@ pub(crate) async fn past_sessions(
     profile: ProfileId,
 ) -> Result<Vec<PastSession>, HelperError> {
     let sign_in = command.opening.sign_in.clone();
-    let listed = async {
-        let prepared = tokio::task::spawn_blocking(move || command.prepare()).await;
-        let (_, command) = prepared.map_err(io::Error::other)?;
-        let mut helper = Helper {
-            process: HelperProcess::start(command?)?,
-            requests: 0,
-        };
-        let listed = list(&mut helper, sign_in).await;
+    let listed = in_time(async {
+        let mut helper = Helper::start(command).await?;
+        let listed = list(&mut helper, &sign_in).await;
         helper.process.end().await;
         listed
-    };
-    let listed = time::timeout(LIST_TIME, listed)
-        .await
-        .unwrap_or(Err(HelperError::TimedOut))?;
+    });
+    let listed = listed.await?;
     let listed = listed.into_iter().map(kept_session);
     Ok(kept_session::past_sessions(listed, profile))
 }
 
-async fn list(helper: &mut Helper, sign_in: String) -> Result<Vec<ListedSession>, HelperError> {
-    let answer = helper.ask(wire::initialize()).await?;
-    let capabilities = wire::read_initialize(answer)
-        .map_err(HelperError::Refused)?
-        .capabilities;
+/// Has the program of `command` copy `session`, which works in `folder`, into a session of its own,
+/// and gives that one's id. The program has exited then: another one can take the copy up.
+pub(crate) async fn fork_session(
+    command: AcpCommand,
+    session: &SessionId,
+    folder: PathBuf,
+) -> Result<SessionId, HelperError> {
+    let sign_in = command.opening.sign_in.clone();
+    let source = SessionRef {
+        session_id: AcpSessionId::new(session.as_str().to_owned()),
+        cwd: folder,
+        mcp_servers: Vec::new(),
+    };
+    in_time(async {
+        let mut helper = Helper::start(command).await?;
+        let forked = fork(&mut helper, source, &sign_in).await;
+        helper.process.end().await;
+        forked
+    })
+    .await
+}
+
+async fn in_time<T>(work: impl Future<Output = Result<T, HelperError>>) -> Result<T, HelperError> {
+    time::timeout(ANSWER_TIME, work)
+        .await
+        .unwrap_or(Err(HelperError::TimedOut))
+}
+
+async fn fork(
+    helper: &mut Helper,
+    source: SessionRef,
+    sign_in: &str,
+) -> Result<SessionId, HelperError> {
+    let capabilities = helper.initialize().await?;
+    if !capabilities.session.fork {
+        return Err(HelperError::NoFork);
+    }
+    // The fork's agent could not take it up.
+    if !takes_up_sessions(capabilities) {
+        return Err(HelperError::NoReturn);
+    }
+    let session = source.session_id.clone();
+    let answer = helper.ask(ClientRequest::SessionFork(source)).await?;
+    let body = answer.map_err(|error| refused(&error, sign_in))?;
+    let answer = SessionAnswer::try_from(body);
+    let answer = answer.map_err(|error| HelperError::Refused(error.to_string()))?;
+    let made = answer.session_id.filter(|made| {
+        let id = made.as_str();
+        *made != session && !id.is_empty() && id.len() <= MAX_ID_BYTES
+    });
+    made.map(|made| SessionId::new(made.as_str().to_owned()))
+        .ok_or(HelperError::NoForkId)
+}
+
+/// Whether [`fork_session`] can fork a session of a program with `capabilities`.
+pub(crate) fn fork_support(capabilities: AgentCapabilities) -> ForkSupport {
+    if capabilities.session.fork && takes_up_sessions(capabilities) {
+        ForkSupport::Supported
+    } else {
+        ForkSupport::Unsupported
+    }
+}
+
+fn takes_up_sessions(capabilities: AgentCapabilities) -> bool {
+    capabilities.load_session || capabilities.session.resume
+}
+
+fn refused(error: &RpcError, sign_in: &str) -> HelperError {
+    HelperError::Refused(if error.code == RpcError::AUTH_REQUIRED {
+        sign_in.to_owned()
+    } else {
+        wire::told(error)
+    })
+}
+
+async fn list(helper: &mut Helper, sign_in: &str) -> Result<Vec<ListedSession>, HelperError> {
+    let capabilities = helper.initialize().await?;
     if !capabilities.session.list {
         return Err(HelperError::NoList);
     }
-    if !capabilities.load_session && !capabilities.session.resume {
+    if !takes_up_sessions(capabilities) {
         return Err(HelperError::NoReturn);
     }
     let mut sessions: Vec<ListedSession> = Vec::new();
@@ -107,14 +194,10 @@ async fn list(helper: &mut Helper, sign_in: String) -> Result<Vec<ListedSession>
         let params = SessionListParams {
             cursor: cursor.clone(),
         };
-        let page = match helper.ask(ClientRequest::SessionList(params)).await? {
-            Ok(body) => SessionList::try_from(body)
-                .map_err(|error| HelperError::Refused(error.to_string()))?,
-            Err(error) if error.code == RpcError::AUTH_REQUIRED => {
-                return Err(HelperError::Refused(sign_in));
-            }
-            Err(error) => return Err(HelperError::Refused(wire::told(&error))),
-        };
+        let answer = helper.ask(ClientRequest::SessionList(params)).await?;
+        let body = answer.map_err(|error| refused(&error, sign_in))?;
+        let page =
+            SessionList::try_from(body).map_err(|error| HelperError::Refused(error.to_string()))?;
         let before = sessions.len();
         let page_sessions = page.sessions.into_iter();
         sessions.extend(page_sessions.filter(|session| known.insert(session.session_id.clone())));

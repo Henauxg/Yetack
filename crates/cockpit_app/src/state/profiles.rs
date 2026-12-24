@@ -1273,6 +1273,27 @@ pub fn can_add_profile(form: &AddProfileForm, draft: &AddProfileDraft) -> bool {
     has_command && !draft.name.trim().is_empty() && !form.adding && form.added.is_none()
 }
 
+/// The program with another command. When that starts another program the app knows, the variables
+/// that give it the profile's folder become its own, unless the user picked the present ones.
+fn with_command(own: AcpProgram, command: ClaudeCommandLine) -> AcpProgram {
+    let variables = |product: Product| -> Option<Vec<FolderVariable>> {
+        let names = product.acp_setup()?.folder_variables.iter();
+        let names = names.map(|&name| FolderVariable::try_from(name.to_owned()));
+        names.collect::<Result<_, _>>().ok()
+    };
+    let before = Product::of_command(&own.command);
+    let after = Product::of_command(&command);
+    let untouched = variables(before).is_some_and(|names| names == own.folder_variables);
+    let folder_variables = match variables(after) {
+        Some(names) if after != before && untouched => names,
+        _ => own.folder_variables,
+    };
+    AcpProgram {
+        command,
+        folder_variables,
+    }
+}
+
 /// Changes the command of an ACP profile, which its agents run from their next start on. An empty
 /// one, and the one it has, change nothing.
 pub fn change_command(
@@ -1301,7 +1322,7 @@ pub fn change_command(
             profile: id,
             name: None,
             credentials: None,
-            program: Some(AcpProgram { command, ..own }),
+            program: Some(with_command(own, command)),
         },
     )
 }
@@ -1682,6 +1703,47 @@ mod tests {
         let program = params.program.as_ref().unwrap();
         assert_eq!(program.command.words().len(), 5);
         assert_eq!(program.folder_variables.len(), 1);
+    }
+
+    #[test]
+    fn another_known_program_takes_its_own_folder_variables() {
+        let changed = |before: &str, variables: &[&str], after: &str| {
+            let command = |text: &str| ClaudeCommandLine::try_from(text.to_owned()).unwrap();
+            let names = variables.iter().map(|&name| name.to_owned());
+            let own = AcpProgram {
+                command: command(before),
+                folder_variables: names
+                    .map(|name| FolderVariable::try_from(name).unwrap())
+                    .collect(),
+            };
+            let program = with_command(own, command(after));
+            let names = program.folder_variables.iter();
+            names
+                .map(|name| name.as_str().to_owned())
+                .collect::<Vec<String>>()
+        };
+
+        assert_eq!(
+            changed("qwen --acp", &["QWEN_HOME"], "goose acp"),
+            ["GOOSE_PATH_ROOT"]
+        );
+        assert_eq!(changed("agy acp", &[], "qwen --acp"), ["QWEN_HOME"]);
+        assert!(changed("qwen --acp", &["QWEN_HOME"], "agy acp").is_empty());
+        // The user's own.
+        assert_eq!(
+            changed("qwen --acp", &["MY_HOME"], "goose acp"),
+            ["MY_HOME"]
+        );
+        assert!(changed("qwen --acp", &[], "goose acp").is_empty());
+        assert_eq!(
+            changed("my-agent acp", &["MY_HOME"], "goose acp"),
+            ["MY_HOME"]
+        );
+        // The app does not know what this one takes.
+        assert_eq!(
+            changed("qwen --acp", &["QWEN_HOME"], "my-agent acp"),
+            ["QWEN_HOME"]
+        );
     }
 
     #[test]

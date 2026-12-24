@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, Capability, Completeness, ConversationParams,
-    ConversationPlace, ConversationSize, HarnessKind, MemoryCopy, Notes, PermissionMode,
-    PlaceParams, ProfileId, Request, ResponseBody, SessionUse,
+    ConversationPlace, ConversationSize, ForkSupport, HarnessKind, MemoryCopy, Notes,
+    PermissionMode, PlaceParams, ProfileId, Request, ResponseBody, SessionUse,
 };
 
 use super::app_state::{AppState, Loadable};
@@ -27,6 +27,11 @@ use super::{actions, folder_field, git, harnesses, projects};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::{self, PathStyle};
+
+const CANNOT_FORK: &str = "This program cannot fork a conversation";
+/// Beside a machine or a profile the conversation cannot go to.
+const NOT_FOR_THIS_AGENT: &str = "not for this agent";
+const FORKS_IN_PLACE: &str = "Its program forks a conversation only in its own folder and profile";
 
 /// Tells a page's answers from those of one opened before or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,6 +98,9 @@ pub fn offered(state: &AppState, agent: AgentId, action: RelocateAction) -> bool
 /// Why the action cannot run now, for its menu item's tooltip; `None` when it can.
 pub fn blocked(state: &AppState, agent: AgentId, action: RelocateAction) -> Option<&'static str> {
     let summary = &state.agents.get(&agent)?.summary;
+    if action == RelocateAction::Fork && summary.fork_support == Some(ForkSupport::Unsupported) {
+        return Some(CANNOT_FORK);
+    }
     if summary.session.is_none() {
         return Some("The agent has no session yet");
     }
@@ -119,9 +127,11 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
     let Some(entry) = state.agents.get(&agent) else {
         return;
     };
-    if move_progress::out_of_sight(state, agent)
-        .is_some_and(|run| !matches!(run.phase, move_progress::Phase::Failed { .. }))
-    {
+    // Before its first step, a run may yet be refused: the other action keeps its own form.
+    if move_progress::out_of_sight(state, agent).is_some_and(|run| {
+        let failed = matches!(run.phase, move_progress::Phase::Failed { .. });
+        !failed && (run.has_step() || run.to.action == action)
+    }) {
         move_progress::reopen(state, drafts, agent);
         return;
     }
@@ -208,6 +218,13 @@ pub fn sends(state: &AppState, form: &RelocateForm) -> bool {
             .is_some_and(|run| run.form == form.id)
 }
 
+/// Whether the conversation stays where it is, whatever the action: an ACP agent's program forks it
+/// only in its own folder and profile.
+pub fn stays_in_place(state: &AppState, agent: AgentId) -> bool {
+    let entry = state.agents.get(&agent);
+    entry.is_some_and(|entry| entry.summary.harness == HarnessKind::Acp)
+}
+
 /// Opens or closes one of the dropdowns.
 pub fn toggle_menu(state: &mut AppState, menu: RelocateMenu, agent: AgentId) {
     if let Some(form) = state.ui.pages.relocate_mut(agent)
@@ -233,7 +250,7 @@ pub fn machines(state: &AppState, agent: AgentId) -> Vec<MachineOption> {
             option.note = Some("this agent’s");
         }
         let goes = can_go(state, agent, option.machine);
-        option.or_blocked((!goes).then_some("not for this agent"))
+        option.or_blocked((!goes).then_some(NOT_FOR_THIS_AGENT))
     });
     options.collect()
 }
@@ -258,16 +275,19 @@ pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoi
     let own = summary.map(|summary| summary.profile);
     let harness = summary.map(|summary| summary.harness);
     let same_machine = form.machine == MachineId::of(form.agent);
+    let stays = stays_in_place(state, form.agent);
     let choices = profiles::labels(state, form.machine)
         .into_iter()
         .map(|label| {
             let runs = profiles::harness(state, form.machine, label.id);
+            let is_own = same_machine && own == Some(label.id);
             let blocked = match profiles::billing(state, form.machine, label.id) {
                 _ if harness.is_some_and(|harness| harness != runs) => Some(match runs {
                     HarnessKind::ClaudeCode => "runs Claude Code",
                     HarnessKind::Codex => "runs Codex",
                     HarnessKind::Acp => "runs an ACP agent",
                 }),
+                _ if stays && !is_own => Some(NOT_FOR_THIS_AGENT),
                 Billing::NotSignedIn => Some("not signed in"),
                 Billing::Plan
                 | Billing::Console
@@ -276,7 +296,7 @@ pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoi
                 | Billing::OwnModels => None,
             };
             ProfileChoice {
-                own: same_machine && own == Some(label.id),
+                own: is_own,
                 blocked,
                 label,
             }
@@ -510,11 +530,14 @@ pub fn submit_blocked(state: &AppState, form: &RelocateForm, folder: &str) -> Op
     if !profile_stands(state, form) {
         return Some("Pick a profile that is signed in");
     }
+    if stays_in_place(state, form.agent) && changed(state, form, folder).any() {
+        return Some(FORKS_IN_PLACE);
+    }
+    if let Some(reason) = blocked(state, form.agent, form.action) {
+        return Some(reason);
+    }
     if form.action == RelocateAction::Fork {
         return None;
-    }
-    if let Some(reason) = blocked(state, form.agent, RelocateAction::Move) {
-        return Some(reason);
     }
     (!changed(state, form, folder).any())
         .then_some("Pick another machine, profile or folder to move to")
@@ -550,8 +573,12 @@ fn profile_stands(state: &AppState, form: &RelocateForm) -> bool {
             .any(|choice| choice.label.id == profile && (choice.own || choice.blocked.is_none()))
 }
 
-/// "another calc-parser agent works there", while the folder is the one suggested.
-pub fn suggestion(state: &AppState, form: &RelocateForm) -> Option<String> {
+/// The words under the folder: why it cannot change, or "another calc-parser agent works there"
+/// while it is the one suggested.
+pub fn folder_hint(state: &AppState, form: &RelocateForm) -> Option<String> {
+    if stays_in_place(state, form.agent) {
+        return Some(FORKS_IN_PLACE.to_owned());
+    }
     if !form.suggested {
         return None;
     }
@@ -566,12 +593,17 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
     let size = form.size.loaded().copied();
     let moves = form.action == RelocateAction::Move;
     let summary = state.agents.get(&form.agent).map(|entry| &entry.summary);
-    let codex = summary.is_some_and(|summary| summary.harness == HarnessKind::Codex);
+    let harness = summary.map_or(HarnessKind::ClaudeCode, |summary| summary.harness);
+    let claude = harness == HarnessKind::ClaudeCode;
+    let codex = harness == HarnessKind::Codex;
     let mut goes = vec![Line::new(&conversation_words(changed, size))];
-    if !codex {
+    if claude {
         goes.push(Line::new("Subagents and saved outputs"));
     }
-    goes.push(Line::new("Model and permission mode"));
+    goes.push(Line::new(match harness {
+        HarnessKind::ClaudeCode | HarnessKind::Codex => "Model and permission mode",
+        HarnessKind::Acp => "Model and settings",
+    }));
     if moves {
         goes.push(Line::new(if changed.machine {
             "Title and project"
@@ -604,7 +636,8 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
         stays.push(Line::new("MCP logins"));
     }
     // Codex keeps a subagent's conversation as one of its own, beside the agent's.
-    if codex && (changed.machine || changed.profile) {
+    // What an ACP agent's program repeats of a conversation has none.
+    if codex && (changed.machine || changed.profile) || harness == HarnessKind::Acp {
         stays.push(Line::new("Subagents’ conversations"));
     }
     if moves {
@@ -616,11 +649,11 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
             },
             summary.map_or(0, |summary| summary.background_running.into()),
         ));
-    } else if codex {
+    } else if !claude {
         // The agent keeps them, so none stops.
         stays.push(Line::new("Background tasks"));
     }
-    if !codex {
+    if claude {
         stays.push(Line::new("Rewind points"));
     }
     let note = if changed.machine {
@@ -983,6 +1016,11 @@ pub fn size_requests(state: &mut AppState) -> Vec<Outgoing> {
 }
 
 fn size_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
+    // The size is that of a copy the daemon makes, and an ACP agent's program keeps its files to
+    // itself.
+    if stays_in_place(state, agent) {
+        return None;
+    }
     let style = folder_field::style(state, FieldOwner::Relocate(agent));
     let form = state.ui.pages.relocate_mut(agent)?;
     let folder = form.folder.trim().to_owned();
@@ -1074,8 +1112,8 @@ mod tests {
     use crate::state::app_state::{AgentEntry, MachineState};
     use crate::state::docks::Dock;
     use crate::state::fixtures::{
-        MACHINE, codex_state, codex_state_on_an_older_daemon, profile_of, state_with, summary,
-        the_machine_mut,
+        MACHINE, acp_state, codex_state, codex_state_on_an_older_daemon, profile_of, state_with,
+        summary, the_machine_mut,
     };
     use crate::state::requests::needed_requests;
     use crate::state::{ConnectionState, apply};
@@ -1138,6 +1176,100 @@ mod tests {
             let older = codex_state_on_an_older_daemon(with_session());
             assert_eq!(opens(older, action), (false, false));
         }
+    }
+
+    /// An idle agent of an ACP program, on a machine with another profile of the same program.
+    fn acp_agent() -> AppState {
+        let mut first = summary(1, AgentStatus::Idle);
+        first.folder = PathBuf::from("/work/shop");
+        first.session = Some(SessionId::new("session-1".to_owned()));
+        let mut state = acp_state("opencode acp", vec![first]);
+        let known = the_machine_mut(&mut state);
+        known.connection = ConnectionState::Connected;
+        let own = known.profiles[0].clone();
+        let other = Profile {
+            id: ProfileId::new(2),
+            name: "Side".to_owned(),
+            ..own.clone()
+        };
+        set_profiles(known, &[(own, SignIn::SignedIn), (other, SignIn::SignedIn)]);
+        state
+    }
+
+    #[test]
+    fn an_acp_agent_forks_only_where_it_is_and_does_not_move() {
+        let mut state = acp_agent();
+        open(
+            &mut state,
+            &mut Drafts::default(),
+            agent(),
+            RelocateAction::Move,
+        );
+        assert!(state.ui.pages.relocate(agent()).is_none());
+        let mut drafts = opened(&mut state, RelocateAction::Fork);
+
+        let choices = profile_choices(&state, &form(&state));
+        pick_profile(&mut state, ProfileId::new(2), agent());
+        let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
+        assert_eq!(blocked, [None, Some(NOT_FOR_THIS_AGENT)]);
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
+        assert_eq!(size_requests(&mut state), []);
+        let open = form(&state);
+        assert_eq!(folder_hint(&state, &open).as_deref(), Some(FORKS_IN_PLACE));
+        assert_eq!(
+            submit_blocked(&state, &open, "/work/other"),
+            Some(FORKS_IN_PLACE)
+        );
+
+        type_text(&mut state, &mut drafts, "/work/shop");
+        let sent = submit(&mut state, &drafts, agent());
+        assert!(matches!(
+            sent.as_slice(),
+            [Outgoing { request: Request::AgentFork(params), .. }]
+                if params.folder == Path::new("/work/shop")
+                    && params.profile == Some(ProfileId::DEFAULT)
+        ));
+    }
+
+    #[test]
+    fn a_program_that_cannot_fork_shows_the_action_with_the_reason() {
+        let mut state = acp_agent();
+        opened(&mut state, RelocateAction::Fork);
+        let open_form = form(&state);
+        let mut with = |support: Option<ForkSupport>| {
+            if let Some(entry) = state.agents.get_mut(&agent()) {
+                entry.summary.fork_support = support;
+            }
+            (
+                offered(&state, agent(), RelocateAction::Fork),
+                blocked(&state, agent(), RelocateAction::Fork),
+                submit_blocked(&state, &open_form, "/work/shop"),
+            )
+        };
+
+        assert_eq!(with(None), (true, None, None));
+        assert_eq!(with(Some(ForkSupport::Supported)), (true, None, None));
+        let reason = Some("This program cannot fork a conversation");
+        assert_eq!(with(Some(ForkSupport::Unsupported)), (true, reason, reason));
+
+        cancel(&mut state, agent());
+        opened(&mut state, RelocateAction::Fork);
+        assert!(state.ui.pages.relocate(agent()).is_none());
+    }
+
+    #[test]
+    fn an_acp_agents_fork_says_what_goes_along() {
+        let mut state = acp_agent();
+        opened(&mut state, RelocateAction::Fork);
+
+        let what = what_happens(&state, &form(&state), "/work/shop");
+
+        assert_eq!(texts(&what.goes), ["Conversation", "Model and settings"]);
+        assert_eq!(
+            texts(&what.stays),
+            ["Subagents’ conversations", "Background tasks"]
+        );
+        assert_eq!((what.note, what.memory), (None, None));
     }
 
     /// An idle agent in `/work/shop`, with a session, on a machine with two profiles.

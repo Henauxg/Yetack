@@ -25,7 +25,9 @@ struct PageView {
     title: String,
     mode: Mode,
     rows: Rows,
-    suggestion: Option<String>,
+    folder_hint: Option<String>,
+    /// Whether the folder shows and cannot change.
+    folder_stays: bool,
     what: WhatHappens,
     /// Why the page's button waits.
     waits: Option<&'static str>,
@@ -59,7 +61,8 @@ impl PageView {
             title: summary.title.clone(),
             mode: Mode::of(form, run.as_ref()),
             rows: Rows::of(state, form, summary.profile, &summary.folder),
-            suggestion: relocate::suggestion(state, form),
+            folder_hint: relocate::folder_hint(state, form),
+            folder_stays: relocate::stays_in_place(state, form.agent),
             what: relocate::what_happens(state, form, &form.folder),
             waits: relocate::submit_blocked(state, form, &form.folder),
             trip: run.as_ref().and_then(|run| Trip::of(state, run)),
@@ -196,7 +199,8 @@ fn Choices(view: PageView, form: RelocateForm, through: bool) -> Element {
     };
     let PageView {
         rows,
-        suggestion,
+        folder_hint,
+        folder_stays,
         what,
         ..
     } = view;
@@ -233,6 +237,7 @@ fn Choices(view: PageView, form: RelocateForm, through: bool) -> Element {
                     from: rows.from_folder.clone(),
                     changed: changed.folder,
                     chevron: IconKind::ChevronRight,
+                    fixed: folder_stays,
                     onclick: move |()| phone.open(Screen::RelocateFolder(agent)),
                     if form.folder.trim().is_empty() {
                         span { class: "pick-text none", "Pick a folder" }
@@ -243,8 +248,8 @@ fn Choices(view: PageView, form: RelocateForm, through: bool) -> Element {
                     }
                 }
             }
-            if let Some(suggestion) = suggestion {
-                p { class: "form-hint appear", "{suggestion}" }
+            if let Some(hint) = folder_hint {
+                p { class: "form-hint appear", "{hint}" }
             }
             if let Some(error) = &form.error {
                 p { class: "form-error", role: "alert", "{error}" }
@@ -282,6 +287,9 @@ fn TripRow(
     changed: bool,
     /// Down for a menu, right for a screen.
     chevron: IconKind,
+    /// It shows its place, which no tap changes.
+    #[props(default)]
+    fixed: bool,
     onclick: EventHandler<()>,
     children: Element,
 ) -> Element {
@@ -289,6 +297,7 @@ fn TripRow(
         button {
             class: if changed { "trip changed" } else { "trip" },
             r#type: "button",
+            disabled: fixed,
             aria_haspopup: "dialog",
             onclick: move |_| onclick.call(()),
             span { class: "l", "{label}" }
@@ -298,7 +307,9 @@ fn TripRow(
                 span { class: "visually-hidden", " to " }
                 {children}
             }
-            Icon { kind: chevron, size: 14 }
+            if !fixed {
+                Icon { kind: chevron, size: 14 }
+            }
         }
     }
 }

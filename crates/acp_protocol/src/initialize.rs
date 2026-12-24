@@ -67,6 +67,9 @@ pub struct SessionCapabilities {
     /// `session/list`.
     #[serde(deserialize_with = "is_object")]
     pub list: bool,
+    /// `session/fork`.
+    #[serde(deserialize_with = "is_object")]
+    pub fork: bool,
     /// `session/set_title`.
     #[serde(deserialize_with = "is_object")]
     pub title: bool,

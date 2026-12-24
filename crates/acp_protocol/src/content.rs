@@ -53,6 +53,16 @@ struct ResourceText {
 }
 
 impl Content {
+    /// What it says as Markdown, `None` for a kind without words.
+    #[must_use]
+    pub fn into_text(self) -> Option<String> {
+        match self {
+            Self::Text(text) | Self::Resource { text, .. } => Some(text),
+            Self::Link { name, uri } => Some(format!("[{name}]({uri})")),
+            Self::Other(_) => None,
+        }
+    }
+
     fn other(value: &Value) -> Self {
         let kind = value.get(wire::TYPE).and_then(Value::as_str);
         Self::Other(kind.unwrap_or_default().to_owned())

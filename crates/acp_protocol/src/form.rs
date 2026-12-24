@@ -3,6 +3,7 @@ use std::fmt;
 
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Number, Value};
 
 use crate::ids::{FieldId, SessionId, ToolCallId};
 use crate::wire;
@@ -11,7 +12,7 @@ use crate::wire;
 ///
 /// The protocol has another kind of question, an address to open. A client that does not say it
 /// opens one gets none, and such a request does not read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FormRequest {
     pub session_id: SessionId,
     pub tool_call: Option<ToolCallId>,
@@ -21,7 +22,7 @@ pub struct FormRequest {
     pub fields: Vec<FormField>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FormField {
     /// The answer names the field by it.
     pub id: FieldId,
@@ -30,18 +31,53 @@ pub struct FormField {
     pub kind: FieldKind,
     /// The agent takes no answer that leaves it empty.
     pub required: bool,
+    /// The answer the agent proposes, of the field's kind. It may not fit the field.
+    pub default: Option<FieldValue>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FieldKind {
-    Text,
-    Integer,
-    Number,
+    /// With its number of characters.
+    Text(Limits<u64>),
+    Integer(Limits<i64>),
+    Number(Limits<f64>),
     Switch,
     /// One of the options.
     Choice(Vec<FieldOption>),
-    /// Any number of the options.
-    Choices(Vec<FieldOption>),
+    /// Several of the options.
+    Choices {
+        options: Vec<FieldOption>,
+        /// How many of them.
+        count: Limits<u64>,
+    },
+}
+
+/// The least and the most the agent takes, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits<T> {
+    pub least: Option<T>,
+    pub most: Option<T>,
+}
+
+impl<T: PartialOrd> Limits<T> {
+    pub const NONE: Self = Self {
+        least: None,
+        most: None,
+    };
+
+    /// Limits that no value meets count as none.
+    fn new(least: Option<T>, most: Option<T>) -> Self {
+        match (&least, &most) {
+            (Some(low), Some(high)) if low > high => Self::NONE,
+            _ => Self { least, most },
+        }
+    }
+
+    #[must_use]
+    pub fn allows(&self, value: &T) -> bool {
+        self.least.as_ref().is_none_or(|least| value >= least)
+            && self.most.as_ref().is_none_or(|most| value <= most)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -80,7 +116,7 @@ pub enum FieldValue {
 }
 
 /// A line that holds a form. The JSON of a [`FormRequest`] is read from the line itself: a
-/// [`Value`](serde_json::Value) would sort the fields by their ids.
+/// [`Value`] would sort the fields by their ids.
 #[derive(Deserialize)]
 pub(crate) struct FormLine {
     pub(crate) params: FormRequest,
@@ -122,6 +158,7 @@ struct FormSchema {
 struct Properties(Vec<(FieldId, Property)>);
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Property {
     #[serde(rename = "type")]
     kind: PropertyType,
@@ -134,6 +171,66 @@ struct Property {
     #[serde(rename = "oneOf")]
     options: Option<Vec<FieldOption>>,
     items: Option<Items>,
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    min_length: Option<u64>,
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    max_length: Option<u64>,
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    minimum: Option<Number>,
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    maximum: Option<Number>,
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    min_items: Option<u64>,
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    max_items: Option<u64>,
+    #[serde(default)]
+    default: Value,
+}
+
+impl Property {
+    /// `None` for a list that names no options.
+    fn into_kind(self) -> Option<FieldKind> {
+        Some(match self.kind {
+            PropertyType::String => match choice(self.options, self.values) {
+                Some(options) => FieldKind::Choice(options),
+                None => FieldKind::Text(Limits::new(self.min_length, self.max_length)),
+            },
+            PropertyType::Integer => {
+                let whole = |limit: Option<Number>| limit?.as_i64();
+                FieldKind::Integer(Limits::new(whole(self.minimum), whole(self.maximum)))
+            }
+            PropertyType::Number => {
+                let number = |limit: Option<Number>| limit?.as_f64();
+                FieldKind::Number(Limits::new(number(self.minimum), number(self.maximum)))
+            }
+            PropertyType::Boolean => FieldKind::Switch,
+            PropertyType::Array => {
+                let items = self.items?;
+                FieldKind::Choices {
+                    options: choice(items.options, items.values)?,
+                    count: Limits::new(self.min_items, self.max_items),
+                }
+            }
+        })
+    }
+
+    /// The default, when it is of the field's kind. The entries of a list that are no text are
+    /// left out.
+    fn default_value(&self) -> Option<FieldValue> {
+        let default = &self.default;
+        match self.kind {
+            PropertyType::String => default
+                .as_str()
+                .map(|text| FieldValue::Text(text.to_owned())),
+            PropertyType::Integer => default.as_i64().map(FieldValue::Integer),
+            PropertyType::Number => default.as_f64().map(FieldValue::Number),
+            PropertyType::Boolean => default.as_bool().map(FieldValue::Switch),
+            PropertyType::Array => {
+                let values = default.as_array()?.iter().filter_map(Value::as_str);
+                Some(FieldValue::Choices(values.map(str::to_owned).collect()))
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -174,26 +271,17 @@ impl<'de> Deserialize<'de> for FormRequest {
         let params = FormParams::deserialize(deserializer)?;
         let mut fields = Vec::new();
         for (id, property) in params.schema.properties.0 {
-            let kind = match property.kind {
-                PropertyType::String => match choice(property.options, property.values) {
-                    Some(options) => FieldKind::Choice(options),
-                    None => FieldKind::Text,
-                },
-                PropertyType::Integer => FieldKind::Integer,
-                PropertyType::Number => FieldKind::Number,
-                PropertyType::Boolean => FieldKind::Switch,
-                PropertyType::Array => {
-                    let items = property.items;
-                    let options = items.and_then(|items| choice(items.options, items.values));
-                    FieldKind::Choices(options.ok_or_else(|| D::Error::missing_field("items"))?)
-                }
-            };
+            let title = property.title.clone();
+            let description = property.description.clone();
+            let default = property.default_value();
+            let kind = property.into_kind();
             fields.push(FormField {
                 required: params.schema.required.contains(&id),
                 id,
-                title: property.title,
-                description: property.description,
-                kind,
+                title,
+                description,
+                kind: kind.ok_or_else(|| D::Error::missing_field("items"))?,
+                default,
             });
         }
         Ok(Self {

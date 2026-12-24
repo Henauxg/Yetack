@@ -1,7 +1,9 @@
 //! The keyboard shortcuts of R4-parts, resolved against the state. The page's script decides
 //! which key presses reach here (`bridge`), so typing in a field is never taken over.
 
-use cockpit_protocol::{AgentId, ApprovalDecision, ItemId, PlanDecision, PromptDelivery};
+use cockpit_protocol::{
+    AgentId, AllowOnce, ApprovalDecision, ItemId, PlanDecision, PromptDelivery,
+};
 use serde::Deserialize;
 
 use super::actions::{self, Direction, Step};
@@ -11,7 +13,7 @@ use super::drafts::Drafts;
 use super::find::{self, FindPane};
 use super::pages::PageKey;
 use super::requests::Outgoing;
-use super::transcript::WaitingKind;
+use super::transcript::{Waiting, WaitingKind};
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
@@ -421,26 +423,9 @@ fn card_key(
         None => transcript.waiting(),
     }?;
     match (waiting.kind, letter.as_str()) {
-        (WaitingKind::Approval, KEY_YES) => Some(actions::answer_approval(
-            agent,
-            waiting.pending,
-            ApprovalDecision::Allow,
-        )),
-        (WaitingKind::Approval, KEY_NO) => Some(actions::answer_approval(
-            agent,
-            waiting.pending,
-            ApprovalDecision::Deny,
-        )),
-        (WaitingKind::Plan, KEY_YES) => Some(actions::answer_plan(
-            agent,
-            waiting.pending,
-            PlanDecision::AcceptEdits,
-        )),
-        (WaitingKind::Plan, KEY_NO) => Some(actions::answer_plan(
-            agent,
-            waiting.pending,
-            PlanDecision::KeepPlanning,
-        )),
+        (WaitingKind::Approval | WaitingKind::Plan, letter) => {
+            letter_answer(agent, waiting, letter)
+        }
         (WaitingKind::Question, _) if key == KEY_ENTER => {
             actions::enter_on_question(state, drafts, agent, waiting.item)
         }
@@ -458,7 +443,54 @@ fn card_key(
             actions::pick_by_number(state, drafts, agent, waiting.item, number);
             Some(Vec::new())
         }
-        _ => None,
+    }
+}
+
+/// Of Y and N, those that answer a card that waits.
+pub fn answer_letters(waiting: &Waiting) -> Vec<&'static str> {
+    let mut letters = ANSWER_KEYS.to_vec();
+    letters.retain(|letter| takes_letter(waiting, letter));
+    letters
+}
+
+/// Y never picks for good what the program does not allow just once.
+fn takes_letter(waiting: &Waiting, letter: &str) -> bool {
+    match waiting.kind {
+        WaitingKind::Approval if letter == KEY_YES => waiting.allow_once == AllowOnce::Offered,
+        WaitingKind::Approval | WaitingKind::Plan => ANSWER_KEYS.contains(&letter),
+        WaitingKind::Question => false,
+    }
+}
+
+/// What Y or N answers to a card that waits. `None` when the card takes no such answer.
+pub(super) fn letter_answer(
+    agent: AgentId,
+    waiting: Waiting,
+    letter: &str,
+) -> Option<Vec<Outgoing>> {
+    if !takes_letter(&waiting, letter) {
+        return None;
+    }
+    let Waiting { pending, kind, .. } = waiting;
+    let yes = letter == KEY_YES;
+    match kind {
+        WaitingKind::Approval => {
+            let decision = if yes {
+                ApprovalDecision::Allow
+            } else {
+                ApprovalDecision::Deny
+            };
+            Some(actions::answer_approval(agent, pending, decision))
+        }
+        WaitingKind::Plan => {
+            let decision = if yes {
+                PlanDecision::AcceptEdits
+            } else {
+                PlanDecision::KeepPlanning
+            };
+            Some(actions::answer_plan(agent, pending, decision))
+        }
+        WaitingKind::Question => None,
     }
 }
 
@@ -468,7 +500,7 @@ mod tests {
     use std::slice;
 
     use cockpit_protocol::{
-        AgentDetails, AgentStatus, AllowOnce, Answer, AnswerState, Approval, AskedQuestion, Base64,
+        AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
         CommandKind, Decline, FreeText, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId,
         Question, QuestionOption, Request, Requirement, Selection, SignInWait, SlashCommand,
         TranscriptItem,
@@ -533,6 +565,10 @@ mod tests {
     }
 
     fn approval() -> ItemBody {
+        approval_with(AllowOnce::Offered)
+    }
+
+    fn approval_with(allow_once: AllowOnce) -> ItemBody {
         ItemBody::Approval(Approval {
             pending: PendingId::new("request-3".to_owned()),
             tool: "Bash".to_owned(),
@@ -543,7 +579,7 @@ mod tests {
             answer: AnswerState::Waiting,
             tool_call: None,
             always: Vec::new(),
-            allow_once: AllowOnce::Offered,
+            allow_once,
         })
     }
 
@@ -664,6 +700,15 @@ mod tests {
             "a key outside the map's page leaves it alone"
         );
         assert_eq!(selected(&state), Some(MapRow::Subagent(subagent)));
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.transcript.append(TranscriptItem {
+                id: ItemId::new(4),
+                parent: Some(subagent),
+                body: approval_with(AllowOnce::Unavailable),
+            });
+        }
+        let not_once = handle_key(&mut state, &mut drafts, &in_page(map, "y", KeyTarget::Page));
+        assert!(not_once.is_empty(), "the program takes no such answer");
         assert!(matches!(
             sent_answer(&answered),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Allow
@@ -1666,6 +1711,29 @@ mod tests {
             sent_answer(&allowed),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Allow
         ));
+        assert!(matches!(
+            sent_answer(&denied),
+            Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Deny
+        ));
+    }
+
+    #[test]
+    fn y_leaves_an_approval_the_program_does_not_allow_just_once() {
+        let mut drafts = Drafts::default();
+        let mut state = state(
+            AgentStatus::NeedsYou,
+            Some(approval_with(AllowOnce::Unavailable)),
+        );
+
+        let waiting = state
+            .selected()
+            .and_then(|entry| entry.transcript.waiting());
+        let letters = waiting.as_ref().map(answer_letters);
+        let allowed = handle_key(&mut state, &mut drafts, &press("y", KeyTarget::Page));
+        let denied = handle_key(&mut state, &mut drafts, &press("n", KeyTarget::Page));
+
+        assert_eq!(letters, Some(vec!["n"]), "the page types the y");
+        assert!(allowed.is_empty());
         assert!(matches!(
             sent_answer(&denied),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Deny

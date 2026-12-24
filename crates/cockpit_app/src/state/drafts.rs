@@ -3,10 +3,11 @@
 //! holds them in a signal of their own, apart from the agents' data, so that typing does not
 //! render the transcript again.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use cockpit_protocol::{AgentId, Image, PendingId};
+use cockpit_protocol::{AgentId, AskedQuestion, FreeText, Image, PendingId, Question, Selection};
 
 use super::find::Finds;
 use super::folder_field::FieldOwner;
@@ -40,9 +41,51 @@ pub struct QuestionDraft {
     pub other: Vec<String>,
     /// The index of the question on screen, which the number keys answer.
     pub shown: usize,
+    /// The questions that were on screen.
+    seen: BTreeSet<usize>,
+    /// The questions the user picked an option of. The pick of another is its program's proposal.
+    picked: BTreeSet<usize>,
 }
 
 impl QuestionDraft {
+    /// The draft of a card the user has not touched: the answers its program proposes.
+    pub fn untouched(question: &Question) -> Self {
+        let count = question.questions.len();
+        let mut draft = Self {
+            picks: Vec::with_capacity(count),
+            other: Vec::with_capacity(count),
+            shown: 0,
+            seen: BTreeSet::from([0]),
+            picked: BTreeSet::new(),
+        };
+        for asked in &question.questions {
+            let picks = proposed_picks(asked);
+            let typed = proposed_text(asked).filter(|_| {
+                // A single choice sends its pick alone.
+                asked.selection == Selection::Multiple || picks.is_empty()
+            });
+            draft.picks.push(picks);
+            draft.other.push(typed.unwrap_or_default().to_owned());
+        }
+        draft
+    }
+
+    /// Puts question `asked` on screen.
+    pub(super) fn show(&mut self, asked: usize) {
+        self.shown = asked;
+        self.seen.insert(asked);
+    }
+
+    pub(super) fn was_shown(&self, asked: usize) -> bool {
+        self.seen.contains(&asked)
+    }
+
+    /// Notes that the user picks an option of question `asked`. Returns whether it is the first
+    /// time.
+    pub(super) fn first_pick(&mut self, asked: usize) -> bool {
+        self.picked.insert(asked)
+    }
+
     /// Whether question `asked` has a pick or an "Other" text.
     pub fn has_answer(&self, asked: usize) -> bool {
         let picked = self.picks.get(asked).is_some_and(|picks| !picks.is_empty());
@@ -52,6 +95,28 @@ impl QuestionDraft {
             .is_some_and(|text| !text.trim().is_empty());
         picked || typed
     }
+}
+
+/// The options the program proposes, by their indexes. A label the question does not have counts
+/// for nothing.
+fn proposed_picks(asked: &AskedQuestion) -> BTreeSet<usize> {
+    let Some(proposed) = &asked.default_answer else {
+        return BTreeSet::new();
+    };
+    let options = asked.options.iter().enumerate();
+    let picks = options.filter(|(_, option)| proposed.selected.contains(&option.label));
+    let most = match asked.selection {
+        Selection::Single => 1,
+        Selection::Multiple => asked.options.len(),
+    };
+    picks.map(|(index, _)| index).take(most).collect()
+}
+
+/// The text the program proposes, for a question with a field to type in.
+fn proposed_text(asked: &AskedQuestion) -> Option<&str> {
+    let proposed = asked.default_answer.as_ref()?;
+    let typed = proposed.other.as_deref()?;
+    (asked.free_text == FreeText::Accepted).then_some(typed)
 }
 
 /// A "/" word in the composer's draft, as byte offsets: from its "/" to its end.
@@ -160,6 +225,7 @@ pub struct Drafts {
     /// Per agent, the start of the "/" word whose palette Esc closed: it stays closed until
     /// another word, or until the app writes that agent's draft.
     pub palette_dismissed: BTreeMap<AgentId, usize>,
+    /// Of the cards the user changed. [`Self::question`] reads any card's.
     pub questions: BTreeMap<PendingId, QuestionDraft>,
     pub palette: Palette,
     /// The text of the title field, the header's or a sidebar row's, while a title is edited.
@@ -204,6 +270,14 @@ impl Drafts {
 
     pub fn task_mut(&mut self, tab: TaskTab) -> &mut TaskDraft {
         self.tasks.entry(tab).or_default()
+    }
+
+    /// The answers on the card of `question`: the ones being chosen, or the ones it starts with.
+    pub fn question(&self, question: &Question) -> Cow<'_, QuestionDraft> {
+        match self.questions.get(&question.pending) {
+            Some(draft) => Cow::Borrowed(draft),
+            None => Cow::Owned(QuestionDraft::untouched(question)),
+        }
     }
 
     pub fn draft(&self, agent: AgentId) -> Option<&Draft> {

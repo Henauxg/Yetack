@@ -34,7 +34,8 @@
 //! `lost.json`. Another Codex has the threads that `open.json` names open, which refuses a resume.
 //! It refuses a resume in a folder that holds a file `refuse`, gives no answer to one in a folder that
 //! holds a file `hang`, and deletes a folder that holds a file `vanish` once a thread is forked into
-//! it. No thread starts while there is a file `full.json`. A thread's model is the one asked for,
+//! it. No thread starts while there is a file `full.json`. While there is a file `opening.json`, one
+//! that starts waits, and `"exit"` in that file ends the program. A thread's model is the one asked for,
 //! else `fake-model`.
 //!
 //! Its account is what `account.json` of `CODEX_HOME` holds, else none, and its plan's limits are
@@ -93,6 +94,7 @@ const ARCHIVED: &str = "archived_sessions";
 /// Threads began on another system, whose folders this one cannot name.
 const FOREIGN_FILE: &str = "foreign.json";
 const FULL_FILE: &str = "full.json";
+const OPENING_FILE: &str = "opening.json";
 const CONFIG_FILE: &str = "config.json";
 const MODELS_FILE: &str = "models.json";
 const BUSY_FILE: &str = "busy.json";
@@ -598,6 +600,14 @@ impl Fake {
             return Ok(());
         };
         let params = message.get("params").unwrap_or(&Value::Null);
+        if method == "thread/start" {
+            while let Some(opening) = home_file(OPENING_FILE)? {
+                if opening == "exit" {
+                    std::process::exit(1);
+                }
+                thread::sleep(POLL);
+            }
+        }
         let answer = if method != "initialize" && !self.initialized {
             Err("Not initialized".to_owned())
         } else {

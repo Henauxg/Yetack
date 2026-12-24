@@ -20,8 +20,8 @@ use cockpit_app::state::{
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, AlwaysChoice, Approval, EditTexts, ItemBody, ItemId,
-    NoticeKind, PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem,
+    AgentId, AgentStatus, AgentSummary, AllowOnce, AlwaysChoice, Approval, EditTexts, ItemBody,
+    ItemId, NoticeKind, PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem,
     TurnOutcome,
 };
 
@@ -205,6 +205,7 @@ pub struct ApprovalView {
     pub edit: Option<EditShown>,
     /// Why the agent asks, when it says.
     pub reason: Option<String>,
+    pub allow_once: AllowOnce,
     /// The answers of the agent's program that allow more than this once.
     pub always: Vec<AlwaysChoice>,
     /// The answer is on its way: the buttons take no second tap.
@@ -599,6 +600,7 @@ impl Chat<'_> {
             input: cards::approval_input(approval),
             edit,
             reason: approval.reason.clone(),
+            allow_once: approval.allow_once,
             always: approval.always.clone(),
             sent: self.entry.answers_sent.contains_key(&approval.pending),
         }
@@ -711,8 +713,8 @@ mod tests {
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
     use cockpit_protocol::{
-        AllowOnce, AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody,
-        TokenUsage, TurnEnd,
+        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, TokenUsage,
+        TurnEnd,
     };
 
     use super::*;
@@ -1200,6 +1202,7 @@ mod tests {
         let mut asked = approval(AnswerState::Waiting);
         asked.tool = "Edit".to_owned();
         asked.edit = Some(too_large.clone());
+        asked.allow_once = AllowOnce::Unavailable;
         let mut call = sample::bash("", "", ToolCallStatus::Done, None);
         call.tool = "Edit".to_owned();
         call.edit = Some(too_large);
@@ -1234,6 +1237,7 @@ mod tests {
         let edit = approval.edit.as_ref().unwrap();
         assert_eq!(edit.file.name, "tz.rs");
         assert_eq!(edit.diff, EditDiff::TooLarge);
+        assert_eq!(approval.allow_once, AllowOnce::Unavailable);
     }
 
     #[test]

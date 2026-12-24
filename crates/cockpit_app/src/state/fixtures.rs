@@ -46,6 +46,7 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
         mark: Mark::Unmarked,
         repository: None,
         harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -142,7 +143,11 @@ pub fn acp_state(command: &str, summaries: Vec<AgentSummary>) -> AppState {
     let machine = the_machine_mut(&mut state);
     machine.harnesses = vec![HarnessInfo {
         kind: HarnessKind::Acp,
-        capabilities: vec![Capability::SlashCommands, Capability::PastSessions],
+        capabilities: vec![
+            Capability::Fork,
+            Capability::PastSessions,
+            Capability::SlashCommands,
+        ],
     }];
     machine.profiles = vec![Profile {
         program: Some(program),

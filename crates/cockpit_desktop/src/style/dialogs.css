@@ -348,6 +348,12 @@
   min-height: 32px;
 }
 
+/* The conversation cannot go to another folder. */
+.relocate-to .folder-input:read-only {
+  color: var(--muted);
+  cursor: default;
+}
+
 .relocate-picker {
   max-width: 100%;
   border: 1px solid var(--line-control);

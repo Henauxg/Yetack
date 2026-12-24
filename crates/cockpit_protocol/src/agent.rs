@@ -160,6 +160,12 @@ pub struct AgentSummary {
         skip_serializing_if = "Option::is_none"
     )]
     pub harness_version: Option<HarnessVersion>,
+    /// Whether the agent's program can fork a conversation, as it said when it last opened one.
+    /// Kept while the agent is stopped. `None` while the program has not said, from a daemon that
+    /// predates it, and for a Claude Code or a Codex agent, whose harness always can: a client
+    /// then offers the fork, and the daemon refuses one that cannot be made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_support: Option<ForkSupport>,
     /// When the soonest of the agent's scheduled prompts goes, for the sidebar, which has no
     /// details of the agents it does not show. `None` without one, and from a daemon that predates
     /// them.
@@ -202,6 +208,15 @@ impl fmt::Display for HarnessVersion {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
+}
+
+/// Whether an agent's program can fork a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkSupport {
+    Supported,
+    /// The daemon refuses `agent.fork`.
+    Unsupported,
 }
 
 /// Where an agent's effort comes from.

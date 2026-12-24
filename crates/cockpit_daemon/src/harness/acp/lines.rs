@@ -4,13 +4,14 @@ use std::path::PathBuf;
 
 use acp_protocol::{
     FormAnswer, FormRequest, McpServer, OpenWord, OptionId, PermissionRequest, PromptAnswer,
-    RequestId, SessionId, SessionUpdate, StopReason,
+    RequestId, SessionId, SessionUpdated, StopReason,
 };
-use cockpit_protocol::AgentOption;
+use cockpit_protocol::{AgentOption, ForkSupport};
 use serde::{Deserialize, Serialize};
 
 use crate::harness::ChosenOption;
 use crate::harness::acp::prompts::AcpPrompt;
+use crate::harness::acp::subagents::ToldSubagent;
 
 /// A line for the agent, before the protocol's state gives it its session.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,9 +33,10 @@ pub(crate) enum AcpLine {
 /// What the reader gets from the agent.
 #[derive(Debug, PartialEq)]
 pub(crate) enum AcpMessage {
-    Updated(SessionUpdate),
+    Updated(SessionUpdated),
+    Subagent(ToldSubagent),
     /// A part of the conversation the agent had before it took the session up.
-    Repeated(SessionUpdate),
+    Repeated(SessionUpdated),
     /// The program's settings, all of them, after a change.
     Options(Vec<AgentOption>),
     Permission {
@@ -106,6 +108,13 @@ pub(crate) struct Opening {
     pub(crate) sign_in: String,
 }
 
+/// The body of the answer to [`HarnessRequest::Interrupt`](crate::harness::HarnessRequest::Interrupt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Interrupted {
+    /// The agent worked by itself, with no prompt whose answer would tell the end.
+    pub(crate) between_turns: bool,
+}
+
 /// The body of the answer to [`HarnessRequest::Open`](crate::harness::HarnessRequest::Open).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Opened {
@@ -113,6 +122,7 @@ pub(crate) struct Opened {
     pub(crate) options: Vec<AgentOption>,
     pub(crate) version: Option<String>,
     pub(crate) takes_images: bool,
+    pub(crate) fork_support: ForkSupport,
     /// What the user should know of the opening.
     pub(crate) notices: Vec<String>,
 }

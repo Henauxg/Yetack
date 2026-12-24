@@ -1,9 +1,10 @@
 //! A form an agent asks the user to fill in, as the cockpit's questions, and the answer it gets.
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Display;
 
 use acp_protocol::{
-    FieldId, FieldKind, FieldOption, FieldValue, FormAnswer, FormField, FormRequest,
+    FieldId, FieldKind, FieldOption, FieldValue, FormAnswer, FormField, FormRequest, Limits,
 };
 use cockpit_protocol::{
     AnswerState, AskedQuestion, Decline, FreeText, PendingId, Question, QuestionAnswer,
@@ -11,38 +12,47 @@ use cockpit_protocol::{
 };
 
 use crate::transcript::AnswerError;
+use crate::transcript::tools::MAX_OUTPUT_BYTES;
 
 const YES: &str = "Yes";
 const NO: &str = "No";
 
 /// A form that waits for the user, one [`Asked`] per question of its card.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Form {
     Questions(Vec<Asked>),
     /// A form without a field, which only asks for a yes.
     Consent,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Asked {
     field: FormField,
-    /// The text field that takes an answer that is none of the options.
-    other: Option<FieldId>,
+    other: Option<OtherField>,
+}
+
+/// The text field that takes an answer that is none of the options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OtherField {
+    id: FieldId,
+    limits: Limits<u64>,
+    default: Option<String>,
 }
 
 impl Form {
     pub(crate) fn new(request: &FormRequest) -> Self {
         let mut asked: Vec<Asked> = Vec::new();
         for field in &request.fields {
-            match asked.last_mut() {
-                Some(choice) if choice.is_completed_by(field) => {
-                    choice.other = Some(field.id.clone());
-                }
-                _ => asked.push(Asked {
-                    field: field.clone(),
-                    other: None,
-                }),
+            if let Some(choice) = asked.last_mut()
+                && let Some(other) = choice.other_field(field)
+            {
+                choice.other = Some(other);
+                continue;
             }
+            asked.push(Asked {
+                field: field.clone(),
+                other: None,
+            });
         }
         if asked.is_empty() {
             Self::Consent
@@ -110,20 +120,30 @@ impl Form {
 }
 
 impl Asked {
-    /// Whether `field` takes what the options of this choice do not hold. The protocol has no word
+    /// `field`, when it takes what the options of this choice do not hold. The protocol has no word
     /// for it: an agent names such a field after the choice, as `q0_custom` after `q0`. One it
     /// requires is no such field, since it needs an answer whatever the choice.
-    fn is_completed_by(&self, field: &FormField) -> bool {
+    fn other_field(&self, field: &FormField) -> Option<OtherField> {
+        let FieldKind::Text(limits) = field.kind else {
+            return None;
+        };
         let choice = matches!(
             self.field.kind,
-            FieldKind::Choice(_) | FieldKind::Choices(_)
+            FieldKind::Choice(_) | FieldKind::Choices { .. }
         );
         let rest = field.id.as_str().strip_prefix(self.field.id.as_str());
-        choice
+        let completes = choice
             && self.other.is_none()
-            && field.kind == FieldKind::Text
             && !field.required
-            && rest.is_some_and(|rest| rest.starts_with('_'))
+            && rest.is_some_and(|rest| rest.starts_with('_'));
+        completes.then(|| OtherField {
+            id: field.id.clone(),
+            limits,
+            default: match &field.default {
+                Some(FieldValue::Text(text)) => Some(text.clone()),
+                _ => None,
+            },
+        })
     }
 
     fn name(&self) -> &str {
@@ -132,12 +152,12 @@ impl Asked {
 
     fn question(&self, message: Option<&str>) -> AskedQuestion {
         let (options, selection) = match &self.field.kind {
-            FieldKind::Text | FieldKind::Integer | FieldKind::Number => {
+            FieldKind::Text(_) | FieldKind::Integer(_) | FieldKind::Number(_) => {
                 (Vec::new(), Selection::Single)
             }
             FieldKind::Switch => (yes_or_no(), Selection::Single),
             FieldKind::Choice(options) => (shown(options), Selection::Single),
-            FieldKind::Choices(options) => (shown(options), Selection::Multiple),
+            FieldKind::Choices { options, .. } => (shown(options), Selection::Multiple),
         };
         let own = filled(self.field.description.as_deref());
         let text = match (message, own) {
@@ -150,21 +170,89 @@ impl Asked {
             text,
             options,
             selection,
-            requirement: if self.field.required {
+            requirement: if self.field.required && self.empty_default().is_none() {
                 Requirement::Required
             } else {
                 Requirement::Optional
             },
             free_text: self.free_text(),
-            default_answer: None,
+            default_answer: self.default_answer(),
         }
+    }
+
+    /// The answer that gives the agent's own defaults, `None` when it has none or would refuse
+    /// it: the card then starts empty.
+    fn default_answer(&self) -> Option<QuestionAnswer> {
+        // Each option once, the first of those with its value.
+        let picks = |options: &[FieldOption], values: &[String]| -> Vec<String> {
+            let labelled = options.iter().zip(labels(options)).rev();
+            let mut labels: HashMap<&str, String> = labelled
+                .map(|(option, label)| (option.value.as_str(), label))
+                .collect();
+            let picked = values.iter().map(String::as_str);
+            picked.filter_map(|value| labels.remove(value)).collect()
+        };
+        let mut answer = QuestionAnswer {
+            selected: Vec::new(),
+            other: None,
+        };
+        match (&self.field.kind, &self.field.default) {
+            (_, Some(FieldValue::Text(text))) if text.len() > MAX_OUTPUT_BYTES => {}
+            (FieldKind::Text(_), Some(FieldValue::Text(text))) => {
+                answer.other = Some(text.clone());
+            }
+            (FieldKind::Integer(_), Some(FieldValue::Integer(number))) => {
+                answer.other = Some(number.to_string());
+            }
+            (FieldKind::Number(_), Some(FieldValue::Number(number))) => {
+                answer.other = Some(number.to_string());
+            }
+            (FieldKind::Switch, Some(FieldValue::Switch(on))) => {
+                let label = if *on { YES } else { NO };
+                answer.selected.push(label.to_owned());
+            }
+            (FieldKind::Choice(options), Some(FieldValue::Text(value))) => {
+                answer.selected = picks(options, std::slice::from_ref(value));
+            }
+            (FieldKind::Choices { options, .. }, Some(FieldValue::Choices(values))) => {
+                answer.selected = picks(options, values);
+            }
+            _ => {}
+        }
+        // One choice goes without a typed answer.
+        let takes_both = matches!(self.field.kind, FieldKind::Choices { .. });
+        if let Some(text) = self.other.as_ref().and_then(|other| other.default.as_ref())
+            && text.len() <= MAX_OUTPUT_BYTES
+            && (takes_both || answer.selected.is_empty())
+        {
+            answer.other = Some(text.clone());
+        }
+        answer.other = answer.other.filter(|text| !text.trim().is_empty());
+        let fits = !answer.is_empty() && self.fill(&answer, &mut BTreeMap::new()).is_ok();
+        fits.then_some(answer)
+    }
+
+    /// The default of a field that starts empty: the agent takes an empty answer to it, even
+    /// where it requires one.
+    fn empty_default(&self) -> Option<FieldValue> {
+        let default = self.field.default.as_ref()?;
+        let is_empty = match (&self.field.kind, default) {
+            (FieldKind::Text(limits), FieldValue::Text(text)) => {
+                text.is_empty() && limits.allows(&0)
+            }
+            (FieldKind::Choices { count, .. }, FieldValue::Choices(values)) => {
+                values.is_empty() && count.allows(&0)
+            }
+            _ => false,
+        };
+        is_empty.then(|| default.clone())
     }
 
     fn free_text(&self) -> FreeText {
         let typed = match self.field.kind {
-            FieldKind::Text | FieldKind::Integer | FieldKind::Number => true,
+            FieldKind::Text(_) | FieldKind::Integer(_) | FieldKind::Number(_) => true,
             FieldKind::Switch => false,
-            FieldKind::Choice(_) | FieldKind::Choices(_) => self.other.is_some(),
+            FieldKind::Choice(_) | FieldKind::Choices { .. } => self.other.is_some(),
         };
         if typed {
             FreeText::Accepted
@@ -186,28 +274,40 @@ impl Asked {
             .or_else(|| filled(answer.selected.first().map(String::as_str)));
         let is_empty = match &self.field.kind {
             // The label of an option can be blank.
-            FieldKind::Choice(_) | FieldKind::Choices(_) => {
+            FieldKind::Choice(_) | FieldKind::Choices { .. } => {
                 answer.selected.is_empty() && typed.is_none()
             }
-            FieldKind::Text | FieldKind::Integer | FieldKind::Number | FieldKind::Switch => {
-                typed.is_none()
-            }
+            FieldKind::Text(_)
+            | FieldKind::Integer(_)
+            | FieldKind::Number(_)
+            | FieldKind::Switch => typed.is_none(),
         };
         if is_empty {
-            return if self.field.required {
-                Err(refused(&format!("{name} needs an answer")))
-            } else {
-                Ok(())
-            };
+            if self.field.required {
+                let empty = self.empty_default();
+                let empty = empty.ok_or_else(|| refused(&format!("{name} needs an answer")))?;
+                content.insert(self.field.id.clone(), empty);
+            }
+            return Ok(());
         }
         let value = match &self.field.kind {
-            FieldKind::Text => typed.map(|text| FieldValue::Text(text.to_owned())),
-            FieldKind::Integer => typed
-                .map(|text| text.parse::<i64>().map(FieldValue::Integer))
-                .transpose()
-                .map_err(|_| refused(&format!("{name} takes a whole number")))?,
-            FieldKind::Number => typed
-                .map(|text| number(text).ok_or_else(|| refused(&format!("{name} takes a number"))))
+            FieldKind::Text(limits) => typed
+                .map(|text| text_value(name, text, limits))
+                .transpose()?,
+            FieldKind::Integer(limits) => typed
+                .map(|text| {
+                    let number: i64 = text
+                        .parse()
+                        .map_err(|_| refused(&format!("{name} takes a whole number")))?;
+                    within(name, number, limits).map(FieldValue::Integer)
+                })
+                .transpose()?,
+            FieldKind::Number(limits) => typed
+                .map(|text| {
+                    let number =
+                        number(text).ok_or_else(|| refused(&format!("{name} takes a number")))?;
+                    within(name, number, limits).map(FieldValue::Number)
+                })
                 .transpose()?,
             FieldKind::Switch if picked(answer, YES) => Some(FieldValue::Switch(true)),
             FieldKind::Switch if picked(answer, NO) => Some(FieldValue::Switch(false)),
@@ -218,8 +318,13 @@ impl Asked {
                 let mut values = self.values(options, answer, content)?;
                 values.pop().map(FieldValue::Text)
             }
-            FieldKind::Choices(options) => {
+            FieldKind::Choices { options, count } => {
                 let values = self.values(options, answer, content)?;
+                let picked = u64::try_from(values.len()).unwrap_or(u64::MAX);
+                if picked > 0 && !count.allows(&picked) {
+                    let takes = counted(count, "option");
+                    return Err(refused(&format!("{name} takes {takes}")));
+                }
                 (!values.is_empty()).then_some(FieldValue::Choices(values))
             }
         };
@@ -238,9 +343,14 @@ impl Asked {
         content: &mut BTreeMap<FieldId, FieldValue>,
     ) -> Result<Vec<String>, AnswerError> {
         let labels = labels(options);
+        // The first option of a label counts.
+        let labelled = labels.iter().enumerate().rev();
+        let places: HashMap<&str, usize> = labelled
+            .map(|(place, label)| (label.as_str(), place))
+            .collect();
         let value_of = |label: &str| {
             // Two options can differ by the case alone.
-            let exact = labels.iter().position(|shown| shown == label);
+            let exact = places.get(label).copied();
             let named = || {
                 let mut shown = labels.iter();
                 shown.position(|shown| shown.eq_ignore_ascii_case(label))
@@ -255,8 +365,9 @@ impl Asked {
             .ok_or_else(not_offered)?;
         if let Some(text) = filled(answer.other.as_deref()) {
             match &self.other {
-                Some(field) => {
-                    content.insert(field.clone(), FieldValue::Text(text.to_owned()));
+                Some(other) => {
+                    let value = text_value(self.name(), text, &other.limits)?;
+                    content.insert(other.id.clone(), value);
                 }
                 None => values.push(value_of(text).ok_or_else(not_offered)?),
             }
@@ -271,9 +382,55 @@ fn filled(text: Option<&str>) -> Option<&str> {
 }
 
 /// JSON has no infinity.
-fn number(text: &str) -> Option<FieldValue> {
+fn number(text: &str) -> Option<f64> {
     let number: f64 = text.parse().ok()?;
-    number.is_finite().then_some(FieldValue::Number(number))
+    number.is_finite().then_some(number)
+}
+
+/// `text` as the answer to the field `name`, whose limits count characters.
+fn text_value(name: &str, text: &str, limits: &Limits<u64>) -> Result<FieldValue, AnswerError> {
+    let length = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
+    if !limits.allows(&length) {
+        let takes = counted(limits, "character");
+        return Err(refused(&format!(
+            "{name} takes {takes}, and this is {length}"
+        )));
+    }
+    Ok(FieldValue::Text(text.to_owned()))
+}
+
+/// `number` as the answer to the field `name`.
+fn within<T: PartialOrd + Display>(
+    name: &str,
+    number: T,
+    limits: &Limits<T>,
+) -> Result<T, AnswerError> {
+    if limits.allows(&number) {
+        return Ok(number);
+    }
+    let takes = match (&limits.least, &limits.most) {
+        (Some(least), Some(most)) => format!("a number from {least} to {most}"),
+        (Some(least), None) => format!("a number of {least} or more"),
+        (None, Some(most)) => format!("a number of {most} or less"),
+        (None, None) => "a number".to_owned(),
+    };
+    Err(refused(&format!("{name} takes {takes}")))
+}
+
+/// How many of `unit` the limits allow, in words.
+fn counted(limits: &Limits<u64>, unit: &str) -> String {
+    let (words, last) = match (limits.least, limits.most) {
+        (Some(least), Some(most)) if least == most => (most.to_string(), most),
+        (Some(least), Some(most)) => (format!("{least} to {most}"), most),
+        (Some(least), None) => (format!("at least {least}"), least),
+        (None, Some(most)) => (format!("at most {most}"), most),
+        (None, None) => ("any number of".to_owned(), 0),
+    };
+    if last == 1 {
+        format!("{words} {unit}")
+    } else {
+        format!("{words} {unit}s")
+    }
 }
 
 fn picked(answer: &QuestionAnswer, label: &str) -> bool {
@@ -494,6 +651,183 @@ mod tests {
             Err(refused("a takes a whole number"))
         );
         assert_eq!(answered("3", "inf"), Err(refused("b takes a number")));
+    }
+
+    #[test]
+    fn a_value_outside_a_fields_limits_is_refused_with_the_limits() {
+        let field = |schema: Value| form(&json!({"a": schema}));
+        let typed = |text: &str| answer(&[], Some(text));
+        let picked = |labels: &[&str]| answer(labels, None);
+        let days = json!({"enum": ["sat", "sun", "mon"]});
+        for (schema, taken, given, why) in [
+            (
+                json!({"type": "string", "minLength": 2, "maxLength": 4}),
+                typed("\u{c5}l\u{f8}y"),
+                typed("Trondheim"),
+                "a takes 2 to 4 characters, and this is 9",
+            ),
+            (
+                json!({"type": "string", "maxLength": 1}),
+                typed("x"),
+                typed("xy"),
+                "a takes at most 1 character, and this is 2",
+            ),
+            (
+                json!({"type": "integer", "minimum": 1, "maximum": 5}),
+                typed("5"),
+                typed("6"),
+                "a takes a number from 1 to 5",
+            ),
+            (
+                json!({"type": "number", "maximum": 0.5}),
+                typed("0.5"),
+                typed("0.6"),
+                "a takes a number of 0.5 or less",
+            ),
+            (
+                json!({"type": "number", "minimum": 2}),
+                typed("2"),
+                typed("-3"),
+                "a takes a number of 2 or more",
+            ),
+            (
+                json!({"type": "array", "items": days, "minItems": 2}),
+                picked(&["sat", "sun"]),
+                picked(&["sat"]),
+                "a takes at least 2 options",
+            ),
+        ] {
+            let form = field(schema);
+
+            assert!(form.answer(&[taken]).is_ok(), "{why}");
+            assert_eq!(form.answer(&[given]), Err(refused(why)));
+        }
+    }
+
+    /// The least number of options is for those who pick some.
+    #[test]
+    fn limits_leave_an_optional_field_optional() {
+        let form = form(&json!({
+            "a": {"type": "string", "minLength": 2},
+            "b": {"type": "array", "items": {"enum": ["sat", "sun"]}, "minItems": 1},
+            "c": {"type": "string", "oneOf": stores()},
+            "c_custom": {"type": "string", "maxLength": 3},
+        }));
+        let none = || answer(&[], None);
+
+        assert_eq!(
+            sent(&form, &[none(), none(), none()]),
+            json!({"action": "accept", "content": {}})
+        );
+        assert_eq!(
+            form.answer(&[none(), none(), answer(&[], Some("A tape"))]),
+            Err(refused("c takes at most 3 characters, and this is 6"))
+        );
+    }
+
+    #[test]
+    fn a_question_starts_with_the_forms_default() {
+        let form = form(&json!({
+            "a": {"type": "string", "default": "Oslo"},
+            "b": {"type": "integer", "default": 3},
+            "c": {"type": "number", "default": 0.5},
+            "d": {"type": "boolean", "default": false},
+            "e": {"type": "string", "oneOf": stores(), "default": "redis"},
+            "f": {"type": "array", "items": {"anyOf": stores()},
+                "default": ["redis", "tape"]},
+            "g": {"type": "string", "oneOf": stores()},
+            "g_custom": {"type": "string", "default": "A tape"},
+        }));
+
+        let shown = questions(&form, "Questions");
+        let defaults: Vec<QuestionAnswer> = shown
+            .into_iter()
+            .map(|asked| asked.default_answer.unwrap())
+            .collect();
+
+        assert_eq!(
+            defaults,
+            [
+                answer(&[], Some("Oslo")),
+                answer(&[], Some("3")),
+                answer(&[], Some("0.5")),
+                answer(&["No"], None),
+                answer(&["Redis"], None),
+                answer(&["Redis"], None),
+                answer(&[], Some("A tape")),
+            ]
+        );
+        assert_eq!(
+            sent(&form, &defaults),
+            json!({"action": "accept", "content": {"a": "Oslo", "b": 3, "c": 0.5,
+                "d": false, "e": "redis", "f": ["redis"], "g_custom": "A tape"}})
+        );
+    }
+
+    #[test]
+    fn a_default_that_names_an_option_twice_picks_it_once() {
+        let form = form(&json!({
+            "a": {"type": "array", "items": {"anyOf": stores()}, "maxItems": 2,
+                "default": ["redis", "redis", "sqlite"]},
+        }));
+
+        let shown = questions(&form, "Questions");
+
+        assert_eq!(
+            shown[0].default_answer,
+            Some(answer(&["Redis", "SQLite"], None))
+        );
+    }
+
+    #[test]
+    fn a_default_the_form_would_refuse_is_left_out() {
+        let form = form(&json!({
+            "none": {"type": "string"},
+            "long": {"type": "string", "maxLength": 3, "default": "Oslo"},
+            "low": {"type": "integer", "minimum": 5, "default": 3},
+            "unknown": {"type": "string", "oneOf": stores(), "default": "tape"},
+            "few": {"type": "array", "items": {"anyOf": stores()}, "minItems": 2,
+                "default": ["redis"]},
+            "blank": {"type": "string", "default": " "},
+            "large": {"type": "string", "default": "x".repeat(MAX_OUTPUT_BYTES + 1)},
+        }));
+
+        let shown = questions(&form, "Questions");
+
+        assert_eq!(shown.len(), 7);
+        for asked in shown {
+            assert_eq!(asked.default_answer, None, "{}", asked.header);
+        }
+    }
+
+    #[test]
+    fn a_required_field_whose_default_is_empty_can_be_left_empty() {
+        let properties = json!({
+            "a": {"type": "string", "default": ""},
+            "b": {"type": "array", "items": {"anyOf": stores()}, "default": []},
+            "c": {"type": "string", "minLength": 1, "default": ""},
+        });
+        let mut request = request("Questions", &properties);
+        for field in &mut request.fields {
+            field.required = true;
+        }
+        let form = Form::new(&request);
+        let needs = questions(&form, "Questions").into_iter();
+        let needs: Vec<Requirement> = needs.map(|asked| asked.requirement).collect();
+        let none = || answer(&[], None);
+
+        assert_eq!(
+            needs,
+            [
+                Requirement::Optional,
+                Requirement::Optional,
+                Requirement::Required
+            ]
+        );
+        assert_eq!(
+            sent(&form, &[none(), none(), answer(&[], Some("x"))]),
+            json!({"action": "accept", "content": {"a": "", "b": [], "c": "x"}})
+        );
     }
 
     #[test]

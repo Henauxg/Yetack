@@ -16,7 +16,8 @@
     },
     "sessionCapabilities": {
       "resume": {},
-      "list": {}
+      "list": {},
+      "fork": {}
     }
   },
   "authMethods": [

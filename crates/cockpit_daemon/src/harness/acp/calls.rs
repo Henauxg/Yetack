@@ -21,6 +21,14 @@ const MOVE_TOOL: &str = "Move";
 const SEARCH_TOOL: &str = "Search";
 const WEB_TOOL: &str = "Fetch";
 const OTHER_TOOL: &str = "Tool";
+const SUBAGENT_TOOL: &str = "Agent";
+/// How opencode names its tool that starts a subagent, with the fields that say what it is for
+/// and which kind of agent it is.
+const SUBAGENT_NAME: &str = "subagent";
+const DESCRIPTION_FIELD: &str = "description";
+const AGENT_FIELD: &str = "agent";
+/// Set in a call that writes to a subagent that exists.
+const SESSION_FIELD: &str = "sessionID";
 
 /// Applies the fields `change` tells to `call`. A list replaces the last one as a whole, but for
 /// the changes of files: opencode shows a file it writes in its permission request alone, and its
@@ -80,7 +88,11 @@ pub(crate) fn shown(call: &ToldCall, folder: &Path) -> ToolCall {
         ToolKind::FileEdit { path } => (change_tool(call), file(path)),
         ToolKind::Search => (SEARCH_TOOL, (title, call.raw_input.clone())),
         ToolKind::Web => (WEB_TOOL, (title, call.raw_input.clone())),
-        ToolKind::Mcp(_) | ToolKind::Subagent | ToolKind::Skill | ToolKind::Other => {
+        ToolKind::Subagent => {
+            let summary = subagent_description(call).map_or(title, one_line);
+            (SUBAGENT_TOOL, (summary, call.raw_input.clone()))
+        }
+        ToolKind::Mcp(_) | ToolKind::Skill | ToolKind::Other => {
             let name = call.name.as_deref().unwrap_or(OTHER_TOOL);
             (name, (title, call.raw_input.clone()))
         }
@@ -106,24 +118,56 @@ fn change_tool(call: &ToldCall) -> &'static str {
     }
 }
 
-/// The parameters of a change of a file whose lines the agent did not tell: they alone say what it
-/// does. `None` for any other call, and for parameters with a `command`, which apps take for a
-/// shell's.
-pub(crate) fn untold_change(call: &ToldCall) -> Option<Value> {
-    let changes = matches!(
-        &call.kind,
-        Some(OpenWord::Known(
-            ToldKind::Edit | ToldKind::Delete | ToldKind::Move
-        ))
-    );
+/// The parameters of a change of a file whose lines the agent did not tell, or of a command it
+/// gives without its text: they alone say what the call does. `None` for any other call, and for
+/// parameters with a `command` as a text, which apps take for a shell's.
+pub(crate) fn untold_parameters(call: &ToldCall) -> Option<Value> {
+    let mut content = call.content.iter().flatten();
+    let is_untold = match &call.kind {
+        Some(OpenWord::Known(ToldKind::Edit | ToldKind::Delete | ToldKind::Move)) => {
+            !content.any(|part| matches!(part, ToolCallContent::Diff { .. }))
+        }
+        Some(OpenWord::Known(ToldKind::Execute)) => true,
+        _ => false,
+    };
     let parameters = call.raw_input.as_object()?;
-    let lines_told = call.content.iter().flatten();
-    let mut lines_told = lines_told.filter(|part| matches!(part, ToolCallContent::Diff { .. }));
-    let whole = changes
-        && !parameters.is_empty()
-        && !parameters.contains_key(COMMAND_FIELD)
-        && lines_told.next().is_none();
-    whole.then(|| call.raw_input.clone())
+    let names_command = parameters.get(COMMAND_FIELD).is_some_and(Value::is_string);
+    let tells = is_untold && !parameters.is_empty() && !names_command;
+    tells.then(|| call.raw_input.clone())
+}
+
+fn starts_subagent(call: &ToldCall) -> bool {
+    call.name.as_deref() == Some(SUBAGENT_NAME) && call.raw_input.get(SESSION_FIELD).is_none()
+}
+
+/// What the subagent that `call` starts is for. `None` for another call, and until the call tells.
+pub(crate) fn subagent_description(call: &ToldCall) -> Option<&str> {
+    let told = call
+        .raw_input
+        .get(DESCRIPTION_FIELD)
+        .and_then(Value::as_str);
+    told.filter(|told| starts_subagent(call) && !told.trim().is_empty())
+}
+
+/// The kind of agent that `call` starts, in the program's words.
+pub(crate) fn subagent_type(call: &ToldCall) -> Option<String> {
+    let told = call.raw_input.get(AGENT_FIELD).and_then(Value::as_str);
+    told.map(str::to_owned)
+}
+
+/// The call that starts a subagent of this name, for a program that tells of none.
+pub(crate) fn subagent_call(name: &str) -> ToolCall {
+    ToolCall {
+        tool: SUBAGENT_TOOL.to_owned(),
+        summary: one_line(name),
+        kind: Some(ToolKind::Subagent),
+        input: json!({DESCRIPTION_FIELD: one_line(name)}),
+        // The subagent runs on by itself.
+        status: ToolCallStatus::Done,
+        output: None,
+        exit_code: None,
+        edit: None,
+    }
 }
 
 /// A finished change of one file, for each file after the first that a call changed: a call's
@@ -173,6 +217,9 @@ fn kind(call: &ToldCall, edit: Option<&FileEdit>, folder: &Path) -> ToolKind {
         return ToolKind::FileEdit {
             path: edit.path.clone(),
         };
+    }
+    if starts_subagent(call) {
+        return ToolKind::Subagent;
     }
     let path = || -> Option<PathBuf> {
         let first = call.locations.as_ref()?.first()?;

@@ -407,3 +407,23 @@ fn it_exits_when_its_stdin_closes() {
     assert!(matches!(closed, Err(RecvTimeoutError::Disconnected)));
     assert!(agent.child.wait().unwrap().success());
 }
+
+#[test]
+fn it_forks_a_session_in_its_own_folder() {
+    let (mut agent, session) = Agent::with_session(&["--fork"]);
+    let turn = agent.prompt(&session, "Hello");
+    agent.said();
+    agent.ended(&turn);
+    let mut elsewhere = session_ref(&session);
+    elsewhere.cwd = elsewhere.cwd.join("other");
+
+    let forked = agent.ask(ClientRequest::SessionFork(session_ref(&session)));
+    let refused = agent.ask(ClientRequest::SessionFork(elsewhere));
+
+    let forked = SessionAnswer::try_from(forked.unwrap()).unwrap();
+    assert!(forked.session_id.is_some_and(|fork| fork != session));
+    assert_eq!(
+        refused.unwrap_err().message,
+        "The session has another folder"
+    );
+}

@@ -110,8 +110,12 @@ impl HarnessKind {
                 Capability::ModelList,
             ],
             // What every program does. Its own capabilities come once it runs, and one that
-            // cannot list its past sessions says so when asked.
-            Self::Acp => vec![Capability::SlashCommands, Capability::PastSessions],
+            // cannot fork a conversation or list its past sessions says so when asked.
+            Self::Acp => vec![
+                Capability::Fork,
+                Capability::PastSessions,
+                Capability::SlashCommands,
+            ],
         };
         HarnessInfo {
             kind: self.protocol_kind(),
@@ -236,7 +240,11 @@ mod tests {
                 },
                 HarnessInfo {
                     kind: cockpit_protocol::HarnessKind::Acp,
-                    capabilities: vec![Capability::SlashCommands, Capability::PastSessions],
+                    capabilities: vec![
+                        Capability::Fork,
+                        Capability::PastSessions,
+                        Capability::SlashCommands,
+                    ],
                 }
             ]
         );

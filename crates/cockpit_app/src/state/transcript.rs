@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cockpit_protocol::{
-    AnswerState, HistoryPage, ItemBody, ItemId, OlderItems, PendingId, Question, ToolCall,
-    ToolCallStatus, TranscriptItem, UserMessage,
+    AllowOnce, AnswerState, HistoryPage, ItemBody, ItemId, OlderItems, PendingId, Question,
+    ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
 };
 
 /// The most items the app keeps of an agent you are not looking at: three history pages. Scrolling
@@ -86,20 +86,24 @@ pub struct Waiting {
     pub item: ItemId,
     pub pending: PendingId,
     pub kind: WaitingKind,
+    /// Of an approval: whether its program takes an answer that allows it this once.
+    pub allow_once: AllowOnce,
 }
 
 impl Waiting {
     /// The item, when it is an approval, a question or a plan that waits for an answer.
     fn new(item: &TranscriptItem) -> Option<Self> {
-        let (pending, kind) = match &item.body {
+        let (pending, kind, allow_once) = match &item.body {
             ItemBody::Approval(approval) if approval.answer == AnswerState::Waiting => {
-                (&approval.pending, WaitingKind::Approval)
+                let allow_once = approval.allow_once;
+                (&approval.pending, WaitingKind::Approval, allow_once)
             }
             ItemBody::Question(question) if question.answer == AnswerState::Waiting => {
-                (&question.pending, WaitingKind::Question)
+                let allow_once = AllowOnce::default();
+                (&question.pending, WaitingKind::Question, allow_once)
             }
             ItemBody::Plan(plan) if plan.answer == AnswerState::Waiting => {
-                (&plan.pending, WaitingKind::Plan)
+                (&plan.pending, WaitingKind::Plan, AllowOnce::default())
             }
             _ => return None,
         };
@@ -107,6 +111,7 @@ impl Waiting {
             item: item.id,
             pending: pending.clone(),
             kind,
+            allow_once,
         })
     }
 }
@@ -370,8 +375,8 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        AllowOnce, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, Plan,
-        PlanAnswer, PlanDecision, ToolCall,
+        Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, Plan, PlanAnswer,
+        PlanDecision, ToolCall,
     };
     use serde_json::Value;
 

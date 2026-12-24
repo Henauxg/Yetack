@@ -27,19 +27,19 @@ use cockpit_protocol::{
     DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
     ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
     ExportStartParams, FileChange, FileEdit, FileLocation, FileNow, FileStatus, FindFilesParams,
-    FoldersListParams, FoundFile, FreeText, GitBlame, GitCommitFile, GitFile, GitFileParams,
-    GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind, HarnessLoad,
-    HarnessModel, HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage,
-    HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType, ImportStartParams,
-    ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts, ListDirParams,
-    LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind, MachineHarness, MachineLoad,
-    MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
-    McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
-    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy,
-    MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind,
-    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId, PermissionMode,
-    PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Profile,
-    ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
+    FoldersListParams, ForkSupport, FoundFile, FreeText, GitBlame, GitCommitFile, GitFile,
+    GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind,
+    HarnessLoad, HarnessModel, HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion,
+    HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
+    ImportStartParams, ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts,
+    ListDirParams, LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind,
+    MachineHarness, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
+    MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport,
+    MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes,
+    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
+    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
+    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
     ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptId, PromptParams, Question,
     QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
     ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, Requirement, ResourceUse,
@@ -157,6 +157,7 @@ fn summary() -> AgentSummary {
         mark: Mark::ToHandle,
         repository: None,
         harness_version: Some(HarnessVersion::new("9.9.9".to_owned())),
+        fork_support: Some(ForkSupport::Unsupported),
         next_scheduled_at: Some(at(1_700_010_060_000)),
         task: Some(TaskId::new(2)),
     }
@@ -193,6 +194,7 @@ fn idle_summary() -> AgentSummary {
         mark: Mark::Unmarked,
         repository: None,
         harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -4281,6 +4283,7 @@ fn an_agent_update_on_the_wire() {
                 "background_running": 2,
                 "mark": "to_handle",
                 "harness_version": "9.9.9",
+                "fork_support": "unsupported",
                 "next_scheduled_at": 1_700_010_060_000_u64,
                 "task": 2,
             },
@@ -4536,6 +4539,17 @@ fn a_summary_without_a_harness_version_leaves_it_out() {
 
     assert!(sent.get("harness_version").is_none());
     assert_eq!(read.harness_version, None);
+}
+
+/// Not known is no field, as from a daemon that predates it: a client then offers the fork.
+#[test]
+fn a_summary_says_whether_its_program_forks_only_once_known() {
+    let unknown = serde_json::to_value(idle_summary()).unwrap();
+    let read: AgentSummary = serde_json::from_value(unknown.clone()).unwrap();
+
+    assert_eq!(words::<ForkSupport>(), ["supported", "unsupported"]);
+    assert_eq!(unknown.get("fork_support"), None);
+    assert_eq!(read.fork_support, None);
 }
 
 /// An event log of an older daemon names the version and the default effort after Claude Code.

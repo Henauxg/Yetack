@@ -340,6 +340,7 @@ pub fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
         harness_version: Some(HarnessVersion::new(
             claude_code_version::TESTED_VERSION.to_owned(),
         )),
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -840,7 +841,11 @@ pub fn harnesses() -> Vec<HarnessInfo> {
         },
         HarnessInfo {
             kind: HarnessKind::Acp,
-            capabilities: vec![Capability::SlashCommands, Capability::PastSessions],
+            capabilities: vec![
+                Capability::Fork,
+                Capability::PastSessions,
+                Capability::SlashCommands,
+            ],
         },
     ]
 }

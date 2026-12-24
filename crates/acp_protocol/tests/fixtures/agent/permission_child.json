@@ -1,0 +1,31 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "session-1",
+    "toolCall": {
+      "toolCallId": "session-2:call-1",
+      "title": "cargo test",
+      "kind": "execute",
+      "rawInput": {
+        "command": "cargo test"
+      },
+      "_meta": {
+        "opencode/child-session": {
+          "id": "session-2",
+          "parentID": "session-1",
+          "depth": 1,
+          "title": "Check the rates"
+        }
+      }
+    },
+    "options": [
+      {
+        "optionId": "once",
+        "kind": "allow_once",
+        "name": "Allow once"
+      }
+    ]
+  }
+}
