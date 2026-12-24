@@ -84,6 +84,14 @@ The Release check (`.github/workflows/release-check.yml`) builds what only a rel
 The Release Windows workflow (`.github/workflows/release-windows.yml`), started by hand on a release's tag, builds that release's Windows zip and app ([releasing.md](./releasing.md), step 2). The Release check runs it on its own commit.
 [test-and-ci-speed.md](./test-and-ci-speed.md) says how to keep the tests and CI fast.
 
+## Updates
+
+On the first of each month, Dependabot opens pull requests that update the actions, the crates and `flake.lock`, as its settings in `.github/dependabot.yml` say. CI tests the first two. It does not use Nix, so before merging an update of `flake.lock`, run `just check` in its dev shell.
+
+`flake.lock` also decides the version of Deno. When `deno --version` changes in the dev shell, put the new version in `ci.yml` in the same pull request.
+
+Dependabot leaves Dioxus alone, since it comes from a fork whose hash `flake.nix` also names. CI takes the latest stable Rust by itself.
+
 ## Checking Unix code from Windows
 
 The daemon crates have no C dependencies, so their Linux tests build on Windows and run in WSL.
