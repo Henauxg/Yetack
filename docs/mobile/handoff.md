@@ -1,105 +1,121 @@
 # The Android app: handoff
 
-This branch, `docs/mobile-handoff`, carries what an agent on another computer needs to go on with the Android app. It is not for `main`: the repository keeps mockups out of `main` (AGENTS.md, step 2 and step 6). Take what you need from it on your own branch, and leave this branch as it is.
+Written on 2026-12-25, for an agent on another computer that goes on with the Android app. It says what `main` does not: what was decided, what is left and in which order, what nobody tried, and the traps.
 
-Read first, from `main`: [AGENTS.md](../../AGENTS.md) (how to work), [docs/architecture.md](../architecture.md) ("How the apps share the work" and "Mobile app"), [docs/development.md](../development.md) ("The mobile app", "Driving the app on Windows").
+This branch, `docs/mobile-handoff`, is not for `main`, which holds no mockups. Work on branches of your own, from `origin/main`. When the state changes, update this page here: merge `main` in, never force-push, and keep private names, hosts and paths out, since the repository is public.
 
-## What is on `main`
+Read first, from `main`: [AGENTS.md](../../AGENTS.md) and [develop.md](../standards/develop.md) (how to work), [architecture.md](../architecture.md) ("How the apps share the work" and "Mobile app"), [development.md](../development.md) ("The mobile app", "CI"), and the phone's entries near the end of [todos.md](../todos.md).
 
-The phone app is the crate `crates/cockpit_mobile`. It shares the state with the desktop app through `cockpit_app` and the sessions through `cockpit_link`.
+## Where it stands
 
-- The first slice: the agents list, the machines, adding a server, the host key questions, the phone's SSH key, the demo, the APK build.
-- The shared-state work:
-  - Machine 0, the config file and `local::THIS` moved to the desktop.
-  - `cockpit_link` runs every session of both apps.
-  - The architecture review's findings are done: `ui.selection`, `ui.shown`, `state::follow_up`, the chat's row model in `cockpit_app`, the `sample` feature, the MCP sign-in loop.
-- - The chat, in slices:
-  1. Reading an agent's chat (`chat_view.rs`, `ui/agent_page.rs`): messages, Claude's Markdown, call lines, runs of work folded into one line, turn ends, the working line, older messages.
-  2. The composer (`composer_view.rs`, `ui/composer.rs`): Send or Stop, when Claude reads a message sent during a turn, the model, effort and mode sheets, the notes over every screen.
-  3. The cards (`ui/cards.rs`): approvals, plans, questions, and an answered request as one line.
-  4. The exited bar with Resume, the sign-in card, and the slash menu.
-  5. The messages Claude has not read yet, the jump to the latest messages with its count, and Stop on one call (`waiting_view.rs`, `ui/waiting.rs`, `ui/chat_scroll.rs`).
-  6. Quotes with comments (`quotes_view.rs`, `ui/quotes.rs`, `ui/quotes.js`).
-  7. Images in the chat, the full-screen viewer, and the composer's + (`ui/images.rs`, `ui/attachments.rs`, `ui/pick_images.js`).
-  8. Files, diffs and tabs (`files_view.rs`, `file_view.rs`, `tabs_view.rs`, `ui/files.rs`, `ui/file.rs`, `ui/tabs.rs`).
-  9. The list of a typed "/" word (`ui/slash_list.rs`).
-  10. The chat's ⋮ menu, the tasks, running work and messages, and the MCP servers (`blocks_view.rs`, `mcp_view.rs`, `ui/agent_menu.rs`, `ui/blocks.rs`, `ui/mcp.rs`, `ui/mcp_sign_in.rs`).
-  11. An agent's terminals, with the keys a phone lacks (`terminal_view.rs`, `terminal_feed.rs`, `ui/terminal.rs`, `ui/terminal.js`, `ui/terminal_keys.js`). The daemon sends the phone only the output of the terminal it shows (`terminal.attach` and `terminal.detach`).
-- The messages not sent yet outlive the app (`unsent.rs`), and the app starts afresh when Android opens it twice in one process (`android/MainActivity.kt`).
+Everything built is on `main`. No branch of the phone's is open.
 
-The words and rules both apps show live in `cockpit_app` (`state::composer`, `state::cards`, `state::resume`, `state::sign_in_card`, `render`'s diff words), and the desktop uses them. Keep it so: a sentence the phone needs that the desktop already writes moves there, with its test.
+The maintainer has never installed the app. They will once the phone's work is done, so no merge waits for a trial on their phone. What to try there is collected [below](#to-try-on-a-real-phone).
 
-## Decisions the maintainer took
+On `main` since the last handoff of 2026-12-22:
 
-- Navigation: no bottom bar. A tap on an agent opens its chat. The chat's top bar has back, the title, a tabs icon and a menu.
-- The phone selects an agent only while its page is open (`SelectionRule::Explicit`).
-- The phone shows no git and does not dictate (`ui.shown`). Protocol changes are allowed where they are needed. It asks a server only for what a screen shows.
-- `cockpit_link` depends on Dioxus. `MIN_DAEMON_PROTOCOL` is the first release that ships the phone app.
-- Machine 0's "no daemon answers" is `Disconnected { retry_at: None }`. "Retry now" stays on an older daemon's card.
-- The window build opens links with the `webbrowser` crate, which Dioxus desktop already brings.
-- Step 9 of the shared-state work (the service restart out of `daemon_update`) is deferred.
-- Taken from reviews and reported to the maintainer, who did not undo them:
-  - An edit approval shows at most 40 rows of its change.
-  - The phone's "Next" on a question goes to the next unanswered one. The desktop's is unchanged.
-  - The sign-in card has the desktop's status row.
-  - The slash menu's command rows show their description.
+| What | Commit |
+|---|---|
+| The tabs list only the files the user opened | `4e45118c` |
+| The app starts again when its web view ends, and serves images by address | `1d200dc8` |
+| Start an agent, resume a session | `1a3ca511` |
+| Move and fork a conversation, from a refused Resume too | `3cea6646` |
+| Notes go after 8 seconds, but for errors | `7575eec7` |
+| The agent menu has the desktop's row actions | `f7df6366` |
+| An MCP sign-in names its site before it opens, in both apps | `ae15869d` |
+| The agent map | `7729a91f` |
+| Quote the lines of a file, in both apps | `abaa3738` |
+| A terminal on two devices follows the client typed on last | `444d992c` |
+| CI lints the Android code and builds the APK | `6e8913f3` |
+| jni 0.22, for the Keystore and the clipboard | `822246f5`, `ea6c5cbb` |
+| `just mobile-apk-github`: the APK built on GitHub, signed on your computer | `d1f58b82` |
+| Dictation | DICTATION_COMMIT |
 
-## What is left, in order
+`feat/start-and-stop` on `origin` ("Show a program's start, and stop subagents") belongs to another session, and touches both apps. Leave it to its owner, and expect conflicts if it merges while you work.
 
-No branch of the phone's is open: everything built is on `main`, up to cb3dd6ca.
+## What is left
 
-1. A test against a real server, before anything else. Nothing here has been tried on one: the demo reaches no server and refuses every send. The daemon has to be of the same day as the app: the protocol is 23 since 4e5f075d. On a server you own:
-   - Send a message, send another during a turn, stop a turn, and resume an agent.
-   - Answer an approval, a question and a plan.
-   - Attach a photo, quote a sentence, open a file, and close the app with a message half typed.
-   - Open a terminal: a long build, `less` or `vim`, Ctrl+C on a flood such as `yes`, a paste of two lines, and a network lost and back.
-   - Sign in to an MCP server, and leave the app while the browser is in front.
-   Keep screenshots of a real server out of the repository.
-2. A real phone and its keyboard. The emulator has Google's keyboard and a web view of Chromium 113. Another keyboard, such as Samsung's, was never tried, and a terminal depends on it the most.
-3. Dictation (mockup 43). The maintainer said "no dictation yet". It needs a proposal first: the desktop recognises speech on the computer itself, and a phone may need another way.
-4. Smaller gaps:
-   - A refused Resume offers "Try again" only, not "Move to another folder…".
-   - An answered approval's card can vanish mid-fold when its call has its own line and an event comes 120 to 160 ms after the answer: the phone has no timer that prunes `cards_leaving`, as the desktop has.
-   - The entries on the mobile app in `docs/todos.md` on `main`.
+In the order proposed to the maintainer on 2026-12-25, who has not answered on the order. Ask before a design change, with your recommendation, and make a mockup first where the table says so.
 
-## Questions for the maintainer
+| | What | First |
+|---|---|---|
+| 1 | The new agent form's gaps | nothing for the kept message, a look at the rest |
+| 2 | A page for a project | a mockup |
+| 3 | A page for the profiles | a mockup |
+| 4 | A shared terminal at another device's size | a mockup |
+| 5 | Notifications | a design discussion |
+| 6 | An app lock | ask whether it is still wanted, and where in the order |
 
-- Should the tabs list only the files the user opened? Today opening one file also lists every file the agent changed, as the desktop's side panel does.
-- Should the MCP sign-in show the host of its page before it opens it, in both apps? A server chooses that page.
-- A terminal has one size: opening it on the phone also narrows it for a desktop that shows it, until the desktop sets its own. Is that acceptable?
-- The phone's keyboard may learn what is typed in a terminal, passwords included. A password field would stop that, and the suggestions with it.
-- Two apps that show one terminal both answer the queries of its shell, and the shell gets two answers. The review proposes that the daemon takes those of the app that typed or resized last.
-- Choices taken from reviews, reported, and open to a veto: a quote's number stands in the right margin, not in the sentence. Back saves a comment being typed, and only the X drops it. A photo of more than 5 megapixels is sent as a JPEG of 2000 pixels at most. Send waits while a photo is read.
+1. **The new agent form** (`new_agent.rs`, `ui/new_agent.rs`).
+   - Its first message is lost when Android ends the app. An agent's message is kept by `unsent.rs`, which saves by agent: the form has none yet.
+   - It takes no image. The composer's way to attach them is in `ui/attachments.rs` and `ui/pick_images.js`.
+   - It lists no commands on "/". An agent's list is `ui/slash_list.rs`: check first what a machine can list before an agent runs.
+2. **A page for a project**: rename, color, delete, and its rules. The logic is shared already (`state/projects.rs` and `state/settings.rs` in `cockpit_app`), and the desktop draws it in `ui/projects_tab.rs`. The phone's projects are its own, apart from the desktop's.
+3. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones.
+4. **A shared terminal.** A full-screen program is drawn for the size of the client typed on last, and looks scattered on the other one until a key is typed there. That client could draw it at the shell's size, smaller or with a scroll. It needs an update that says the size changed, so a protocol change: ask first. It concerns both apps.
+5. **Notifications.** The phone raises none. architecture.md decides a banner while the app is open, when another agent needs an answer: it is not built. In the background, Android ends the link within minutes. A foreground service that holds the link is the way named there, not designed yet. The desktop's levels per agent are shared (`state/notification_levels.rs`), and the agent menu gets their row with this work. It may deserve to come first: a phone is where one is away from the desktop.
+6. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
-## How each slice was done
+To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
 
-1. A worktree and a branch from `origin/main` (AGENTS.md, step 1).
-2. The approved mockup is the design: no new mockup is needed while a screen has one.
-3. A pure view model with its tests (like `chat_view.rs`), then the components, then the CSS from the mockup's `src/`.
-4. A look in the phone window: `--demo agents`, a phone's size set through the debugging port, taps through `Input.dispatchMouseEvent` (a script's `.click()` skips focus and `inert`).
-5. Format, Clippy with the standard's lints, and the tests of `cockpit_app`, `cockpit_desktop` and `cockpit_mobile --features app`.
-6. A review by a separate agent, in report mode, with the `review` and `review-standard` skills and crates/cockpit_desktop/AGENTS.md. Then the fixes, and another pass on them, until a pass finds nothing that matters.
-7. A squash merge once the local checks pass. The maintainer asked not to wait for CI: it runs on `main` after the push. Read that run later, and fix what it finds.
+## What the maintainer decided
+
+Do not ask these again.
+
+- **Parity.** A feature that both apps could have is designed and built for both at the same time. The agent menu aims at everything the desktop's row menu has.
+- **Navigation.** No bottom bar. A tap on an agent opens its chat, whose top bar has back, the title, the tabs and a menu.
+- **Selection.** The phone selects an agent only while its page is open, and asks a server only for what a screen shows.
+- **Files.** The tabs list only the files the user opened. Lines are quoted in code by a long press, in prose by Android's text selection, with a way to switch.
+- **Moving a conversation** uses layout B of its mockup, and the agent map layout A.
+- **An MCP sign-in** shows the site's host first, then one tap opens it.
+- **A terminal** asks the keyboard not to learn, and keeps its suggestions. On two devices, the client typed on last sets the size and answers the shell's queries.
+- **Dictation** uses Android's own recognizer, to see whether that is enough. It listens on the phone when it can, and asks once before it uses the speech service, which may send the voice to its maker. The microphone is in all four fields: the message, a quote's comment, a question's "Other" and a new agent's first message. The words go straight in the message, and the tools give way to a cross, the level and a tick (layout B).
+- **APKs** are signed on the maintainer's computer with its debug key. No signing key goes to GitHub.
+- **CI's APK** is thrown away: that job only checks.
+
+## To try on a real phone
+
+The emulator and the demo stood in for all of this. On the maintainer's phone, once the work is done:
+
+- The first start: the app makes its SSH key, in the secure chip if the phone has one. The emulator has none.
+- Log in to a real server, send a message, send another during a turn, stop, resume.
+- Start an agent, move a conversation, and sign in to an MCP server, on a real server.
+- Dictation: the question before the speech service, Android's own permission, a language to download, words after typed text, Send and Start pressed while it listens, French, and names from a project.
+- The long press on an agent's row and on a file's line. The shortened foot under a diff while a quote waits.
+- A terminal with the phone's own keyboard, paste, and the same terminal open on a computer. No keyboard but Google's was ever tried.
+- An update installed over the app keeps the key and the servers. On the emulator, it did across the update from jni 0.21 to 0.22.4.
+
+An app signed with one computer's debug key does not update one signed with another's: `adb` refuses it, and uninstalling deletes the phone's SSH key and its servers. So build the APKs meant for the phone on the maintainer's own computer.
+
+## Build and test it
+
+- **An APK without a local build**: `just mobile-apk-github` on a pushed branch, in about five minutes. `just mobile-apk-github x86_64` gives the emulator's.
+- **CI on a branch** runs only when started: `gh workflow run ci.yml --ref <branch>`. It covers `just check-fast` but for the Rust format, `shellcheck` and the docs' check.
+- **The demo in the phone's window**: `just mobile --demo <scene>`. It reaches no server, and refuses every send.
+- **The demo on Android**: the app has no command line there. On a throwaway branch, make `main.rs` open a scene (`arguments.demo.or(Some(demo::Scene::Terminal))`), push it, and run the recipe above. Never merge it, and delete the branch.
+- **The SSH login without a real server**: a small `russh` server on your computer, which the emulator reaches at `10.0.2.2`. It accepts one public key and prints the fingerprint of each login. That is how the Keystore's key was checked across the jni update. The app's debug build lets `adb shell run-as io.github.henauxg.yetack` read and write its files, `servers.json` and `known_hosts` among them.
+- **The daemon's `bridge` exists only on Unix**, so a Windows computer cannot serve the app: use Linux or WSL.
+- **The recognizer** is missing on a computer's window, where the demo has a made-up one. The emulator's was not tried.
 
 ## Traps found on the way
 
 - This Dioxus fork writes a `bool` attribute as the text "true" or "false", except for names it knows: write `inert` as `x.then_some(true)`.
 - A `key` on an element nested in an `rsx!` template is dropped. To mount an element afresh, put it in a `for` over a list of one.
-- `initial_value` sets only the default value: a field the user typed in keeps its text. The composer writes its field through `document::eval` when the app writes the draft.
+- `initial_value` sets only the default value: a field the user typed in keeps its text. The composer writes its field through `document::eval`.
+- A script started with `document::eval` may not run yet when a component first shows. What talks to one waits for its signal, as `DictationLanguages` does.
 - In tests, `VirtualDom::wait_for_work` returns only for a render: make the test's root read the signal it waits on.
-- A tap on a button takes the focus off a text field, and Android closes the keyboard: the composer's buttons prevent the mouse down.
-- On Windows: `cargo +nightly fmt --all -- --config-path docs/standards/rust/rustfmt.toml` (rustfmt.toml is a symlink), `CLIPPY_CONF_DIR=docs/standards/rust` for Clippy, and two daemon tests that make symlinks fail with OS error 1314. Python scripts that edit files must keep each file's line endings.
-- The APK build ends with Gradle's daemon, which keeps the output pipe open: a script that waits on that pipe never ends. Check for the APK instead.
+- A tap on a button takes the focus off a text field, and Android closes the keyboard: such buttons prevent the mouse down.
+- The window's web engine is newer than a phone's. The emulator's web view was Chromium 113, and showed faults the window hides.
+- jni 0.22 clears the exceptions of its own calls and keeps some in its error: `JavaError::take` in `platform/android.rs` reads both. A thread it attaches stays attached unless the call asks otherwise.
+- Memory: do not run an Android build beside another build. With 16 GB, one build job at a time, or GitHub's machines.
+- Gradle's daemon keeps the build's output pipe open: a script that waits on that pipe never ends. Check for the APK instead.
+- On Windows:
+  - PowerShell may find no `sh`: `just mobile-apk-github` goes through git's. `just mockup-stylesheet` still calls `sh` itself, so run it from Git Bash.
+  - The format, from a plain terminal: `cargo +nightly fmt --all -- --config-path docs/standards/rust/rustfmt.toml`.
+  - Two daemon tests that make symlinks fail with OS error 1314 without the right to make them.
+  - Python scripts that edit files must keep each file's line endings.
 
-- The window's web engine is newer than a phone's. Look at each slice on Android too: the emulator's web view is Chromium 113, and showed faults the window hides.
-- The Android app has no command line, so no demo. For a demo build, make `command_line` in `arguments.rs` return `--demo` in a throwaway checkout, and never commit it. `adb` commands need `ANDROID_SERIAL` when several emulators run.
-- Check the format of the scripts and style sheets on an export with LF line ends: `git -c core.autocrlf=false -c core.eol=lf archive HEAD deno.json crates`, then `deno fmt --check` there.
-- Do not run an Android build beside a desktop build: 32 GB of memory was not enough.
+## The mockups and the notes
 
-## The mockups
-
-`docs/mockups/mobile/` holds round 3 of the mockups, which the maintainer approved: `index.html` lists them, `frames/` has one picture per screen, `src/` is what builds them (`build.py` inlines it into the pages, `shoot.py` takes the pictures). Their agents, servers and paths are made up.
-
-## Background notes
-
-`docs/mobile/notes/` holds the notes written along the way: the shared-state design and its step table, the protocol versions' design, and the test plan of the first slice. They say what was true when written: check them against the code.
+- `docs/mockups/mobile/` holds the approved round 3: `index.html` lists the screens, `frames/` has one picture each, and `src/` builds them (`build.py`, `shoot.py`). Its names and paths are made up. Later mockups replaced some screens: the map, moving, the MCP sign-in, file quotes and dictation. Their choices are above, and the app shows the result. For a new one, `just mockup-stylesheet mobile` prints the app's real style sheet.
+- `docs/mobile/notes/` holds the design notes of the first slices. They say what was true when written, and parts are out of date: check them against the code.
