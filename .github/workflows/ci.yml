@@ -1,5 +1,5 @@
-# Lints and tests the workspace on Linux and Windows. What only a release needs is in
-# release-check.yml.
+# Lints and tests the workspace on Linux and Windows, and lints and packages the phone app for
+# Android. What only a release needs is in release-check.yml.
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
 # The dev shell is Nix; CI installs the same libraries with apt and runs plain cargo.
 # It runs on each push to main and on each pull request. For another branch, start it by hand:
@@ -26,6 +26,8 @@ env:
   CARGO_INCREMENTAL: 0
   # No debugger runs here: line tables keep a panic's lines, and the builds and their cache shrink.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # The NDK that contrib/android/build-apk.sh names.
+  NDK_VERSION: 29.0.14206865
 
 jobs:
   linux:
@@ -42,11 +44,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-          # The phone's target, for the state the mobile app shares.
-          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # The shared state builds for Android, where the mobile app runs.
-      - run: cargo check -p cockpit_app --target aarch64-linux-android
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The app without dictation, which builds without its C++.
       - run: cargo clippy -p cockpit_desktop --no-default-features --all-targets -- -D warnings
@@ -98,3 +96,53 @@ jobs:
       - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p cockpit_mobile --features app
+
+  # The phone app's Android code, which the other jobs leave out: they build the app in its window.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the NDK if the runner lacks it
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+      # ring builds its C with the NDK's compiler.
+      - name: Lint the mobile app for Android
+        run: |
+          llvm="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$llvm/aarch64-linux-android28-clang"
+          export AR_aarch64_linux_android="$llvm/llvm-ar"
+          cargo clippy -p cockpit_mobile --features app --target aarch64-linux-android -- -D warnings
+
+  # The Kotlin code, the manifest and the build script. The runner makes a new key to sign each APK,
+  # which could then not update an installed app: the job keeps none.
+  android-apk:
+    runs-on: ubuntu-latest
+    env:
+      DX_VERSION: 0.7.10
+      DX_SHA256: 4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the Android packages the runner lacks
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+      - name: Install dx
+        run: |
+          curl -fsSL -o dx.tar.gz "https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION/dx-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$DX_SHA256  dx.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/dx"
+          tar -xzf dx.tar.gz -C "$RUNNER_TEMP/dx"
+          rm dx.tar.gz
+      - name: Build the APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export DX="$RUNNER_TEMP/dx/dx"
+          contrib/android/build-apk.sh arm64-v8a
