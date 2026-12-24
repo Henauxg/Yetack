@@ -30,7 +30,7 @@ path = "src/bin/test_serve.rs"
 test = false
 
 [dependencies]
-base64 = "0.22.1"
+base64 = "0.23.1"
 # A run agent's title names its day in the task's time zone.
 jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 portable-pty = "0.9"
