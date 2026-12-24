@@ -860,16 +860,16 @@ mod tests {
 
     /// A comment on agent 2's message: its palette lists agent 2's own commands.
     fn commenting(state: &AppState, drafts: &mut Drafts, text: &str) -> Option<AgentId> {
-        use crate::state::quotes::{self, Passage, QuoteAnchor};
+        use crate::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
         use cockpit_protocol::ItemId;
 
         if drafts.quote_editor.is_none() {
             let passage = Passage {
-                anchor: QuoteAnchor {
+                anchor: QuotePlace::Chat(QuoteAnchor {
                     item: ItemId::new(4),
                     start: Utf16Offset::new(0),
                     end: Utf16Offset::new(5),
-                },
+                }),
                 raw: "notes".to_owned(),
                 text: "notes".to_owned(),
                 code: false,

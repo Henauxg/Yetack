@@ -2,12 +2,15 @@
 //! in the text, their rows in the composer, and the field of a comment.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use cockpit_app::prefs::CommentPlacement;
 use cockpit_app::state::quotes::{self, EditorTarget, Opening, Passage, Quote, QuoteId};
 use cockpit_app::state::{Drafts, Utf16Offset};
 use cockpit_protocol::{AgentId, ItemId};
 use serde::Serialize;
+
+use crate::phone_state::Screen;
 
 /// A passage the page's script marks. Field names are serde's names for the script.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -43,6 +46,8 @@ pub struct CommentField {
     pub passage: String,
     /// The comment as typed so far, which a field drawn again starts with.
     pub text: String,
+    /// The file that holds the passage, for one of a file.
+    pub file: Option<PathBuf>,
     /// It changes a quote's comment. Otherwise it adds a quote.
     pub edits: bool,
 }
@@ -54,39 +59,27 @@ fn quotes_of(drafts: &Drafts, agent: AgentId) -> &[Quote] {
         .unwrap_or_default()
 }
 
-/// How many of `quotes` come before `passage`, or at its place.
-fn place(quotes: &[Quote], passage: &Passage) -> usize {
-    quotes.partition_point(|quote| quote.passage.anchor <= passage.anchor)
-}
-
-/// `agent`'s quotes and the passage being commented, in the chat's order, with the numbers they
-/// have once the comment is added.
+/// `agent`'s quotes of the chat and the passage of it being commented, in the chat's order, with the
+/// numbers they have among all its quotes once the comment is added.
 pub fn marks(drafts: &Drafts, agent: AgentId) -> Vec<Mark> {
-    let quotes = quotes_of(drafts, agent);
-    let target = editor_target(drafts, agent);
-    let mark = |quote: Option<QuoteId>, passage: &Passage, editing: bool| Mark {
-        key: String::new(),
-        quote,
-        number: 0,
-        item: passage.anchor.item,
-        start: passage.anchor.start,
-        end: passage.anchor.end,
-        raw: passage.raw.clone(),
-        editing,
-    };
-    let mut marks: Vec<Mark> = quotes
-        .iter()
-        .map(|quote| {
-            let editing = target == Some(&EditorTarget::Existing(quote.id));
-            mark(Some(quote.id), &quote.passage, editing)
+    let mut marks: Vec<Mark> = quotes::numbered(drafts, agent)
+        .into_iter()
+        .filter_map(|numbered| {
+            let anchor = numbered.passage.anchor.chat()?;
+            Some(Mark {
+                key: String::new(),
+                quote: numbered.quote,
+                number: numbered.number,
+                item: anchor.item,
+                start: anchor.start,
+                end: anchor.end,
+                raw: numbered.passage.raw.clone(),
+                editing: numbered.editing,
+            })
         })
         .collect();
-    if let Some(EditorTarget::New(passage)) = target {
-        marks.insert(place(quotes, passage), mark(None, passage, true));
-    }
     let mut keys = BTreeSet::new();
-    for (index, mark) in marks.iter_mut().enumerate() {
-        mark.number = quotes::number(index);
+    for mark in &mut marks {
         let passage = format!(
             "{}-{}-{}",
             mark.item.get(),
@@ -110,10 +103,19 @@ pub fn rows(drafts: &Drafts, agent: AgentId) -> Vec<QuoteRow> {
         .map(|(index, quote)| QuoteRow {
             id: quote.id,
             number: quotes::number(index),
-            passage: quote.passage.text.trim().to_owned(),
+            passage: quote.passage.label(),
             comment: quote.comment.clone(),
         })
         .collect()
+}
+
+/// "1 quote waits in your message", or `None` when none does.
+pub fn waiting(drafts: &Drafts, agent: AgentId) -> Option<String> {
+    match quotes_of(drafts, agent).len() {
+        0 => None,
+        1 => Some("1 quote waits in your message".to_owned()),
+        count => Some(format!("{count} quotes wait in your message")),
+    }
 }
 
 fn editor_target(drafts: &Drafts, agent: AgentId) -> Option<&EditorTarget> {
@@ -126,7 +128,7 @@ pub fn field(drafts: &Drafts, agent: AgentId) -> Option<CommentField> {
     let quotes = quotes_of(drafts, agent);
     let editor = drafts.quote_editor.as_ref()?;
     let (index, passage) = match editor_target(drafts, agent)? {
-        EditorTarget::New(passage) => (place(quotes, passage), passage),
+        EditorTarget::New(passage) => (quotes::place(quotes, passage), passage),
         EditorTarget::Existing(id) => {
             let index = quotes.iter().position(|quote| quote.id == *id)?;
             (index, &quotes.get(index)?.passage)
@@ -135,10 +137,18 @@ pub fn field(drafts: &Drafts, agent: AgentId) -> Option<CommentField> {
     Some(CommentField {
         opening: editor.opening,
         number: quotes::number(index),
-        passage: passage.text.trim().to_owned(),
+        passage: passage.label(),
         text: editor.text.clone(),
+        file: passage.anchor.file().map(|lines| lines.path.clone()),
         edits: matches!(editor.target, EditorTarget::Existing(_)),
     })
+}
+
+/// The comment field over the chat's composer. While a file is open over the chat, that page has the
+/// field of a file's passage: the chat stays drawn under it, and two fields would share the text.
+pub fn field_in_chat(drafts: &Drafts, screens: &[Screen], agent: AgentId) -> Option<CommentField> {
+    let file_is_open = screens.contains(&Screen::File(agent));
+    field(drafts, agent).filter(|field| field.file.is_none() || !file_is_open)
 }
 
 /// The entry that holds the passage whose comment is being written.
@@ -189,7 +199,7 @@ fn keep_typed(drafts: &mut Drafts) {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::quotes::QuoteAnchor;
+    use cockpit_app::state::quotes::{FileLines, QuoteAnchor, QuotePlace};
 
     use super::*;
 
@@ -199,11 +209,11 @@ mod tests {
 
     fn passage(item: u32, text: &str) -> Passage {
         Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(item),
                 start: Utf16Offset::new(4),
                 end: Utf16Offset::new(4 + text.len()),
-            },
+            }),
             raw: text.to_owned(),
             text: text.to_owned(),
             code: false,
@@ -247,6 +257,37 @@ mod tests {
             .map(|row| (row.number, row.passage.as_str()))
             .collect();
         assert_eq!(listed, [(1, "at start-up"), (2, "the same cache")]);
+    }
+
+    #[test]
+    fn a_files_quote_counts_in_the_numbers_but_marks_nothing_in_the_chat() {
+        let mut drafts = Drafts::default();
+        add(&mut drafts, 3, "at start-up", "Compute it.");
+        let mut lines = passage(0, "let a = 1;");
+        lines.anchor = QuotePlace::File(FileLines {
+            path: PathBuf::from("src/tz.rs"),
+            first: 40,
+            last: 42,
+            words: None,
+        });
+
+        reply(&mut drafts, agent(), lines);
+
+        assert_eq!(numbers(&drafts), [(2, "at start-up".to_owned(), false)]);
+        assert_eq!(commented_item(&drafts, agent()), None);
+        let field = field(&drafts, agent()).unwrap();
+        assert_eq!((field.number, &*field.passage), (1, "src/tz.rs:40-42"));
+        assert_eq!(field.file, Some(PathBuf::from("src/tz.rs")));
+        let under_the_file = [Screen::Agent(agent()), Screen::File(agent())];
+        assert_eq!(field_in_chat(&drafts, &under_the_file, agent()), None);
+        assert_eq!(
+            field_in_chat(&drafts, &[Screen::Agent(agent())], agent()),
+            Some(field)
+        );
+        assert_eq!(
+            waiting(&drafts, agent()).as_deref(),
+            Some("1 quote waits in your message")
+        );
     }
 
     #[test]

@@ -182,6 +182,10 @@ pub fn diff_line(
         LineKind::Added | LineKind::Context => line.new_number,
     };
     let in_new_text = line.kind != LineKind::Removed;
+    // For the script that quotes a file: a removed line is not in the file any more.
+    let place = line
+        .new_number
+        .filter(|_| in_new_text && matches!(numbers, LineNumbers::Shown));
     let is_marked = marks.marked.is_some() && in_new_text && number == marks.marked;
     let updated = in_new_text && number.is_some_and(|number| marks.updated.contains(&number));
     let mut class = format!("diff-row {kind_class}");
@@ -222,12 +226,13 @@ pub fn diff_line(
     };
     if !is_marked {
         return rsx! {
-            div { class, {content} }
+            div { class, "data-line": place, {content} }
         };
     }
     rsx! {
         div {
             class,
+            "data-line": place,
             onmounted: move |event| async move {
                 // The view may have closed before the scroll: nothing to do then.
                 let _ = event.data().scroll_to(ScrollBehavior::Smooth).await;

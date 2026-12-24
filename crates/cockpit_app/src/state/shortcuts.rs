@@ -15,8 +15,8 @@ use super::transcript::WaitingKind;
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    agent_map, blocks_view, file_reread, file_tree, open_file, profiles, quotes, reopen_files,
-    terminals, to_handle,
+    agent_map, blocks_view, file_quotes, file_reread, file_tree, open_file, profiles, quotes,
+    reopen_files, terminals, to_handle,
 };
 use crate::keymap::{Chord, Command};
 use crate::prefs::EscStop;
@@ -211,7 +211,8 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
             return Vec::new();
         }
         // The comment field closes first, and alone: a dialog behind it stays.
-        if quotes::cancel(drafts, state.ui.selected) {
+        let shown = file_quotes::shown_field(state, drafts);
+        if quotes::cancel(drafts, shown) {
             return Vec::new();
         }
         // In a page, Esc closes what is open there, and never the page nor a turn.
@@ -281,7 +282,8 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
 /// first, as under one of the shared dialogs: the comment field, then an overlay that closes
 /// alone. Otherwise every overlay closes, and the app's dialog with them: returns whether it does.
 pub fn escape_under_cover(state: &mut AppState, drafts: &mut Drafts) -> bool {
-    if quotes::cancel(drafts, state.ui.selected) {
+    let shown = file_quotes::shown_field(state, drafts);
+    if quotes::cancel(drafts, shown) {
         return false;
     }
     keep_palette_dismissed(state, drafts);
@@ -477,6 +479,7 @@ mod tests {
     use crate::state::SettingsView;
     use crate::state::agent_map::MapMenu;
     use crate::state::app_state::{ConnectionState, Loadable};
+    use crate::state::file_quotes::LinePick;
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
     use crate::state::pages::{self, Page};
     use crate::state::projects::RuleKind;
@@ -832,11 +835,11 @@ mod tests {
         let mut drafts = Drafts::default();
         let mut state = state(AgentStatus::NeedsYou, Some(approval()));
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(3),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "word".to_owned(),
             text: "word".to_owned(),
             code: false,
@@ -951,11 +954,11 @@ mod tests {
         let mut state = state(AgentStatus::Working, None);
         find::open(&mut state, &mut drafts, FindPane::Chat, "");
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(3),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "word".to_owned(),
             text: "word".to_owned(),
             code: false,
@@ -1337,6 +1340,32 @@ mod tests {
     }
 
     #[test]
+    fn escape_keeps_a_comment_whose_file_does_not_show() {
+        let mut drafts = Drafts::default();
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        let agent = AgentId::new(1);
+        state.ui.selected = Some(agent);
+        let file = Path::new("src/tz.rs");
+        let lines = file_quotes::text_lines("let zone;\n");
+        let passage = file_quotes::lines_passage(file, &lines, LinePick::one(1)).unwrap();
+        quotes::start(&mut drafts, agent, passage);
+        quotes::type_comment(&mut drafts, "Name it".to_owned());
+
+        handle_key(&mut state, &mut drafts, &press(KEY_ESCAPE, KeyTarget::Page));
+        let kept = drafts.quote_editor.is_some();
+        actions::open_file(&mut state, agent, file.to_owned(), Some(1));
+        handle_key(
+            &mut state,
+            &mut drafts,
+            &press(KEY_ESCAPE, KeyTarget::Field),
+        );
+
+        assert!(kept, "the text typed is not lost unseen");
+        assert_eq!(drafts.quote_editor, None);
+    }
+
+    #[test]
     fn escape_closes_the_shown_comment_field_alone_and_leaves_another_agents_field() {
         let mut drafts = Drafts::default();
         let mut state = state_with(vec![
@@ -1346,11 +1375,11 @@ mod tests {
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         state.ui.selected = Some(AgentId::new(1));
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(3),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "word".to_owned(),
             text: "word".to_owned(),
             code: false,

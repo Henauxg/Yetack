@@ -48,8 +48,6 @@ if (scroll && over && actions) {
     const at = nearestPlace(root.textContent, raw, start);
     return at === -1 ? null : rangeIn(root, at, at + raw.length);
   };
-  const linesOf = (range) =>
-    [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
 
   // A page that leaves and the one that comes share the document's highlights: each takes back
   // its own ranges alone. A WebView before 105 has no highlights, and shows the numbers.
@@ -154,23 +152,14 @@ if (scroll && over && actions) {
     const raw = range.toString();
     return text.trim() === "" || raw === "" ? null : { root, range, text, raw };
   };
-  // Over the selection, else under it past Android's handles, else over it in the view's middle.
-  const handles = 34;
   const placeMenu = () => {
     const found = selected();
-    const lines = found ? linesOf(found.range) : [];
-    actions.toggleAttribute("data-shown", lines.length > 0);
-    if (lines.length === 0) return;
-    const origin = over.getBoundingClientRect();
-    const view = scroll.getBoundingClientRect();
-    const { offsetWidth: width, offsetHeight: height } = actions;
-    const [first, last] = [lines[0], lines[lines.length - 1]];
-    let top = first.top - height - 8;
-    if (top < view.top + 4) top = last.bottom + handles;
-    if (top + height > view.bottom - 4) top = (view.top + view.bottom - height) / 2;
-    const left = Math.min(Math.max(first.left, origin.left + 8), origin.right - width - 8);
-    actions.style.top = `${top - origin.top}px`;
-    actions.style.left = `${left - origin.left}px`;
+    placeSelectionMenu(
+      actions,
+      over.getBoundingClientRect(),
+      scroll.getBoundingClientRect(),
+      found ? linesOf(found.range) : [],
+    );
   };
   let settling = 0;
   const settleMenu = () => {

@@ -2049,11 +2049,11 @@ pub fn drafts() -> Drafts {
             continue;
         };
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(quote.item),
                 start: Utf16Offset::end_of(before),
                 end: Utf16Offset::end_of(&format!("{before}{}", quote.passage)),
-            },
+            }),
             raw: quote.passage.to_owned(),
             text: quote.passage.to_owned(),
             code: false,
@@ -4464,7 +4464,7 @@ pub struct ParseError {
             .iter()
             .zip(DEMO_QUOTES)
             .map(|(quote, demo)| {
-                let anchor = quote.passage.anchor;
+                let anchor = quote.passage.anchor.chat().unwrap();
                 let quoted = demo.answer.get(
                     anchor.start.byte_offset(demo.answer)..anchor.end.byte_offset(demo.answer),
                 );

@@ -1,8 +1,9 @@
-//! Quotes of the chat that wait in an agent's draft, each with a comment, and the field where a
-//! comment is written. They go out with the agent's next message, as Markdown quotes, each
+//! Quotes of the chat and of files that wait in an agent's draft, each with a comment, and the
+//! field where a comment is written. They go out with the agent's next message, as Markdown quotes, each
 //! followed by its comment.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use cockpit_protocol::{AgentId, ItemId};
 use serde::{Deserialize, Serialize};
@@ -42,10 +43,60 @@ pub struct QuoteAnchor {
     pub end: Utf16Offset,
 }
 
-/// A passage the user selected in the chat, as the page's script sends it.
+/// Where a passage sits in a file an agent's file view shows.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FileLines {
+    /// As the view's tab names it: from the agent's folder, for a file inside it.
+    pub path: PathBuf,
+    pub first: u32,
+    pub last: u32,
+    /// Where the words start in the first line and end in the last one. `None` for whole lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<(Utf16Offset, Utf16Offset)>,
+}
+
+impl fmt::Display for FileLines {
+    /// "src/tz.rs:40-42", or "src/tz.rs:40" for one line. The path keeps the separators of the
+    /// agent's machine, whichever this one is.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}:{}", self.path.display(), self.first)?;
+        if self.last != self.first {
+            write!(formatter, "-{}", self.last)?;
+        }
+        Ok(())
+    }
+}
+
+/// Where a passage sits. The files' quotes come before the chat's, by path and then by line.
+///
+/// Untagged: the page's scripts and the drafts kept by earlier versions hold a bare anchor.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum QuotePlace {
+    File(FileLines),
+    Chat(QuoteAnchor),
+}
+
+impl QuotePlace {
+    pub fn chat(&self) -> Option<QuoteAnchor> {
+        match self {
+            Self::Chat(anchor) => Some(*anchor),
+            Self::File(_) => None,
+        }
+    }
+
+    pub fn file(&self) -> Option<&FileLines> {
+        match self {
+            Self::File(lines) => Some(lines),
+            Self::Chat(_) => None,
+        }
+    }
+}
+
+/// A passage the user selected in the chat, as the page's script sends it, or in a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Passage {
-    pub anchor: QuoteAnchor,
+    pub anchor: QuotePlace,
     /// The entry's text between the anchor's offsets. The script finds the passage again by it
     /// when the entry's text moved.
     pub raw: String,
@@ -54,6 +105,16 @@ pub struct Passage {
     /// The passage lies in code or in a command's input or output, which the message quotes as
     /// code.
     pub code: bool,
+}
+
+impl Passage {
+    /// What names it in a list of quotes: a file's path and lines, or the chat's words.
+    pub fn label(&self) -> String {
+        match &self.anchor {
+            QuotePlace::File(lines) => lines.to_string(),
+            QuotePlace::Chat(_) => self.text.trim().to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +198,7 @@ pub fn commit(drafts: &mut Drafts, placement: CommentPlacement) {
             let id = QuoteId(drafts.next_serial());
             let quotes = &mut drafts.draft_mut(editor.agent).quotes;
             // In the chat's order, so the numbers read from top to bottom.
-            let at = quotes.partition_point(|quote| quote.passage.anchor <= passage.anchor);
+            let at = place(quotes, &passage);
             quotes.insert(
                 at,
                 Quote {
@@ -194,6 +255,59 @@ pub fn set_placement(
     }
 }
 
+/// A passage of an agent's message, with the number it has once its comment is added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NumberedPassage<'drafts> {
+    /// `None` for a passage whose comment is being written, which is no quote yet.
+    pub quote: Option<QuoteId>,
+    pub number: usize,
+    pub passage: &'drafts Passage,
+    /// The comment field is on it.
+    pub editing: bool,
+}
+
+/// `agent`'s quotes and the passage being commented, in the message's order.
+pub fn numbered(drafts: &Drafts, agent: AgentId) -> Vec<NumberedPassage<'_>> {
+    let target = drafts
+        .quote_editor
+        .as_ref()
+        .filter(|editor| editor.agent == agent)
+        .map(|editor| &editor.target);
+    let quotes = drafts
+        .draft(agent)
+        .map(|draft| draft.quotes.as_slice())
+        .unwrap_or_default();
+    let mut passages: Vec<NumberedPassage<'_>> = quotes
+        .iter()
+        .map(|quote| NumberedPassage {
+            quote: Some(quote.id),
+            number: 0,
+            passage: &quote.passage,
+            editing: target == Some(&EditorTarget::Existing(quote.id)),
+        })
+        .collect();
+    if let Some(EditorTarget::New(passage)) = target {
+        passages.insert(
+            place(quotes, passage),
+            NumberedPassage {
+                quote: None,
+                number: 0,
+                passage,
+                editing: true,
+            },
+        );
+    }
+    for (index, passage) in passages.iter_mut().enumerate() {
+        passage.number = number(index);
+    }
+    passages
+}
+
+/// How many of `quotes` come before `passage`, or at its place.
+pub fn place(quotes: &[Quote], passage: &Passage) -> usize {
+    quotes.partition_point(|quote| quote.passage.anchor <= passage.anchor)
+}
+
 /// The number the chat and the composer show for the quote at `index` in its draft.
 pub fn number(index: usize) -> usize {
     index + 1
@@ -217,10 +331,17 @@ pub fn message(quotes: &[Quote], typed: &str) -> String {
 }
 
 /// `passage` as a Markdown quote: `>` on each line, its code in a fence long enough for the
-/// backticks it holds.
+/// backticks it holds. A file's passage starts with its path and lines.
 fn quoted(passage: &Passage) -> String {
     let text = passage.text.trim_matches(['\n', '\r']);
     let mut lines = Vec::new();
+    if let Some(file) = passage.anchor.file() {
+        lines.push(format!("> {}", code_span(&file.to_string())));
+        // A blank line, or prose would go on in the path's paragraph.
+        if !passage.code {
+            lines.push(">".to_owned());
+        }
+    }
     let fence = passage
         .code
         .then(|| "`".repeat(longest_backtick_run(text).max(2) + 1));
@@ -244,6 +365,16 @@ fn quoted(passage: &Passage) -> String {
         lines.push(format!("> {fence}"));
     }
     lines.join("\n")
+}
+
+/// `text` as Markdown's inline code, whatever backticks it holds.
+fn code_span(text: &str) -> String {
+    let longest = longest_backtick_run(text);
+    if longest == 0 {
+        return format!("`{text}`");
+    }
+    let ticks = "`".repeat(longest + 1);
+    format!("{ticks} {text} {ticks}")
 }
 
 fn longest_backtick_run(text: &str) -> usize {
@@ -295,14 +426,28 @@ mod tests {
 
     fn passage(item: u32, start: usize, text: &str) -> Passage {
         Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(item),
                 start: Utf16Offset::new(start),
                 end: Utf16Offset::new(start + text.len()),
-            },
+            }),
             raw: text.to_owned(),
             text: text.to_owned(),
             code: false,
+        }
+    }
+
+    fn lines(path: &str, first: u32, last: u32, text: &str, code: bool) -> Passage {
+        Passage {
+            anchor: QuotePlace::File(FileLines {
+                path: PathBuf::from(path),
+                first,
+                last,
+                words: None,
+            }),
+            raw: text.to_owned(),
+            text: text.to_owned(),
+            code,
         }
     }
 
@@ -332,6 +477,59 @@ mod tests {
             .collect();
         assert_eq!(comments, ["first", "second", "third"]);
         assert_eq!(drafts.quote_editor, None);
+    }
+
+    #[test]
+    fn a_files_quotes_come_before_the_chats_by_path_and_line() {
+        let mut drafts = Drafts::default();
+
+        add(&mut drafts, passage(1, 0, "in the chat"), "fourth");
+        add(&mut drafts, lines("src/tz.rs", 40, 42, "c", true), "third");
+        add(&mut drafts, lines("src/tz.rs", 7, 7, "b", true), "second");
+        add(
+            &mut drafts,
+            lines("docs/tides.md", 90, 90, "a", false),
+            "first",
+        );
+
+        let comments: Vec<&str> = quotes(&drafts)
+            .iter()
+            .map(|quote| quote.comment.as_str())
+            .collect();
+        assert_eq!(comments, ["first", "second", "third", "fourth"]);
+    }
+
+    #[test]
+    fn a_files_quote_names_its_path_and_lines_before_them() {
+        let mut drafts = Drafts::default();
+        let code = lines("src/tz.rs", 40, 41, "    let a = 1;\n    a", true);
+        add(&mut drafts, code, "Rename it.");
+        add(
+            &mut drafts,
+            lines("docs/tides.md", 13, 13, "since 2.1", false),
+            "",
+        );
+
+        assert_eq!(
+            message(quotes(&drafts), ""),
+            "> `docs/tides.md:13`\n>\n> since 2.1\n\n> `src/tz.rs:40-41`\n> ```\n>     let a = 1;\n>     a\n> ```\n\nRename it."
+        );
+    }
+
+    #[test]
+    fn a_path_with_backticks_stays_inline_code() {
+        assert_eq!(code_span("a`b.rs:1"), "`` a`b.rs:1 ``");
+    }
+
+    /// The drafts on disk and the page's scripts hold a chat's place without a tag.
+    #[test]
+    fn a_place_reads_as_the_chats_anchor_or_as_a_files_lines() {
+        let chat: QuotePlace = serde_json::from_str(r#"{"item":3,"start":0,"end":4}"#).unwrap();
+        let file = lines("src/tz.rs", 40, 42, "", true).anchor;
+        let kept = serde_json::to_string(&file).unwrap();
+
+        assert_eq!(chat, passage(3, 0, "tide").anchor);
+        assert_eq!(serde_json::from_str::<QuotePlace>(&kept).unwrap(), file);
     }
 
     #[test]

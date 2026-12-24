@@ -7,20 +7,27 @@ use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::docks::Dock;
 use cockpit_app::state::file_content::ReadState;
 use cockpit_app::state::file_lookup::{self, CUT_SHORT_NOTE, Card, Mark, Next};
-use cockpit_app::state::{NotFound, ViewMode, actions, file_reread};
+use cockpit_app::state::file_quotes::{self, FileMark};
+use cockpit_app::state::{FileRead, Loadable, NotFound, ViewMode, actions, file_reread};
 use cockpit_protocol::{AgentId, FoundFile, IgnoredSearch};
 use dioxus::prelude::*;
 
+use super::file_quotes::{FileQuoteLayer, LinePins, PickFoot};
 use super::growing::use_growing;
 use super::icons::{Icon, IconKind};
 use super::images::{Thumbnail, ThumbnailSize};
 use super::markdown::LongMarkdown;
-use super::parts::{AgentGone, AppBar, Button, ButtonKind, Empty, Lead, LineCountsView, TapButton};
+use super::parts::{
+    AgentGone, AppBar, Button, ButtonKind, Empty, Lead, LineCountsView, TapButton, use_copy,
+};
+use super::quotes::QuoteField;
 use super::tabs::TabsButton;
+use crate::file_pick::FilePick;
 use crate::file_view::{
-    self, Body, Choice, Content, FileHead, FileKind, FileWatch, Group, Lines, Source,
+    self, Body, Choice, Content, FileHead, FileKind, FileWatch, Group, LineLooks, Lines, Source,
 };
 use crate::phone::{Clock, Phone};
+use crate::quotes_view;
 
 /// Scrolls the file to its marked line.
 const MARK_SCRIPT: &str = include_str!("file_mark.js");
@@ -135,18 +142,67 @@ pub fn FilePage(agent: AgentId) -> Element {
             FileBar { agent, head: head.clone(), wrap: wrap() }
         }
         for key in [key] {
-            FileBody {
+            FileStage {
                 key: "{key}",
                 agent,
-                path: head.path.clone(),
-                line: head.line,
+                head: head.clone(),
                 wrap: wrap(),
                 body: Arc::clone(&body),
             }
         }
+    }
+}
+
+/// The file and its foot, with what the user picks in it. A new file, mode or line mounts it afresh.
+#[component]
+fn FileStage(agent: AgentId, head: FileHead, wrap: bool, body: Arc<Body>) -> Element {
+    let phone: Phone = use_context();
+    let path = head.path.clone();
+    let pick = use_signal(|| FilePick::new(&path));
+    let lines = match &body.content {
+        Content::Lines(lines) => Arc::clone(&lines.numbered),
+        _ => Arc::default(),
+    };
+    let marks = file_quotes::marks(&phone.drafts.read(), agent, &path, &lines);
+    let editing = marks.iter().find(|mark| mark.editing);
+    let commented = editing.map(|mark| mark.lines.last());
+    let field = use_memo(use_reactive!(|path| {
+        let drafts = phone.drafts.read();
+        quotes_view::field(&drafts, agent).is_some_and(|field| field.file == Some(path))
+    }));
+    let picked = pick().lines();
+    let page = format!("file-{}", agent.get());
+    let by_words = pick().by_words();
+    let looks = LineLooks { picked, marks };
+    let quotable = !lines.is_empty();
+    rsx! {
+        div { class: "file-stage",
+            FileBody {
+                agent,
+                id: page.clone(),
+                path: path.clone(),
+                line: head.line,
+                wrap,
+                by_lines: !by_words,
+                looks,
+                body,
+            }
+            if quotable {
+                FileQuoteLayer { agent, path: path.clone(), page, pick, commented }
+            }
+        }
+        QuoteField { agent, file: Some(path.clone()) }
         // A PDF is not read, so there is nothing to read again.
         if head.kind != FileKind::Pdf {
-            FileFoot { agent, head }
+            div { class: if field() { "foot-dock away" } else { "foot-dock" }, inert: field().then_some(true),
+                div { class: "foot-clip",
+                    if let Some(picked) = picked {
+                        PickFoot { agent, path, lines, picked, pick }
+                    } else {
+                        FileFoot { agent, head }
+                    }
+                }
+            }
         }
     }
 }
@@ -155,6 +211,16 @@ pub fn FilePage(agent: AgentId) -> Element {
 fn FileBar(agent: AgentId, head: FileHead, wrap: bool) -> Element {
     let phone: Phone = use_context();
     let preview = head.mode == ViewMode::Preview;
+    let three = head.modes.len() > 2;
+    let path = head.path.clone();
+    // The file's whole text, in the diff and the preview too.
+    let (copied, copy) = use_copy(move || {
+        let state = phone.state.peek();
+        match state.agents.get(&agent)?.files.get(&path)? {
+            Loadable::Loaded(FileRead::Text { text, .. }) => Some(text.clone()),
+            _ => None,
+        }
+    });
     rsx! {
         div { class: "file-bar",
             div { class: "segmented", role: "group", aria_label: "View mode",
@@ -172,7 +238,10 @@ fn FileBar(agent: AgentId, head: FileHead, wrap: bool) -> Element {
                 }
             }
             span { class: "spacer" }
-            span { class: "read-only-chip", "Read-only" }
+            // Three modes and two buttons leave it no room.
+            if !three {
+                span { class: "read-only-chip", "Read-only" }
+            }
             TapButton {
                 icon: IconKind::Wrap,
                 label: if preview { "The preview always wraps" } else { "Wrap long lines" },
@@ -180,17 +249,26 @@ fn FileBar(agent: AgentId, head: FileHead, wrap: bool) -> Element {
                 disabled: preview,
                 onclick: move |()| phone.update(|state, _| actions::toggle_wrap(state)),
             }
+            TapButton {
+                icon: if copied { IconKind::Check } else { IconKind::Copy },
+                label: if copied { "Copied" } else { "Copy the file's text" },
+                onclick: move |()| copy.call(()),
+            }
         }
     }
 }
 
-/// What the file shows. A new file, mode or line mounts it afresh, at its top or on its line.
+/// What the file shows, at its top or on its line. `by_lines`: a long press picks a line, where it
+/// would select text.
 #[component]
 fn FileBody(
     agent: AgentId,
+    id: String,
     path: PathBuf,
     line: Option<u32>,
     wrap: bool,
+    by_lines: bool,
+    looks: LineLooks,
     body: Arc<Body>,
 ) -> Element {
     let content = match &body.content {
@@ -230,11 +308,14 @@ fn FileBody(
             }
         },
         Content::Lines(lines) => rsx! {
-            LinesView { lines: lines.clone(), line }
+            LinesView { agent, lines: lines.clone(), line, looks }
         },
     };
     rsx! {
-        main { class: if wrap { "file-scroll wrap" } else { "file-scroll" },
+        main {
+            id: "{id}",
+            class: if wrap { "file-scroll wrap" } else { "file-scroll" },
+            class: if by_lines { "by-lines" },
             for (at , note) in body.notes.iter().enumerate() {
                 p { key: "{at}", class: "file-note", "{note}" }
             }
@@ -254,12 +335,13 @@ fn MoreLines(more: usize) -> Element {
 }
 
 #[component]
-fn LinesView(lines: Lines, line: Option<u32>) -> Element {
+fn LinesView(agent: AgentId, lines: Lines, line: Option<u32>, looks: LineLooks) -> Element {
     let Lines {
         groups,
         columns,
         digits,
         signs,
+        numbered: _,
     } = lines;
     let drawn = use_growing(groups.len(), FIRST_GROUPS, MORE_GROUPS);
     rsx! {
@@ -267,7 +349,7 @@ fn LinesView(lines: Lines, line: Option<u32>) -> Element {
             class: if signs { "code-lines signs" } else { "code-lines" },
             style: "--columns: {columns}; --digits: {digits}",
             for (at , group) in groups.into_iter().take(drawn).enumerate() {
-                GroupView { key: "{at}", group, line }
+                GroupView { key: "{at}", agent, group, line, looks: looks.clone() }
             }
         }
     }
@@ -275,9 +357,10 @@ fn LinesView(lines: Lines, line: Option<u32>) -> Element {
 
 /// A group's blocks. Those near the marked line, or the first ones, draw at once.
 #[component]
-fn GroupView(group: Group, line: Option<u32>) -> Element {
+fn GroupView(agent: AgentId, group: Group, line: Option<u32>, looks: LineLooks) -> Element {
     // Edits that show on their own have no line numbers to mark.
-    let line = line.filter(|_| group.title.is_none());
+    let numbered = group.title.is_none();
+    let line = line.filter(|_| numbered);
     let start = line.and_then(|line| group.block_of(line)).unwrap_or(0);
     let count = group.blocks.len();
     let reach = use_growing(count, FIRST_BLOCKS, MORE_BLOCKS);
@@ -287,7 +370,15 @@ fn GroupView(group: Group, line: Option<u32>) -> Element {
         }
         div { class: if group.title.is_some() { "diff-rows unnumbered" } else { "diff-rows" },
             for (at , rows) in group.blocks.iter().enumerate() {
-                LineBlock { key: "{at}", rows: Arc::clone(rows), line, drawn: at.abs_diff(start) < reach }
+                LineBlock {
+                    key: "{at}",
+                    agent,
+                    rows: Arc::clone(rows),
+                    line,
+                    numbered,
+                    looks: looks.on(rows),
+                    drawn: at.abs_diff(start) < reach,
+                }
             }
         }
         MoreLines { more: group.more }
@@ -296,7 +387,14 @@ fn GroupView(group: Group, line: Option<u32>) -> Element {
 
 /// Some lines in a row, or their room until they are drawn.
 #[component]
-fn LineBlock(rows: Arc<Vec<DiffRow>>, line: Option<u32>, drawn: bool) -> Element {
+fn LineBlock(
+    agent: AgentId,
+    rows: Arc<Vec<DiffRow>>,
+    line: Option<u32>,
+    numbered: bool,
+    looks: LineLooks,
+    drawn: bool,
+) -> Element {
     let count = rows.len();
     if !drawn {
         return rsx! {
@@ -308,16 +406,28 @@ fn LineBlock(rows: Arc<Vec<DiffRow>>, line: Option<u32>, drawn: bool) -> Element
             for (at , row) in rows.iter().enumerate() {
                 LineView {
                     key: "{at}",
+                    agent,
                     row: row.clone(),
                     marked: line.is_some_and(|line| file_view::is_line(row, line)),
+                    place: file_view::new_number(row).filter(|_| numbered),
+                    look: file_view::new_number(row).map(|line| looks.class(line)).unwrap_or_default(),
+                    pins: file_view::new_number(row).map(|line| looks.ending(line)).unwrap_or_default(),
                 }
             }
         }
     }
 }
 
+/// A row. `place`: its number for the page's script, for a line that can be quoted.
 #[component]
-fn LineView(row: DiffRow, marked: bool) -> Element {
+fn LineView(
+    agent: AgentId,
+    row: DiffRow,
+    marked: bool,
+    place: Option<u32>,
+    look: &'static str,
+    pins: Vec<FileMark>,
+) -> Element {
     let number = file_view::number(&row);
     let line = match row {
         DiffRow::Folded { lines } => {
@@ -349,11 +459,15 @@ fn LineView(row: DiffRow, marked: bool) -> Element {
                 }
             }
         }
+        if !pins.is_empty() {
+            LinePins { agent, marks: pins }
+        }
     };
     if marked {
         return rsx! {
             div {
-                class: "diff-row marked{kind}",
+                class: "diff-row marked{kind}{look}",
+                "data-line": place,
                 onmounted: move |_| {
                     document::eval(MARK_SCRIPT);
                 },
@@ -362,7 +476,7 @@ fn LineView(row: DiffRow, marked: bool) -> Element {
         };
     }
     rsx! {
-        div { class: "diff-row{kind}", {content} }
+        div { class: "diff-row{kind}{look}", "data-line": place, {content} }
     }
 }
 
@@ -530,8 +644,9 @@ fn CheckMark(mark: Mark) -> Element {
     }
 }
 
-/// When the text was read, with Reload. Under a diff, its place among the changed files, with the
-/// arrows to the previous and the next one.
+/// When the text was read, with Reload, or the quotes that wait in the message, with the way to it.
+/// Under a diff, its place among the changed files, with the arrows to the previous and the next
+/// one.
 #[component]
 fn FileFoot(agent: AgentId, head: FileHead) -> Element {
     let phone: Phone = use_context();
@@ -546,7 +661,20 @@ fn FileFoot(agent: AgentId, head: FileHead) -> Element {
     let reading = read == Some(ReadState::Reading);
     let words = read.as_ref().map(ReadState::words).unwrap_or_default();
     let reload = move |()| phone.update(|state, _| file_reread::reread(state, agent));
+    let waiting = use_memo(move || quotes_view::waiting(&phone.drafts.read(), agent));
+    let to_chat = move |()| phone.update(|state, own| own.back_to_chat(state, agent));
     let Some(change) = head.change else {
+        if let Some(waiting) = waiting() {
+            return rsx! {
+                footer { class: "page-foot file-foot",
+                    span { class: "foot-words", "{waiting}" }
+                    Button { kind: ButtonKind::Quiet, onclick: to_chat,
+                        Icon { kind: IconKind::Message, size: 16 }
+                        "Go to the chat"
+                    }
+                }
+            };
+        }
         return rsx! {
             footer { class: "page-foot file-foot",
                 span { class: "foot-words", "{words}" }
@@ -564,13 +692,22 @@ fn FileFoot(agent: AgentId, head: FileHead) -> Element {
             phone.update(|state, own| own.open_change(state, agent, path));
         }
     };
-    let place = change.words();
+    let waiting = waiting();
+    let is_waiting = waiting.is_some();
+    let place = if is_waiting {
+        change.place()
+    } else {
+        change.words()
+    };
     let (previous, next) = (change.previous, change.next);
     rsx! {
         footer { class: "page-foot file-foot",
             span { class: "foot-words",
                 "{place}"
-                span { class: "foot-read", "{words}" }
+                span { class: "foot-read", {waiting.unwrap_or_else(|| words.to_owned())} }
+            }
+            if is_waiting {
+                TapButton { icon: IconKind::Message, label: "Go to the chat", onclick: to_chat }
             }
             TapButton { icon: IconKind::Reconnect, label: "Reload", busy: reading, onclick: reload }
             TapButton {
@@ -677,8 +814,15 @@ mod tests {
                 columns: 1,
                 digits: 1,
                 signs: true,
+                numbered: Arc::default(),
             };
-            first_edits(LinesView, LinesViewProps { lines, line: None })
+            let props = LinesViewProps {
+                agent: AgentId::new(1),
+                lines,
+                line: None,
+                looks: LineLooks::default(),
+            };
+            first_edits(LinesView, props)
         };
 
         assert_eq!(draws(1_000), draws(FIRST_GROUPS));

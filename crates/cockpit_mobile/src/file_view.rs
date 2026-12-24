@@ -14,6 +14,7 @@ use cockpit_app::state::file_content::{
 };
 use cockpit_app::state::file_lookup::{self, ShownPath};
 use cockpit_app::state::file_names::{ShortPath, full_path};
+use cockpit_app::state::file_quotes::{self, FileLine, FileMark, LinePick};
 use cockpit_app::state::file_tree::LineCounts;
 use cockpit_app::state::{AgentEntry, AppState, FileRead, Loadable, NotFound, ViewMode, git};
 use cockpit_protocol::{AgentId, FoundFile, Image, ImageMediaType, PathOrigin, is_pdf_name};
@@ -80,10 +81,12 @@ pub struct ChangePlace {
 
 impl ChangePlace {
     pub fn words(&self) -> String {
-        format!(
-            "{} of {}. To change it, ask the agent.",
-            self.number, self.count
-        )
+        format!("{}. To change it, ask the agent.", self.place())
+    }
+
+    /// The words that fit beside the button to the chat.
+    pub fn place(&self) -> String {
+        format!("{} of {}", self.number, self.count)
     }
 }
 
@@ -321,6 +324,8 @@ pub struct Lines {
     pub digits: usize,
     /// A diff, whose lines show their sign.
     pub signs: bool,
+    /// The lines of the file as it is now, to quote. None for edits without line numbers.
+    pub numbered: Arc<Vec<FileLine>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -425,11 +430,18 @@ impl Lines {
             .iter()
             .flat_map(|group| group.blocks.last()?.iter().rev().find_map(number));
         let digits = highest.max().map_or(1, |number| number.to_string().len());
+        let numbered = groups
+            .iter()
+            .filter(|group| group.title.is_none())
+            .flat_map(|group| &group.blocks)
+            .flat_map(|rows| rows.iter());
+        let numbered = Arc::new(file_quotes::file_lines(numbered));
         Self {
             groups,
             columns,
             digits,
             signs,
+            numbered,
         }
     }
 }
@@ -438,6 +450,59 @@ impl Lines {
 pub fn number(row: &DiffRow) -> Option<u32> {
     match row {
         DiffRow::Line(line) => line.new_number.or(line.old_number),
+        DiffRow::Folded { .. } => None,
+    }
+}
+
+/// What is picked and quoted among some lines.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LineLooks {
+    pub picked: Option<LinePick>,
+    pub marks: Vec<FileMark>,
+}
+
+impl LineLooks {
+    /// The part of it on `rows`, so that a tap draws again only the blocks it changes.
+    pub fn on(&self, rows: &[DiffRow]) -> Self {
+        let mut numbers = rows.iter().filter_map(new_number);
+        let Some(first) = numbers.next() else {
+            return Self::default();
+        };
+        let last = numbers.next_back().unwrap_or(first);
+        let touches = |lines: LinePick| lines.first() <= last && first <= lines.last();
+        Self {
+            picked: self.picked.filter(|picked| touches(*picked)),
+            marks: self
+                .marks
+                .iter()
+                .filter(|mark| touches(mark.lines))
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The class of `line`, with a space before it.
+    pub fn class(&self, line: u32) -> &'static str {
+        if self.picked.is_some_and(|picked| picked.contains(line)) {
+            " picked"
+        } else if self.marks.iter().any(|mark| mark.lines.contains(line)) {
+            " quoted"
+        } else {
+            ""
+        }
+    }
+
+    /// The quotes whose last line is `line`.
+    pub fn ending(&self, line: u32) -> Vec<FileMark> {
+        let ending = self.marks.iter().filter(|mark| mark.lines.last() == line);
+        ending.cloned().collect()
+    }
+}
+
+/// The number of `row` in the file as it is now, which a removed line has not.
+pub fn new_number(row: &DiffRow) -> Option<u32> {
+    match row {
+        DiffRow::Line(line) => line.new_number,
         DiffRow::Folded { .. } => None,
     }
 }
@@ -603,6 +668,9 @@ pub fn choice(folder: &Path, path: &Path) -> Choice {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
+    use cockpit_app::render::{DiffLine, LineKind};
     use cockpit_app::sample::{ERROR_FILE, LEXER_FILE, TEST_FILE};
     use cockpit_app::state::actions;
     use cockpit_protocol::{
@@ -675,6 +743,7 @@ mod tests {
         let change = first.change.unwrap();
         assert_eq!((change.number, change.count), (1, 6));
         assert_eq!(change.words(), "1 of 6. To change it, ask the agent.");
+        assert_eq!(change.place(), "1 of 6");
         assert_eq!(change.previous, None);
         assert_eq!(second.path, Path::new(LEXER_FILE));
         let change = second.change.unwrap();
@@ -836,6 +905,38 @@ mod tests {
         assert_eq!(sizes, [BLOCK_LINES, BLOCK_LINES, 5]);
         assert_eq!(lines.groups[0].block_of(101), Some(1));
         assert_eq!((lines.columns, lines.digits), (4, 3));
+    }
+
+    #[test]
+    fn a_pick_changes_only_the_blocks_it_touches() {
+        let row = |number: u32| {
+            DiffRow::Line(DiffLine {
+                kind: LineKind::Context,
+                old_number: Some(number),
+                new_number: Some(number),
+                segments: Vec::new(),
+            })
+        };
+        let looks = LineLooks {
+            picked: Some(LinePick::between(99, 101)),
+            marks: vec![FileMark {
+                quote: None,
+                number: 1,
+                lines: LinePick::between(3, 4),
+                editing: true,
+            }],
+        };
+        let block = |numbers: RangeInclusive<u32>| looks.on(&numbers.map(row).collect::<Vec<_>>());
+
+        assert_eq!(block(1..=100), looks);
+        assert_eq!(block(101..=200).marks, []);
+        assert_eq!(block(201..=300), LineLooks::default());
+        assert_eq!(
+            [4, 5, 99].map(|line| looks.class(line)),
+            [" quoted", "", " picked"]
+        );
+        assert_eq!(looks.ending(3), []);
+        assert_eq!(looks.ending(4), looks.marks);
     }
 
     #[test]

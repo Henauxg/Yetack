@@ -10,9 +10,9 @@
 use cockpit_app::prefs::CommentPlacement;
 use cockpit_app::state::field_palette::{self, Field, PaletteKey};
 use cockpit_app::state::quotes::{
-    self, EditorTarget, Passage, Quote, QuoteAnchor, QuoteEditor, QuoteId,
+    self, EditorTarget, FileLines, Passage, Quote, QuoteAnchor, QuoteEditor, QuoteId,
 };
-use cockpit_app::state::{AppState, Drafts, blocks_view};
+use cockpit_app::state::{AppState, Drafts, actions, blocks_view};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -45,12 +45,16 @@ const LINKS_ID: &str = "quote-links";
 /// Holds the "You replied" card, which the script makes.
 const REPLIED_HOST_ID: &str = "quote-replied";
 /// With Ctrl, opens the comment field on the chat's selection.
-const REPLY_KEY: &str = "r";
+pub const REPLY_KEY: &str = "r";
 /// The title of what scrolls to a quote's passage.
 const SHOW_PASSAGE: &str = "Show the passage";
+/// The title of what opens a file at the lines of a quote.
+const SHOW_IN_FILE: &str = "Show the lines in the file";
 /// The `data-quote` of the comment field on a passage just selected, in place of a quote's id.
-const NEW_FIELD: &str = "new";
-const PIN_GROUP_CLASS: &str = "quote-pin-group";
+pub const NEW_FIELD: &str = "new";
+pub const PIN_GROUP_CLASS: &str = "quote-pin-group";
+/// Holds the Reply button, which the script places.
+pub const REPLY_PLACE_CLASS: &str = "quote-reply-place";
 const NOTE_CLASS: &str = "quote-note";
 /// The line under the notes that counts the ones with no room, with their numbers.
 const MORE_ID: &str = "quote-more";
@@ -58,7 +62,7 @@ const MORE_ITEM_CLASS: &str = "quote-more-item";
 const MORE_COUNT_CLASS: &str = "quote-more-count";
 /// A note on one line that shows in full.
 const OPEN_NOTE: &str = "[data-open], :focus-within";
-const FIELD_CLASS: &str = "quote-editor";
+pub const FIELD_CLASS: &str = "quote-editor";
 /// A comment's text that opens the field on a click, with the caret where the click fell.
 const COMMENT_TEXT_CLASS: &str = "quote-comment";
 /// Marks the comment field while a dictation runs into it: Enter there stops the dictation (the
@@ -72,7 +76,7 @@ const PALETTE_SLOT_ID: &str = "quote-palette-slot";
 /// How the comment field shows: as a note in the strip, or as a card under its passage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "snake_case")]
-enum FieldForm {
+pub enum FieldForm {
     Note,
     Card,
 }
@@ -292,10 +296,12 @@ fn layout(state: &AppState, drafts: &Drafts) -> Layout {
             draft
                 .quotes
                 .iter()
-                .map(|quote| PassagePlace {
-                    id: quote.id,
-                    anchor: quote.passage.anchor,
-                    raw: quote.passage.raw.clone(),
+                .filter_map(|quote| {
+                    Some(PassagePlace {
+                        id: quote.id,
+                        anchor: quote.passage.anchor.chat()?,
+                        raw: quote.passage.raw.clone(),
+                    })
                 })
                 .collect()
         })
@@ -307,7 +313,7 @@ fn layout(state: &AppState, drafts: &Drafts) -> Layout {
         };
         Some(EditorPlace {
             quote,
-            anchor: passage.anchor,
+            anchor: passage.anchor.chat()?,
             raw: passage.raw.clone(),
         })
     });
@@ -333,7 +339,12 @@ fn find(drafts: &Drafts, agent: AgentId, id: QuoteId) -> Option<&Quote> {
         .find(|quote| quote.id == id)
 }
 
+/// The comment field of the chat. One on a passage of a file shows in the file's view.
 fn field_view(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<FieldView> {
+    let editing = quotes::numbered(drafts, agent)
+        .into_iter()
+        .find(|numbered| numbered.editing)?;
+    editing.passage.anchor.chat()?;
     let editor = shown_editor(drafts, agent)?.clone();
     let wide = chat_is_wide(state, agent);
     let (number, beside) = match &editor.target {
@@ -381,10 +392,16 @@ pub fn QuoteLayer() -> Element {
         return rsx! {};
     };
     let wide = chat_is_wide(&state, agent);
-    let quotes = drafts
+    // The files' quotes show in their views, and count in the numbers.
+    let quotes: Vec<(usize, Quote)> = drafts
         .draft(agent)
-        .map(|draft| draft.quotes.clone())
-        .unwrap_or_default();
+        .map(|draft| draft.quotes.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter(|(_, quote)| quote.passage.anchor.chat().is_some())
+        .map(|(index, quote)| (quotes::number(index), quote.clone()))
+        .collect();
     let editing = shown_editor(&drafts, agent).and_then(|editor| match editor.target {
         EditorTarget::Existing(id) => Some(id),
         EditorTarget::New(_) => None,
@@ -392,25 +409,15 @@ pub fn QuoteLayer() -> Element {
     // Every note of a wide chat is drawn: a hidden one fades out rather than going at once.
     let notes: Vec<(usize, Quote)> = quotes
         .iter()
-        .enumerate()
         .filter(|(_, quote)| wide && editing != Some(quote.id))
-        .map(|(index, quote)| (quotes::number(index), quote.clone()))
+        .cloned()
         .collect();
     rsx! {
         div { id: LAYER_ID, class: "quote-layer",
             svg { id: LINKS_ID, class: "quote-links", "aria-hidden": "true" }
-            div { id: REPLY_BUTTON_ID, class: "quote-reply-place",
-                button {
-                    class: "popover quote-reply",
-                    tabindex: "-1",
-                    title: "Reply to the selection (Ctrl+R)",
-                    Icon { kind: IconKind::Reply, size: 14 }
-                    span { "Reply" }
-                    span { class: "key-hint", "Ctrl+R" }
-                }
-            }
-            for (index, quote) in quotes.into_iter().enumerate() {
-                QuotePin { key: "{quote.id.get()}", agent, number: quotes::number(index), quote, wide }
+            ReplyButton { id: Some(REPLY_BUTTON_ID) }
+            for (number, quote) in quotes {
+                QuotePin { key: "{quote.id.get()}", agent, number, quote, wide }
             }
             if !notes.is_empty() {
                 div { id: MORE_ID, class: "quote-more",
@@ -441,10 +448,27 @@ pub fn QuoteLayer() -> Element {
     }
 }
 
+/// The button over a selection, which its layer's script places and handles.
+#[component]
+pub fn ReplyButton(id: Option<&'static str>) -> Element {
+    rsx! {
+        div { id, class: REPLY_PLACE_CLASS,
+            button {
+                class: "popover quote-reply",
+                tabindex: "-1",
+                title: "Reply to the selection (Ctrl+R)",
+                Icon { kind: IconKind::Reply, size: 14 }
+                span { "Reply" }
+                span { class: "key-hint", "Ctrl+R" }
+            }
+        }
+    }
+}
+
 /// A quote's number beside its passage. While its note does not show, hovering or focusing it
 /// shows the passage and the comment.
 #[component]
-fn QuotePin(agent: AgentId, number: usize, quote: Quote, wide: bool) -> Element {
+pub fn QuotePin(agent: AgentId, number: usize, quote: Quote, wide: bool) -> Element {
     let id = quote.id;
     let comment = quote.comment.clone();
     let label = if comment.is_empty() {
@@ -486,7 +510,7 @@ fn QuoteCard(agent: AgentId, number: usize, quote: Quote, wide: bool) -> Element
             EditButton { agent, id }
             RemoveButton { agent, id }
         }
-        p { class: "quote-passage", "{quote.passage.text}" }
+        p { class: "quote-passage", {quote.passage.label()} }
         CommentText { agent, id, comment: quote.comment }
     }
 }
@@ -552,15 +576,26 @@ fn CommentText(agent: AgentId, id: QuoteId, comment: String) -> Element {
     }
 }
 
+/// Opens the file of a quote at its lines.
+fn show_in_file(cockpit: Cockpit, agent: AgentId, lines: FileLines) {
+    cockpit.update(|state| actions::open_file(state, agent, lines.path, Some(lines.first)));
+}
+
+/// `file`: the file to open first, for a quote whose file may not show.
 #[component]
-fn EditButton(agent: AgentId, id: QuoteId) -> Element {
+fn EditButton(agent: AgentId, id: QuoteId, file: Option<FileLines>) -> Element {
     let cockpit: Cockpit = use_context();
     rsx! {
         button {
             class: "icon-button tiny",
             title: "Edit the comment",
             aria_label: "Edit the comment",
-            onclick: move |_| cockpit.with_drafts(|_, drafts| quotes::edit(drafts, agent, id)),
+            onclick: move |_| {
+                if let Some(lines) = file.clone() {
+                    show_in_file(cockpit, agent, lines);
+                }
+                cockpit.with_drafts(|_, drafts| quotes::edit(drafts, agent, id));
+            },
             Icon { kind: IconKind::Pencil, size: 13 }
         }
     }
@@ -619,7 +654,7 @@ fn save_comment(cockpit: Cockpit) {
 /// saves the comment, and Esc closes it. While a dictation runs into it, its words show under it
 /// in the place of the key hints, and Enter and Esc stop and cancel the dictation first.
 #[component]
-fn CommentField(
+pub fn CommentField(
     editor: QuoteEditor,
     number: Option<usize>,
     form: FieldForm,
@@ -633,7 +668,7 @@ fn CommentField(
     let dictating = use_memo(move || voice.state.read().writes_comment(opening))();
     let hints = use_presence((!dictating).then_some(()));
     let (quote, passage, hint) = match &editor.target {
-        EditorTarget::New(passage) => (NEW_FIELD.to_owned(), Some(passage.text.clone()), "adds it"),
+        EditorTarget::New(passage) => (NEW_FIELD.to_owned(), Some(passage.label()), "adds it"),
         EditorTarget::Existing(id) => (id.get().to_string(), None, "saves it"),
     };
     let state = if number.is_some() {
@@ -738,17 +773,24 @@ pub fn QuoteRows(agent: AgentId, quotes: Vec<Quote>, wide: bool) -> Element {
                     let shown = quote.placement == CommentPlacement::Beside;
                     let other = if shown { CommentPlacement::Hidden } else { CommentPlacement::Beside };
                     let number = quotes::number(index);
+                    let file = quote.passage.anchor.file().cloned();
+                    let in_file = file.is_some();
+                    let opened = file.clone();
+                    let title = if in_file { SHOW_IN_FILE } else { SHOW_PASSAGE };
                     rsx! {
                         div { key: "{id.get()}", class: "quote-row", role: "listitem",
                             button {
                                 class: "quote-row-main",
-                                title: SHOW_PASSAGE,
-                                onclick: move |_| script.reveal(id),
+                                title,
+                                onclick: move |_| match opened.clone() {
+                                    Some(lines) => show_in_file(cockpit, agent, lines),
+                                    None => script.reveal(id),
+                                },
                                 span { class: "quote-number", "{number}" }
-                                span { class: "quote-row-passage", "{quote.passage.text}" }
+                                span { class: "quote-row-passage", "{quote.passage.label()}" }
                                 span { class: "quote-row-comment", "{quote.comment}" }
                             }
-                            if wide {
+                            if wide && !in_file {
                                 button {
                                     class: if shown { "icon-button tiny" } else { "icon-button tiny off" },
                                     title: if shown { "Hide the note: keep the number only" } else { "Show the note beside the text" },
@@ -758,7 +800,8 @@ pub fn QuoteRows(agent: AgentId, quotes: Vec<Quote>, wide: bool) -> Element {
                                     Icon { kind: if shown { IconKind::Eye } else { IconKind::EyeOff }, size: 13 }
                                 }
                             }
-                            EditButton { agent, id }
+                            // The field of a file's quote opens in the file.
+                            EditButton { agent, id, file }
                             RemoveButton { agent, id }
                         }
                     }
@@ -772,7 +815,7 @@ pub fn QuoteRows(agent: AgentId, quotes: Vec<Quote>, wide: bool) -> Element {
 mod tests {
     use std::collections::BTreeSet;
 
-    use cockpit_app::state::quotes::QuoteAnchor;
+    use cockpit_app::state::quotes::{QuoteAnchor, QuotePlace};
     use cockpit_app::state::{Utf16Offset, state_with, summary};
     use cockpit_protocol::{AgentStatus, ItemId};
 
@@ -780,11 +823,11 @@ mod tests {
 
     fn passage(item: u32, text: &str) -> Passage {
         Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(item),
                 start: Utf16Offset::new(4),
                 end: Utf16Offset::new(4 + text.len()),
-            },
+            }),
             raw: text.to_owned(),
             text: text.to_owned(),
             code: false,
@@ -855,7 +898,7 @@ mod tests {
             editing.editor,
             Some(EditorPlace {
                 quote: id,
-                anchor: passage(3, "kept").anchor,
+                anchor: passage(3, "kept").anchor.chat().unwrap(),
                 raw: "kept".to_owned(),
             })
         );

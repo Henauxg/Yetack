@@ -726,6 +726,16 @@ html.splitting * {
   color: var(--text);
 }
 
+/* Holds the file's body and, over it, what quotes it. */
+.file-stage {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
 .file-body {
   flex: 1 1 auto;
   min-height: 0;

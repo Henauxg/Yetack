@@ -2395,7 +2395,7 @@ pub fn use_call_detail(cockpit: Cockpit) {
                 draft
                     .quotes
                     .iter()
-                    .map(|quote| (*agent, quote.passage.anchor.item))
+                    .filter_map(|quote| Some((*agent, quote.passage.anchor.chat()?.item)))
             })
             .collect()
     });

@@ -149,13 +149,13 @@ pub fn Button(
 /// How long a copy button says it copied.
 const COPIED: Duration = Duration::from_millis(1500);
 
-/// Whether the text was just copied, and what copies it.
-pub fn use_copy(text: String) -> (bool, Callback<()>) {
+/// Whether `text`'s answer was just copied, and what copies it. `None` copies nothing.
+pub fn use_copy(mut text: impl FnMut() -> Option<String> + 'static) -> (bool, Callback<()>) {
     let platform: Platform = use_context();
     let mut copies = use_signal(|| 0_u32);
     let mut copied = use_signal(|| false);
     let copy = use_callback(move |()| {
-        if !platform.copy(text.clone()) {
+        if !text().is_some_and(|text| platform.copy(text)) {
             return;
         }
         copied.set(true);
@@ -174,7 +174,7 @@ pub fn use_copy(text: String) -> (bool, Callback<()>) {
 
 #[component]
 pub fn CopyButton(text: String) -> Element {
-    let (copied, copy) = use_copy(text);
+    let (copied, copy) = use_copy(move || Some(text.clone()));
     rsx! {
         Button { kind: ButtonKind::Primary, grow: true, onclick: move |()| copy.call(()),
             Icon { kind: if copied { IconKind::Check } else { IconKind::Copy }, size: 18 }
@@ -186,7 +186,8 @@ pub fn CopyButton(text: String) -> Element {
 /// A command, whole, and its copy button.
 #[component]
 pub fn CommandBox(command: String) -> Element {
-    let (copied, copy) = use_copy(command.clone());
+    let text = command.clone();
+    let (copied, copy) = use_copy(move || Some(text.clone()));
     rsx! {
         div { class: "command-box",
             code { class: "c", "{command}" }

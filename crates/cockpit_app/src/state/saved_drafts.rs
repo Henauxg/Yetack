@@ -73,7 +73,7 @@ mod tests {
     use cockpit_protocol::{Base64, Image, ImageMediaType, ItemId};
 
     use super::*;
-    use crate::state::quotes::QuoteAnchor;
+    use crate::state::quotes::{QuoteAnchor, QuotePlace};
     use crate::state::utf16_offset::Utf16Offset;
 
     fn agent() -> AgentId {
@@ -82,11 +82,11 @@ mod tests {
 
     fn passage(item: u32) -> Passage {
         Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(item),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "tide".to_owned(),
             text: "tide".to_owned(),
             code: false,

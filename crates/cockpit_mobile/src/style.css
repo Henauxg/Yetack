@@ -3584,6 +3584,59 @@ button.option-row:enabled:active {
   font-weight: 600;
 }
 
+/* Over a file, whose own box scrolls under it. */
+.file-stage {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.file-quote-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* At the right of the screen, wherever the line ends and however far it is scrolled. */
+.file-pins {
+  position: sticky;
+  right: 5px;
+  z-index: 1;
+  flex: none;
+  align-self: flex-start;
+  display: flex;
+  justify-content: flex-end;
+  gap: 3px;
+  width: 0;
+  padding-top: 1px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.quote-number.file-pin {
+  position: relative;
+  width: 17px;
+  height: 17px;
+  font-size: 10.5px;
+  animation: pin-in var(--motion-in) var(--ease-out) backwards;
+  transition: transform var(--motion-hover) var(--ease);
+}
+.quote-number.file-pin::after {
+  content: "";
+  position: absolute;
+  inset: -8px -5px -8px -14px;
+}
+.quote-number.file-pin:active {
+  transform: scale(var(--press-scale));
+}
+@keyframes pin-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
 /* The composer folds away while the comment field has its place. */
 .composer-dock {
   flex: none;
@@ -4388,6 +4441,24 @@ button.option-row:enabled:active {
   white-space: pre-wrap;
 }
 
+/* A long press picks a line there. A removed line cannot be quoted, only copied. */
+.by-lines .diff-rows:not(.unnumbered) .diff-row:not(.removed) {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.code-lines ::selection {
+  background: rgba(45, 212, 191, 0.4);
+}
+.code-lines .diff-row.quoted {
+  --row-tint: rgba(45, 212, 191, 0.11);
+}
+.code-lines .diff-row.picked {
+  --row-tint: rgba(45, 212, 191, 0.26);
+}
+.diff-row.picked .line-number {
+  color: var(--teal);
+}
+
 /* It stays in place while the text scrolls sideways under it, on an opaque color. */
 .line-gutter {
   position: sticky;
@@ -4560,6 +4631,32 @@ button.option-row:enabled:active {
   padding: 0 4px 0 16px;
   color: var(--dim);
   font-size: 12.5px;
+}
+/* The foot folds away while the comment field has its place. */
+.foot-dock {
+  flex: none;
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--motion-in) var(--ease-out);
+}
+.foot-dock.away {
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--motion-out) var(--ease-in);
+}
+.foot-clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.pick-foot {
+  gap: 2px;
+  padding-inline: 4px 12px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+.pick-foot .foot-words {
+  color: var(--text);
+  font-size: 14px;
+  white-space: nowrap;
 }
 .foot-words {
   flex: 1 1 auto;

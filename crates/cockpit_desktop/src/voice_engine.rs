@@ -941,18 +941,18 @@ mod tests {
     #[test]
     fn a_comment_out_of_sight_takes_the_text_at_its_end() {
         use cockpit_app::state::Utf16Offset;
-        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor};
+        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
         use cockpit_protocol::ItemId;
 
         let agent = AgentId::new(2);
         let mut drafts = Drafts::default();
         append_to_comment(&mut drafts, "Nothing is open");
         let passage = Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(1),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(5),
-            },
+            }),
             raw: "lexer".to_owned(),
             text: "lexer".to_owned(),
             code: false,

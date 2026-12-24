@@ -15,6 +15,7 @@ mod chat_scroll;
 mod composer;
 mod exited_bar;
 mod file;
+mod file_quotes;
 mod files;
 mod folder_page;
 mod growing;

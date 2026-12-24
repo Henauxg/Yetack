@@ -37,6 +37,7 @@ use crate::ui::file_git::{
 };
 use crate::ui::file_list::FileListButton;
 use crate::ui::file_lookup::{IgnoredChoices, NotFoundCard};
+use crate::ui::file_quotes::FileQuotes;
 use crate::ui::find::FileFindBox;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;
@@ -49,6 +50,15 @@ use crate::ui::terminal_pane::{
 };
 use crate::ui::zoom::{ZoomImage, ZoomKey};
 use crate::{bridge, browser, page_files};
+
+/// The id of the element that scrolls the file of `dock`. Two docks can show in one window.
+fn body_id(dock: Dock) -> String {
+    match dock {
+        Dock::Side => "file-body-side".to_owned(),
+        Dock::Bottom => "file-body-bottom".to_owned(),
+        Dock::Window(_) => "file-body-window".to_owned(),
+    }
+}
 
 /// The id of the tab `dock` shows, a file's or a terminal's, which keeps it in view in a long row
 /// of tabs.
@@ -418,6 +428,11 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
         Loadable::Loaded(FileRead::Text { text, .. }) => Some(text.clone()),
         _ => None,
     };
+    // A rendered page and the change of another commit have no lines of the file as it is now.
+    let quoted_text = copied_text
+        .clone()
+        .filter(|_| !preview && commit_change.is_none());
+    let body_id = body_id(dock);
     let page_text = copied_text
         .as_ref()
         .filter(|_| page_copy::is_page(&full))
@@ -488,84 +503,99 @@ pub fn FileShown(agent: AgentId, dock: Dock) -> Element {
         div { class: "file-find-anchor",
             FileFindBox { agent, open: find_open }
         }
-        div {
-            class: "{FILE_BODY_CLASS} {body_layout}",
-            // Focusable, so that after a click in the text End and Home scroll it.
-            tabindex: -1,
-            if let Some(from) = moved_from.as_ref().filter(|_| read_found) {
-                p { class: "file-note", {file_content::moved_note(from)} }
+        div { class: "file-stage",
+            div {
+                id: "{body_id}",
+                class: "{FILE_BODY_CLASS} {body_layout}",
+                // Focusable, so that after a click in the text End and Home scroll it.
+                tabindex: -1,
+                if let Some(from) = moved_from.as_ref().filter(|_| read_found) {
+                    p { class: "file-note", {file_content::moved_note(from)} }
+                }
+                match text {
+                    Loadable::NotRequested | Loadable::Loading => rsx! {
+                        div { class: FILE_LOADING_CLASS, aria_hidden: true,
+                            for (index, width) in LOADING_LINE_WIDTHS.iter().enumerate() {
+                                div { key: "{index}", class: "skeleton skeleton-line", style: "width: {width}%" }
+                            }
+                        }
+                    },
+                    Loadable::Failed(error) => match PdfSource::unread(&full, on_this_computer) {
+                        Some(source) => rsx! {
+                            PdfCard {
+                                path: full.clone(),
+                                details: "PDF · not sent by the daemon".to_owned(),
+                                note: Some(format::sentence(&error)),
+                                source,
+                            }
+                        },
+                        None => rsx! {
+                            p { class: "file-note", {file_content::unread_note(&error)} }
+                        },
+                    },
+                    Loadable::Loaded(FileRead::Missing(sentence)) => rsx! {
+                        p { class: "file-note", {file_content::missing_note(&sentence, looked_where_moved)} }
+                    },
+                    Loadable::Loaded(FileRead::Choices(matches)) => rsx! {
+                        FileChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, line: view.line, moved: looked_where_moved }
+                    },
+                    Loadable::Loaded(FileRead::IgnoredChoices { matches, cut_short }) => rsx! {
+                        IgnoredChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, cut_short, line: view.line }
+                    },
+                    Loadable::Loaded(FileRead::NotFound(not_found)) => rsx! {
+                        NotFoundCard { agent, folder: folder.clone(), path: view.path.clone(), not_found }
+                    },
+                    Loadable::Loaded(FileRead::Text { .. }) if commit_change.is_some() => rsx! {
+                        CommitChange {
+                            agent,
+                            shown: commit_change.clone().unwrap_or_default(),
+                            language_path: view.path.clone(),
+                            github: github.clone(),
+                        }
+                    },
+                    Loadable::Loaded(FileRead::Text { text, .. }) if preview => rsx! {
+                        FilePreview { agent, folder: folder.clone(), path: view.path.clone(), text }
+                    },
+                    Loadable::Loaded(FileRead::Text { text, edits }) => rsx! {
+                        FileContent {
+                            agent,
+                            path: view.path.clone(),
+                            text,
+                            mode,
+                            line: view.line,
+                            edits,
+                            changed,
+                            update,
+                            base: base.clone(),
+                            blame: blame.clone(),
+                            github: blame_github.clone(),
+                        }
+                    },
+                    Loadable::Loaded(FileRead::Pdf(bytes)) => rsx! {
+                        PdfFile { path: full.clone(), bytes, on_this_computer }
+                    },
+                    Loadable::Loaded(FileRead::Image(image)) => rsx! {
+                        div { class: "file-image",
+                            ZoomImage {
+                                image: Arc::new(image),
+                                alt: full.clone(),
+                                kept: ZoomKey { agent, path: view.path.clone() },
+                            }
+                        }
+                    },
+                }
             }
-            match text {
-                Loadable::NotRequested | Loadable::Loading => rsx! {
-                    div { class: FILE_LOADING_CLASS, aria_hidden: true,
-                        for (index, width) in LOADING_LINE_WIDTHS.iter().enumerate() {
-                            div { key: "{index}", class: "skeleton skeleton-line", style: "width: {width}%" }
-                        }
-                    }
-                },
-                Loadable::Failed(error) => match PdfSource::unread(&full, on_this_computer) {
-                    Some(source) => rsx! {
-                        PdfCard {
-                            path: full.clone(),
-                            details: "PDF · not sent by the daemon".to_owned(),
-                            note: Some(format::sentence(&error)),
-                            source,
-                        }
-                    },
-                    None => rsx! {
-                        p { class: "file-note", {file_content::unread_note(&error)} }
-                    },
-                },
-                Loadable::Loaded(FileRead::Missing(sentence)) => rsx! {
-                    p { class: "file-note", {file_content::missing_note(&sentence, looked_where_moved)} }
-                },
-                Loadable::Loaded(FileRead::Choices(matches)) => rsx! {
-                    FileChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, line: view.line, moved: looked_where_moved }
-                },
-                Loadable::Loaded(FileRead::IgnoredChoices { matches, cut_short }) => rsx! {
-                    IgnoredChoices { agent, folder: folder.clone(), name: view.path.clone(), matches, cut_short, line: view.line }
-                },
-                Loadable::Loaded(FileRead::NotFound(not_found)) => rsx! {
-                    NotFoundCard { agent, folder: folder.clone(), path: view.path.clone(), not_found }
-                },
-                Loadable::Loaded(FileRead::Text { .. }) if commit_change.is_some() => rsx! {
-                    CommitChange {
-                        agent,
-                        shown: commit_change.clone().unwrap_or_default(),
-                        language_path: view.path.clone(),
-                        github: github.clone(),
-                    }
-                },
-                Loadable::Loaded(FileRead::Text { text, .. }) if preview => rsx! {
-                    FilePreview { agent, folder: folder.clone(), path: view.path.clone(), text }
-                },
-                Loadable::Loaded(FileRead::Text { text, edits }) => rsx! {
-                    FileContent {
-                        agent,
-                        path: view.path.clone(),
-                        text,
-                        mode,
-                        line: view.line,
-                        edits,
-                        changed,
-                        update,
-                        base: base.clone(),
-                        blame: blame.clone(),
-                        github: blame_github.clone(),
-                    }
-                },
-                Loadable::Loaded(FileRead::Pdf(bytes)) => rsx! {
-                    PdfFile { path: full.clone(), bytes, on_this_computer }
-                },
-                Loadable::Loaded(FileRead::Image(image)) => rsx! {
-                    div { class: "file-image",
-                        ZoomImage {
-                            image: Arc::new(image),
-                            alt: full.clone(),
-                            kept: ZoomKey { agent, path: view.path.clone() },
-                        }
-                    }
-                },
+            if let Some(text) = quoted_text {
+                // Keyed: another agent, file or mode starts with nothing picked, and a reply goes to
+                // the agent shown.
+                FileQuotes {
+                    key: "{agent.get()} {full} {mode:?}",
+                    agent,
+                    dock,
+                    path: view.path.clone(),
+                    text,
+                    body: body_id.clone(),
+                }
             }
         }
         FileFoot { agent, note, freshness }

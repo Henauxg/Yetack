@@ -129,7 +129,7 @@ pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
         WaitingMessages { agent }
         ExitedBarView { agent }
         MoveBar { agent }
-        QuoteField { agent }
+        QuoteField { agent, file: None }
         Composer { agent }
     }
 }

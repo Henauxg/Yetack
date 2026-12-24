@@ -1828,7 +1828,7 @@ mod tests {
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
     use crate::state::folder_field::{self, FieldOwner};
     use crate::state::pages::Page;
-    use crate::state::quotes::{self, Passage, QuoteAnchor};
+    use crate::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
     use crate::state::ui_state::{Block, FileView};
     use crate::state::utf16_offset::Utf16Offset;
 
@@ -2846,11 +2846,11 @@ mod tests {
             &mut quoted,
             agent,
             Passage {
-                anchor: QuoteAnchor {
+                anchor: QuotePlace::Chat(QuoteAnchor {
                     item: ItemId::new(4),
                     start: Utf16Offset::new(0),
                     end: Utf16Offset::new(5),
-                },
+                }),
                 raw: "cache".to_owned(),
                 text: "cache".to_owned(),
                 code: false,

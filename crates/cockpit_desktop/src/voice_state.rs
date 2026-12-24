@@ -1022,14 +1022,14 @@ mod tests {
     /// Opens the comment field for `agent` on a passage, and returns its opening.
     fn open_comment(drafts: &mut Drafts, agent: AgentId) -> Opening {
         use cockpit_app::state::Utf16Offset;
-        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor};
+        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
 
         let passage = Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(7),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "lexer".to_owned(),
             text: "lexer".to_owned(),
             code: false,

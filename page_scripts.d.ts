@@ -180,6 +180,33 @@ declare function zoomDragged(
   frame: ZoomFrame,
 ): Zoom;
 
+/**
+ * `cockpit_app`'s `state/file_quotes/selected_words.js`: what a selection in a file view quotes, in
+ * front of both apps' file scripts.
+ */
+declare function selectedWords(
+  rows: { line: number | null; text: string }[],
+  start: number,
+  end: number,
+): { first: number; last: number; start: number; end: number; text: string } | null;
+declare function fileRowOf(scroll: Element, node: Node): HTMLElement | null;
+declare function fileLineOf(row: Element | null): number | null;
+declare function fileTextOf(row: Element): Element | null;
+declare function fileSelection(scroll: Element): {
+  range: Range;
+  text: string;
+  quote: ReturnType<typeof selectedWords>;
+} | null;
+
+/** The mobile app's `ui/selection_menu.js`, in front of `ui/quotes.js` and `ui/file_quotes.js`. */
+declare function placeSelectionMenu(
+  menu: HTMLElement,
+  layer: DOMRect,
+  view: DOMRect,
+  lines: DOMRect[],
+): void;
+declare function linesOf(range: Range): DOMRect[];
+
 /** The mobile app's `ui/quote_text.js`, in front of `ui/quotes.js`. */
 declare function nearestPlace(text: string, raw: string, start: number): number;
 type PackedText = { packed: string; offsets: number[] };

@@ -100,7 +100,7 @@ fn GitRows(agent: AgentId, branch: MenuBranch) -> Element {
         ..
     } = branch;
     let detached = name.is_none();
-    let (copied, copy) = use_copy(name.unwrap_or_default());
+    let (copied, copy) = use_copy(move || name.clone());
     let on_github = github.is_some();
     rsx! {
         ChoiceRow {

@@ -35,6 +35,7 @@ pub mod file_edits;
 pub mod file_list;
 pub mod file_lookup;
 pub mod file_names;
+pub mod file_quotes;
 pub mod file_reread;
 pub mod file_tree;
 pub mod find;

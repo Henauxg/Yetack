@@ -17,6 +17,7 @@ mod demo;
 mod demo_close;
 mod demo_move;
 mod demo_new_agent;
+mod file_pick;
 mod file_view;
 mod files_view;
 mod key;

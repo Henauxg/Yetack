@@ -7,6 +7,7 @@
 //! which leaves the chat's elements as Dioxus rendered them.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use cockpit_app::state::quotes::{self, Passage};
@@ -24,10 +25,14 @@ use crate::quotes_view::{self, CommentField, Mark, QuoteRow};
 
 /// Waits for its settings, then for the marks to draw, at each change. `false` ends it. Its logic
 /// that needs no page comes first, in a file of its own that `deno test` can load.
-const SCRIPT: &str = concat!(include_str!("quote_text.js"), include_str!("quotes.js"));
+const SCRIPT: &str = concat!(
+    include_str!("quote_text.js"),
+    include_str!("selection_menu.js"),
+    include_str!("quotes.js")
+);
 
 /// How long, in milliseconds, a selection rests before its menu shows.
-const SETTLE_MS: u16 = 180;
+pub const SETTLE_MS: u16 = 180;
 
 #[derive(Serialize)]
 struct Settings {
@@ -162,11 +167,19 @@ fn Pin(agent: AgentId, mark: Option<Mark>) -> Element {
     }
 }
 
-/// The comment field, which takes the composer's place while it is open.
+/// The comment field, which takes the place of the composer, or of a file's foot, while it is open.
+/// `file`: only on a passage of this file.
 #[component]
-pub fn QuoteField(agent: AgentId) -> Element {
+pub fn QuoteField(agent: AgentId, file: Option<PathBuf>) -> Element {
     let phone: Phone = use_context();
-    let field = use_memo(move || quotes_view::field(&phone.drafts.read(), agent));
+    let field = use_memo(use_reactive!(|file| {
+        let drafts = phone.drafts.read();
+        if file.is_some() {
+            quotes_view::field(&drafts, agent).filter(|field| field.file == file)
+        } else {
+            quotes_view::field_in_chat(&drafts, &phone.phone.read().screens, agent)
+        }
+    }));
     // A field left open shows at once with its page, and leaves the keyboard closed.
     let kept = use_hook(|| field.peek().as_ref().map(|field| field.opening));
     let Some(shown) = use_presence(field()) else {
@@ -376,6 +389,8 @@ mod tests {
             start: Utf16Offset::new(0),
             end: Utf16Offset::new(4),
         };
-        assert!(matches!(reply.unwrap(), MenuPress::Reply { passage } if passage.anchor == anchor));
+        assert!(
+            matches!(reply.unwrap(), MenuPress::Reply { passage } if passage.anchor.chat() == Some(anchor))
+        );
     }
 }

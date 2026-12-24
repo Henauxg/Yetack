@@ -24,6 +24,29 @@
   pointer-events: none;
 }
 
+/* Under the file's find box. */
+.file-quote-layer {
+  z-index: 2;
+}
+
+/* The lines of a file that a message quotes, and the ones picked by their numbers. */
+.file-body .diff-row[data-quoted] {
+  --row-tint: rgba(45, 212, 191, 0.11);
+}
+
+.file-body .diff-row[data-picked] {
+  --row-tint: rgba(45, 212, 191, 0.26);
+}
+
+.file-body .diff-row[data-line] .line-gutter {
+  cursor: pointer;
+}
+
+.file-body .diff-row[data-line] .line-gutter:hover .line-number,
+.file-body .diff-row[data-picked] .line-number {
+  color: var(--teal);
+}
+
 .quote-links {
   position: absolute;
   inset: 0;

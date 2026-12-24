@@ -6199,11 +6199,11 @@ mod tests {
         let mut state = state(AgentStatus::Idle);
         let mut drafts = Drafts::default();
         let passage = |item: u32, text: &str| quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(item),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::end_of(text),
-            },
+            }),
             raw: text.to_owned(),
             text: text.to_owned(),
             code: false,
