@@ -144,7 +144,7 @@ test-js:
 # Checks the shell scripts in contrib/, and the ones the app runs on a server.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/mockup-stylesheet.sh contrib/android/build-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/mockup-stylesheet.sh contrib/android/build-apk.sh contrib/android/github-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
@@ -292,6 +292,13 @@ mobile *args:
 [unix]
 mobile-apk *abis:
     contrib/android/build-apk.sh {{abis}}
+
+# Needs gh, java and the Android SDK's build tools: see the script. The branch must be pushed.
+# PowerShell finds no `sh` on most Windows computers, and git runs an alias with the one it ships.
+
+# Builds the mobile app's debug APK on GitHub, and signs it with this computer's debug key.
+mobile-apk-github *abis:
+    @git -c alias.sh=!sh sh contrib/android/github-apk.sh {{abis}}
 
 # Needs Xvfb, openbox, wmctrl, xdotool and ImageMagick: see the script.
 

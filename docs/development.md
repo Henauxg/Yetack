@@ -65,6 +65,7 @@ cargo test -p cockpit_mobile --features app -- --ignored   # needs sshd and ssh-
 - `just mobile` opens the app in a window of a phone's size, with the libraries the desktop app needs. `just mobile --demo` shows made-up servers and agents, and `just mobile --demo machines` opens another scene: `src/demo.rs` lists them. `just mobile --data <folder>` keeps the app's files in that folder.
 - `just mobile-screenshots` takes a picture of each scene under Xvfb, in `target/mobile-screenshots/`.
 - `just mobile-apk` builds the debug APK, `target/android/yetack-mobile-debug.apk`. [contrib/android/build-apk.sh](../contrib/android/build-apk.sh) says what it needs.
+- `just mobile-apk-github` builds that APK on GitHub instead, from the current branch as it is pushed, and signs it here with this computer's debug key, which never leaves it. The phone can then install it over an app this computer signed before: `adb install -r <the APK it names>`. Uninstalling the app first would delete its SSH key and its servers. [contrib/android/github-apk.sh](../contrib/android/github-apk.sh) says what it needs.
 
 To check the Android code without an APK, give `ring`'s build the NDK's compiler, `<llvm>` being `toolchains/llvm/prebuilt/linux-x86_64/bin` in the NDK:
 
@@ -78,7 +79,7 @@ AR_aarch64_linux_android=<llvm>/llvm-ar \
 
 CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request, and a newer push to the same branch cancels the older one's run.
 It runs plain cargo, without Nix, on Linux and on Windows: it lints and tests the workspace and the mobile app's window.
-Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. That APK is thrown away: each run signs with a new key, and Android updates an app only when the key stays the same.
+Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
 Its Windows job is the only real Windows test.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
 The Release check (`.github/workflows/release-check.yml`) builds what only a release needs, and runs only when started by hand, before each release ([releasing.md](./releasing.md)): it puts the Linux app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there, and it builds the Windows zip and app with the Release Windows workflow, as the release does.
