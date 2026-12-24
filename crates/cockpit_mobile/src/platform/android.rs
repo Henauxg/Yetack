@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dioxus::LaunchBuilder;
-use jni::objects::{GlobalRef, JObject, JThrowable, JValue};
-use jni::{JNIEnv, JavaVM};
+use jni::errors::Error;
+use jni::objects::{JObject, JString, JThrowable, JValue};
+use jni::refs::Global;
+use jni::vm::AttachConfig;
+use jni::{Env, JavaVM, jni_sig, jni_str};
 
 use cockpit_app::render;
 
@@ -16,7 +19,7 @@ use crate::startup::Startup;
 use crate::ui;
 
 /// The local references a call may make: a few dozen at most.
-const LOCAL_REFERENCES: i32 = 64;
+const LOCAL_REFERENCES: usize = 64;
 
 /// The name Android's clipboard gives the copied text.
 const CLIP_LABEL: &str = "Yetack";
@@ -33,13 +36,13 @@ const REOPENS_PAGE_VAR: &str = "YETACK_REOPENS_PAGE";
 /// The Java machine, and the app's context in it.
 pub struct Android {
     vm: JavaVM,
-    context: GlobalRef,
+    context: Global<JObject<'static>>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum JavaError {
     #[error("a Java call failed")]
-    Jni(#[from] jni::errors::Error),
+    Jni(#[from] Error),
     /// The exception, as its `toString` says it.
     #[error("{0}")]
     Exception(String),
@@ -48,46 +51,84 @@ pub enum JavaError {
 impl JavaError {
     /// `error`, with the exception that caused it. It clears the exception, so that the thread can
     /// call Java again.
-    pub fn take(env: &mut JNIEnv<'_>, error: Self) -> Self {
-        let Ok(thrown) = env.exception_occurred() else {
-            return error;
-        };
-        if thrown.is_null() {
-            return error;
+    pub fn take(env: &mut Env<'_>, error: Self) -> Self {
+        if let Some(thrown) = env.exception_occurred() {
+            // Reading the exception calls Java, which a waiting exception forbids.
+            env.exception_clear();
+            return Self::read(env, &thrown).unwrap_or(error);
         }
-        // Reading the exception calls Java, which a waiting exception forbids.
-        if env.exception_clear().is_err() {
-            return error;
-        }
-        match text_of(env, &thrown) {
-            Ok(text) => Self::Exception(text),
-            Err(_) => {
-                // `toString` threw in turn.
-                let _ = env.exception_clear();
-                error
+        // jni cleared the exceptions of its own calls, and keeps some of them in the error.
+        let text = match &error {
+            Self::Jni(
+                Error::NoClassDefFound {
+                    cause: Some(thrown),
+                    ..
+                }
+                | Error::LinkageError {
+                    cause: Some(thrown),
+                    ..
+                }
+                | Error::ExceptionInInitializer {
+                    exception: Some(thrown),
+                },
+            ) => Self::read(env, thrown),
+            Self::Jni(missing @ (Error::MethodNotFound { .. } | Error::FieldNotFound { .. })) => {
+                Some(Self::Exception(missing.to_string()))
             }
-        }
+            _ => None,
+        };
+        text.unwrap_or(error)
+    }
+
+    /// The exception in words. `None` when its `toString` throws in turn.
+    fn read(env: &mut Env<'_>, thrown: &JThrowable<'_>) -> Option<Self> {
+        let text = text_of(env, thrown);
+        env.exception_clear();
+        text.ok().map(Self::Exception)
     }
 }
 
-fn text_of(env: &mut JNIEnv<'_>, thrown: &JThrowable<'_>) -> Result<String, JavaError> {
+fn text_of(env: &mut Env<'_>, object: &JObject<'_>) -> Result<String, JavaError> {
     let text = env
-        .call_method(thrown, "toString", "()Ljava/lang/String;", &[])?
+        .call_method(
+            object,
+            jni_str!("toString"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
         .l()?;
-    Ok(env.get_string(&text.into())?.into())
+    string(env, text)
+}
+
+/// The text of `text`, a Java string.
+fn string(env: &Env<'_>, text: JObject<'_>) -> Result<String, JavaError> {
+    Ok(env.cast_local::<JString>(text)?.try_to_string(env)?)
+}
+
+/// Runs `call` on this thread, in a frame of its own that frees its local references. A thread that
+/// this attaches to the Java machine is detached at the end.
+fn attached<T>(
+    vm: &JavaVM,
+    call: impl FnOnce(&mut Env<'_>) -> Result<T, JavaError>,
+) -> Result<T, JavaError> {
+    vm.attach_current_thread_with_config(
+        || AttachConfig::new().scoped(/* scoped */ true),
+        Some(LOCAL_REFERENCES),
+        |env| call(env).map_err(|error| JavaError::take(env, error)),
+    )
 }
 
 /// The system's clipboard.
 fn clipboard<'local>(
-    env: &mut JNIEnv<'local>,
+    env: &mut Env<'local>,
     context: &JObject<'_>,
 ) -> Result<JObject<'local>, JavaError> {
     let service = env.new_string("clipboard")?;
     Ok(env
         .call_method(
             context,
-            "getSystemService",
-            "(Ljava/lang/String;)Ljava/lang/Object;",
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
             &[JValue::Object(&service)],
         )?
         .l()?)
@@ -99,23 +140,24 @@ impl Android {
         let current = ndk_context::android_context();
         // SAFETY: tao sets the pointer to the process's Java machine before it runs `main`, and
         // the machine lasts as long as the process.
-        let vm = unsafe { JavaVM::from_raw(current.vm().cast()) }?;
-        let context = {
-            let mut env = vm.attach_current_thread()?;
+        let vm = unsafe { JavaVM::from_raw(current.vm().cast()) };
+        let context = attached(&vm, |env| {
+            let activity = current.context().cast();
             // SAFETY: tao sets the pointer to a global reference to the activity, which it holds
-            // while the activity lives. It is read here only, as `main` starts.
-            let activity = unsafe { JObject::from_raw(current.context().cast()) };
+            // while the activity lives. It is read here only, as `main` starts, and the cast
+            // borrows it: dropping the cast leaves tao's reference as it is.
+            let activity = unsafe { env.as_cast_raw::<Global<JObject>>(&activity) }?;
             // The application outlives the activity.
             let application = env
                 .call_method(
                     &activity,
-                    "getApplicationContext",
-                    "()Landroid/content/Context;",
+                    jni_str!("getApplicationContext"),
+                    jni_sig!("()Landroid/content/Context;"),
                     &[],
                 )?
                 .l()?;
-            env.new_global_ref(application)?
-        };
+            Ok(env.new_global_ref(application)?)
+        })?;
         Ok(Self { vm, context })
     }
 
@@ -123,25 +165,31 @@ impl Android {
     /// does not outlive it.
     pub fn call<T>(
         &self,
-        call: impl FnOnce(&mut JNIEnv<'_>, &JObject<'_>) -> Result<T, JavaError>,
+        call: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> Result<T, JavaError>,
     ) -> Result<T, JavaError> {
-        let mut env = self.vm.attach_current_thread()?;
-        env.with_local_frame(LOCAL_REFERENCES, |env| {
-            call(env, self.context.as_obj()).map_err(|error| JavaError::take(env, error))
-        })
+        attached(&self.vm, |env| call(env, &self.context))
     }
 
     /// The folder of the app's files, which no other app reads.
     fn files_folder(&self) -> Result<PathBuf, JavaError> {
         self.call(|env, context| {
             let folder = env
-                .call_method(context, "getFilesDir", "()Ljava/io/File;", &[])?
+                .call_method(
+                    context,
+                    jni_str!("getFilesDir"),
+                    jni_sig!("()Ljava/io/File;"),
+                    &[],
+                )?
                 .l()?;
             let path = env
-                .call_method(&folder, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+                .call_method(
+                    &folder,
+                    jni_str!("getAbsolutePath"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
                 .l()?;
-            let path: String = env.get_string(&path.into())?.into();
-            Ok(PathBuf::from(path))
+            Ok(PathBuf::from(string(env, path)?))
         })
     }
 
@@ -152,16 +200,16 @@ impl Android {
             let text = env.new_string(text)?;
             let clip = env
                 .call_static_method(
-                    "android/content/ClipData",
-                    "newPlainText",
-                    "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
+                    jni_str!("android/content/ClipData"),
+                    jni_str!("newPlainText"),
+                    jni_sig!("(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"),
                     &[JValue::Object(&label), JValue::Object(&text)],
                 )?
                 .l()?;
             env.call_method(
                 &clipboard,
-                "setPrimaryClip",
-                "(Landroid/content/ClipData;)V",
+                jni_str!("setPrimaryClip"),
+                jni_sig!("(Landroid/content/ClipData;)V"),
                 &[JValue::Object(&clip)],
             )?;
             Ok(())
@@ -176,37 +224,39 @@ impl Android {
             let clip = env
                 .call_method(
                     &clipboard,
-                    "getPrimaryClip",
-                    "()Landroid/content/ClipData;",
+                    jni_str!("getPrimaryClip"),
+                    jni_sig!("()Landroid/content/ClipData;"),
                     &[],
                 )?
                 .l()?;
-            if clip.is_null() || env.call_method(&clip, "getItemCount", "()I", &[])?.i()? == 0 {
+            if clip.is_null()
+                || env
+                    .call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
+                    .i()?
+                    == 0
+            {
                 return Ok(None);
             }
             let item = env
                 .call_method(
                     &clip,
-                    "getItemAt",
-                    "(I)Landroid/content/ClipData$Item;",
+                    jni_str!("getItemAt"),
+                    jni_sig!("(I)Landroid/content/ClipData$Item;"),
                     &[JValue::Int(0)],
                 )?
                 .l()?;
             let text = env
                 .call_method(
                     &item,
-                    "coerceToText",
-                    "(Landroid/content/Context;)Ljava/lang/CharSequence;",
+                    jni_str!("coerceToText"),
+                    jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
                     &[JValue::Object(context)],
                 )?
                 .l()?;
             if text.is_null() {
                 return Ok(None);
             }
-            let text = env
-                .call_method(&text, "toString", "()Ljava/lang/String;", &[])?
-                .l()?;
-            Ok(Some(env.get_string(&text.into())?.into()))
+            Ok(Some(text_of(env, &text)?))
         })
     }
 
@@ -215,35 +265,35 @@ impl Android {
             let url = env.new_string(url)?;
             let uri = env
                 .call_static_method(
-                    "android/net/Uri",
-                    "parse",
-                    "(Ljava/lang/String;)Landroid/net/Uri;",
+                    jni_str!("android/net/Uri"),
+                    jni_str!("parse"),
+                    jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
                     &[JValue::Object(&url)],
                 )?
                 .l()?;
             let action = env.new_string(ACTION_VIEW)?;
             let intent = env.new_object(
-                "android/content/Intent",
-                "(Ljava/lang/String;Landroid/net/Uri;)V",
+                jni_str!("android/content/Intent"),
+                jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
                 &[JValue::Object(&action), JValue::Object(&uri)],
             )?;
             let category = env.new_string(CATEGORY_BROWSABLE)?;
             env.call_method(
                 &intent,
-                "addCategory",
-                "(Ljava/lang/String;)Landroid/content/Intent;",
+                jni_str!("addCategory"),
+                jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
                 &[JValue::Object(&category)],
             )?;
             env.call_method(
                 &intent,
-                "addFlags",
-                "(I)Landroid/content/Intent;",
+                jni_str!("addFlags"),
+                jni_sig!("(I)Landroid/content/Intent;"),
                 &[JValue::Int(FLAG_ACTIVITY_NEW_TASK)],
             )?;
             env.call_method(
                 context,
-                "startActivity",
-                "(Landroid/content/Intent;)V",
+                jni_str!("startActivity"),
+                jni_sig!("(Landroid/content/Intent;)V"),
                 &[JValue::Object(&intent)],
             )?;
             Ok(())
