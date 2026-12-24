@@ -46,9 +46,11 @@ The main checkout stays on a clean `main`. Use it only to merge finished branche
   The trust model they review against is in docs/architecture.md, "Security".
 - `/implement` builds an agreed plan and has the first two review it.
   With `auto`, it merges and pushes too when nothing is left to decide.
+  `/implement-status` shows how far it got.
 - The skills are in `.claude/skills/<name>/SKILL.md`. An agent without skills reads that file and follows it: `/review fix` means the `review` skill with the argument `fix`.
-- `docs/standards/rust/` and these four skills are copies from [rust-standard](https://github.com/Henauxg/rust-standard).
-  Make a change there first, then copy it here with `just update-standard <tag, branch or full commit hash>`.
+- `docs/standards/` and these five skills are copies from [dev-standards](https://github.com/Henauxg/dev-standards).
+  Make a change there first, then copy it here with `just update-standard`, which takes a tag, a branch or a full commit hash too.
+  `/implement-status` says when a newer version waits.
 - A commit message has a plain English subject in the imperative and a short body, with no `Co-Authored-By` or other trailer.
 - A code comment says only what the code cannot show.
 - The docs name files and modules, and describe behaviour. They name a type or a function only where a reader has to find it, never a field or a constant: those get renamed, and nothing catches the doc that names them. `just check-docs` checks that the files the docs name exist.

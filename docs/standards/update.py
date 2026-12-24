@@ -1,0 +1,174 @@
+"""Copies the standards and the skills of dev-standards into the project it runs in.
+
+    python update.py [ref]      copies a tag, a branch or a full commit hash (main without one)
+    python update.py --check    says in one line when main has a newer version
+
+`standards/` goes to `docs/standards/` and `skills/` to `.claude/skills/`. The copy is staged, for
+the user to commit. `docs/standards/dev-standards.json` keeps what was copied, so that the next
+update finds what the project changed since, and removes what dev-standards dropped.
+
+It needs git, Python 3.11 or later, and no package. SPDX-License-Identifier: MIT
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SOURCE = "https://github.com/Henauxg/dev-standards"
+MANIFEST = "docs/standards/dev-standards.json"
+FOLDERS = {"standards": "docs/standards", "skills": ".claude/skills"}
+CHECK_SECONDS = 10
+
+
+class UpdateError(Exception):
+    """A reason to stop, for the user."""
+
+
+def git(*args: str, stdin: str | None = None, timeout: float | None = None) -> str:
+    try:
+        done = subprocess.run(
+            ["git", *args],
+            input=stdin,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except FileNotFoundError as error:
+        raise UpdateError("git is not installed") from error
+    except subprocess.TimeoutExpired as error:
+        raise UpdateError(f"git {args[0]} took too long") from error
+    if done.returncode != 0:
+        raise UpdateError(done.stderr.strip() or f"git {args[0]} failed")
+    return done.stdout
+
+
+def files_of(commit: str) -> dict[str, list[str]]:
+    """Each file the project gets, as its path there, with its mode and its blob."""
+    files = {}
+    for entry in git("ls-tree", "-r", "-z", commit, "--", *FOLDERS).split("\0"):
+        if entry:
+            about, path = entry.split("\t", 1)
+            mode, _, blob = about.split()
+            folder, rest = path.split("/", 1)
+            files[f"{FOLDERS[folder]}/{rest}"] = [mode, blob]
+    if not files:
+        raise UpdateError(f"{commit} has no standards or skills")
+    return files
+
+
+def staged_files(places: list[str]) -> dict[str, list[str]]:
+    files = {}
+    for entry in git("ls-files", "-s", "-z", "--", *places).split("\0"):
+        if entry:
+            about, path = entry.split("\t", 1)
+            mode, blob, _ = about.split()
+            files[path] = [mode, blob]
+    return files
+
+
+def places_of(files: dict[str, list[str]]) -> list[str]:
+    """What the copy replaces whole: a skill's or a standard's folder, or a file beside them."""
+    folders = tuple(f"{folder}/" for folder in FOLDERS.values())
+    places = set()
+    for path in files:
+        folder = next((folder for folder in folders if path.startswith(folder)), None)
+        if folder is None:
+            raise UpdateError(f"{MANIFEST} names {path}, which is no copy")
+        places.add(folder + path.removeprefix(folder).split("/", 1)[0])
+    return sorted(places)
+
+
+def read_manifest() -> dict | None:
+    try:
+        return json.loads(Path(MANIFEST).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as error:
+        raise UpdateError(f"{MANIFEST} cannot be read: {error}") from error
+
+
+def update(source: str, ref: str, force: bool) -> str:
+    git("fetch", "-q", "--no-tags", source, ref)
+    commit = git("rev-parse", "FETCH_HEAD^{commit}").strip()
+    files = files_of(commit)
+    manifest = read_manifest()
+    copied = manifest["files"] if manifest else {}
+    places = places_of({**copied, **files})
+    if not force:
+        if changed := git("status", "--porcelain", "--", *places, MANIFEST).rstrip():
+            raise UpdateError(
+                f"These copies have uncommitted changes. Commit or restore them first:\n{changed}"
+            )
+        staged = staged_files(places)
+        if copied and staged != copied:
+            edited = {path for path, _ in _items(staged) ^ _items(copied)}
+            raise UpdateError(
+                "The project changed these copies, and an update would undo that. Make the change "
+                "in dev-standards, or pass --force to drop it:\n" + "\n".join(sorted(edited))
+            )
+    shown = git("log", "-1", "--format=%h (%s)", commit).strip()
+    if files == copied and staged_files(places) == files:
+        return f"Already the same as dev-standards {shown}."
+
+    git("rm", "-r", "-q", "-f", "--ignore-unmatch", "--", *places)
+    entries = "".join(f"{mode} {blob}\t{path}\n" for path, (mode, blob) in files.items())
+    git("update-index", "--add", "--index-info", stdin=entries)
+    git("checkout-index", "-f", "-z", "--stdin", stdin="\0".join(files))
+    text = json.dumps({"commit": commit, "files": files}, indent=2)
+    # A blob a line, for a short file with a readable diff.
+    for mode, blob in files.values():
+        text = text.replace(f'[\n      "{mode}",\n      "{blob}"\n    ]', f'["{mode}", "{blob}"]')
+    Path(MANIFEST).write_text(text + "\n", encoding="utf-8", newline="\n")
+    git("add", "--", MANIFEST)
+    return f"Copied dev-standards {shown}. Commit it."
+
+
+def _items(files: dict[str, list[str]]) -> set[tuple[str, tuple[str, ...]]]:
+    return {(path, tuple(about)) for path, about in files.items()}
+
+
+def check(source: str) -> str:
+    """The line that says main has something newer, or nothing."""
+    manifest = read_manifest()
+    if manifest is None:
+        return ""
+    found = git("ls-remote", source, "refs/heads/main", timeout=CHECK_SECONDS).split()
+    if not found:
+        raise UpdateError(f"{source} has no main branch")
+    if found[0] == manifest["commit"]:
+        return ""
+    # Other files of the repository change too: only the copied ones count.
+    fetch = ("fetch", "-q", "--no-tags", "--no-write-fetch-head")
+    git(*fetch, source, found[0], timeout=CHECK_SECONDS)
+    files = files_of(found[0])
+    changed = {path for path, _ in _items(files) ^ _items(manifest["files"])}
+    if not changed:
+        return ""
+    names = ", ".join(place.rsplit("/", 1)[-1] for place in places_of(dict.fromkeys(changed, [])))
+    return f"dev-standards has a newer version ({names}). Update: python docs/standards/update.py"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Copies dev-standards into this project, staged.")
+    parser.add_argument("ref", nargs="?", default="main", help="tag, branch or full commit hash")
+    parser.add_argument("--check", action="store_true", help="only say when main is newer")
+    parser.add_argument("--force", action="store_true", help="drop the project's own changes")
+    parser.add_argument("--source", default=SOURCE, help="another repository to copy from")
+    args = parser.parse_args()
+    try:
+        os.chdir(git("rev-parse", "--show-toplevel").strip())
+        said = check(args.source) if args.check else update(args.source, args.ref, args.force)
+    except UpdateError as error:
+        print(f"dev-standards: {error}", file=sys.stderr)
+        return 1
+    if said:
+        print(said)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

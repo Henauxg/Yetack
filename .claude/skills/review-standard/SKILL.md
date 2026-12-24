@@ -16,8 +16,8 @@ The standard is a folder that holds `README.md`, `organization.md`,
 `api_design.md`, `implementation.md`, `documentation.md`, `clippy.toml` and
 `rustfmt.toml`. Use the project's copy when it has one: its `AGENTS.md` or
 `CLAUDE.md` names it, or search the repository for `api_design.md`. Otherwise
-use the `standard/` folder that comes with this skill, at `../../standard/`
-from the skill's own folder. Below, `<standard>` is the folder's path.
+use the `standards/rust/` folder that comes with this skill, at
+`../../standards/rust/` from the skill's own folder. Below, `<standard>` is the folder's path.
 
 ## Arguments
 

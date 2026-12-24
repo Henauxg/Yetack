@@ -20,6 +20,31 @@ This skill takes a plan from agreed to merged: it builds it, has `/review` and
   build. Without it, the plan is what the user last agreed to in the
   conversation.
 
+## Keep the status
+
+`/implement-status` shows where the work stands, also in a later conversation,
+from what you record with the script in its folder,
+`.claude/skills/implement-status/status.py` in most projects. Run it with
+`python3`, or `python` where that is the name, from the plan's worktree:
+
+```sh
+python3 <script> start "<the plan, in a few words>"   # once its branch exists
+python3 <script> set implement done "4 of 4 points"
+python3 <script> set checks done "2 known failures"
+python3 <script> set review done "3 bugs fixed"
+python3 <script> set review-style done "nothing to fix"
+python3 <script> set merge waiting "waits for your answer"
+python3 <script> set merge done --branch <branch> --commit <the merge's hash>
+```
+
+- Record a step when it ends, once its work is committed: the script asks for
+  the checks and the reviews again when the code changes after them.
+- The states are `done`, `waiting` and `failed`, and `skip` for a step that does
+  not apply. A step that is partly done is `waiting` or `failed`, never `done`.
+- Each point of the plan that is missing is a step of its own, under its own
+  name, and so is another step that matters, such as a trial in the app.
+- The script follows the push and CI by itself.
+
 ## 1. Read how the project works
 
 Its `AGENTS.md`, `CLAUDE.md` or `CONTRIBUTING.md` says how to branch, check,
@@ -111,21 +136,7 @@ First what the user needs to know, in a few lines: what they can do now that
 they could not before, what the reviews found that mattered, what was not
 checked, and the questions left, each with your recommendation.
 
-Then the table: one row per step, a few words at most in the last column.
-
-|    | Step         |                       |
-|----|--------------|-----------------------|
-| ✅ | Implement    | 4 of 4 points         |
-| ✅ | Checks       | 2 known failures      |
-| ✅ | Review       | 3 bugs fixed          |
-| ✅ | Review style | nothing to fix        |
-| ⏳ | Merge        | waits for your answer |
-| ⏳ | CI           | after the push        |
-
-- ✅ done, and it succeeded. ⏳ running, waiting or not started. ❌ failed.
-- A step that is partly done is ⏳ or ❌, never ✅. Each point of the plan that
-  is missing has a row of its own.
-- Add a row for another step that matters, such as a trial in the app or the
-  cleanup. Leave out a step that does not apply.
+Then what `/implement-status` shows: its table, and its line about a newer
+version of the skills when there is one.
 
 A question for the user comes last, under the table.

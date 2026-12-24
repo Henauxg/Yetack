@@ -64,7 +64,7 @@ Rules about API design apply differently to two kinds of code.
 
 ## License
 
-This standard comes from [rust-standard](https://github.com/Henauxg/rust-standard),
+This standard comes from [dev-standards](https://github.com/Henauxg/dev-standards),
 under [CC BY 4.0](LICENSE).
 
 It is adapted from the [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html),
