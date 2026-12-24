@@ -1,7 +1,7 @@
 //! A server's host key: the first connection's question, the stop at a changed key, and the
 //! damaged list of host keys.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
@@ -9,7 +9,9 @@ use cockpit_client::ssh_key::{Algorithm, EcdsaCurve, HashAlg, PublicKey};
 use dioxus::prelude::*;
 
 use super::icons::IconKind;
-use super::parts::{AppBar, Button, ButtonKind, Callout, CalloutTone, CommandBox, Lead};
+use super::parts::{
+    AppBar, Button, ButtonKind, Callout, CalloutTone, CommandBox, Lead, READING_TIME,
+};
 use super::stopped::use_server_title;
 use crate::phone::{Clock, Phone};
 
@@ -45,9 +47,6 @@ impl KeyKind {
         }
     }
 }
-
-/// The question may open under the finger that added the server, so an early tap confirms nothing.
-const READING_TIME: Duration = Duration::from_millis(700);
 
 fn fingerprint(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()

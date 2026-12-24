@@ -100,7 +100,7 @@ pub fn answer(
     }
 }
 
-fn copy_sample(
+pub fn copy_sample(
     samples: &mut BTreeMap<AgentId, SampleAgent>,
     state: &AppState,
     from: AgentId,

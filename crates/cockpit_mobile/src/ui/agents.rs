@@ -8,6 +8,7 @@ use dioxus::prelude::*;
 
 use super::icons::{HarnessLogo, Icon, IconKind};
 use super::parts::{Button, ButtonKind, Callout, CalloutTone, Empty, TapButton};
+use super::presence::use_presence;
 use crate::agents_view::{
     self, AgentRow, AgentsView, ContextShare, FilterChip, FilterChoice, FilterPill, Group,
     GroupHead, GroupIcon, GroupItem, RowTime,
@@ -328,7 +329,14 @@ fn AgentRowView(row: AgentRow) -> Element {
         }
     }
     rsx! {
-        button { class, onclick: move |_| phone.update(|state, own| own.open_agent(state, agent)),
+        button {
+            class,
+            onclick: move |_| phone.update(|state, own| own.open_agent(state, agent)),
+            // A long press, or a mouse's right button.
+            oncontextmenu: move |event| {
+                event.prevent_default();
+                phone.change_phone(|own| own.picker = Some(Picker::AgentRow(agent)));
+            },
             span { class: "status-dot", aria_hidden: true }
             span { class: "row-main",
                 span { class: "row-line",
@@ -358,7 +366,7 @@ fn AgentRowView(row: AgentRow) -> Element {
                             span { class: "ellipsis", "{machine}" }
                         }
                     }
-                    span { class: if row.warns { "row-activity warning" } else { "row-activity" }, "{row.activity}" }
+                    RowActivity { activity: row.activity, warns: row.warns, moving: row.moving }
                     if row.tasks.is_some() || row.context.is_some() {
                         span { class: "row-meter",
                             if let Some(tasks) = &row.tasks {
@@ -371,6 +379,28 @@ fn AgentRowView(row: AgentRow) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What the agent does, or how far its fork or move is.
+#[component]
+fn RowActivity(activity: String, warns: bool, moving: Option<String>) -> Element {
+    // The rows draw with the list: only a move that ended since fades its row's words back in.
+    let mut moved = use_hook(|| CopyValue::new(false));
+    let Some(shown) = use_presence(moving) else {
+        let back = if *moved.peek() { " back" } else { "" };
+        let warning = if warns { " warning" } else { "" };
+        return rsx! {
+            span { class: "row-activity{warning}{back}", "{activity}" }
+        };
+    };
+    moved.set(true);
+    rsx! {
+        span {
+            class: if shown.leaving { "row-activity row-moving leaving" } else { "row-activity row-moving" },
+            span { class: "spinner", aria_hidden: true }
+            span { class: "ellipsis", "{shown.value}" }
         }
     }
 }

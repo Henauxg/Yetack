@@ -111,7 +111,7 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },
                 Screen::Stop(machine) => rsx! { Stopped { machine } },
-                Screen::Agent(agent) => rsx! { AgentPage { agent } },
+                Screen::Agent(agent) => rsx! { AgentPage { agent, leaving } },
                 Screen::Tabs(agent) => rsx! { TabsPage { agent } },
                 Screen::Files(agent) => rsx! { FilesPage { agent } },
                 Screen::File(agent) => rsx! { FilePage { agent } },

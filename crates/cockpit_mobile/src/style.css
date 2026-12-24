@@ -677,6 +677,19 @@ b {
 .row-activity.warning {
   color: var(--amber);
 }
+.row-activity.back {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+.row-activity.row-moving {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--teal);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+.row-activity.row-moving.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
 
 .row-meter {
   flex: none;
@@ -1434,7 +1447,7 @@ b {
   position: relative;
   display: flex;
   flex-direction: column;
-  max-height: 75%;
+  max-height: 85%;
   padding-bottom: 8px;
   border-radius: 18px 18px 0 0;
   background: var(--panel);
@@ -2374,6 +2387,9 @@ button.path-link:active {
   border-color: var(--red-line);
   background: linear-gradient(var(--red-fill), var(--red-fill)), var(--raised);
   color: var(--red-text);
+}
+.note > .button {
+  flex: none;
 }
 .note-text {
   flex: 1 1 auto;
@@ -4562,7 +4578,29 @@ button.option-row:enabled:active {
 .sheet-usage + .sheet-items {
   border-top: 1px solid var(--line-divider);
 }
+/* Whose menu it is, over the actions of a row of the list. */
+.sheet-agent {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 16px 12px 20px;
+  border-bottom: 1px solid var(--line-divider);
+}
+.sheet-agent .choice-name {
+  font-weight: 600;
+}
+/* A question before an action, and its buttons. */
+.sheet-ask {
+  padding: 4px 16px 14px;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+.sheet-buttons {
+  padding: 0 16px 10px;
+}
 .sheet-divider {
+  flex: none;
   height: 1px;
   margin: 2px 16px;
   background: var(--line-divider);

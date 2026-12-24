@@ -8,12 +8,15 @@ use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
 use cockpit_app::state::agent_options::{self, AgentOptions};
 use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::product::Product;
+use cockpit_app::state::stop_session::STOP;
 use cockpit_app::state::terminal_tab_menu::{self, TerminalTabItem};
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_protocol::{AgentId, AgentOption, CommandKind, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
-use super::agent_menu::{AgentMenu, RenameForm};
+use super::agent_menu::{AgentMenu, AgentRowMenu, RenameForm};
+use super::agent_project::{self, AgentProjects, NewProjectForm};
+use super::ask_sheet::{AskClose, AskStop, CLOSE_TITLE};
 use super::icons::{Icon, IconKind};
 use super::mcp::McpServerMenu;
 use super::new_agent_sheets::{self, FormChoices};
@@ -47,7 +50,11 @@ pub fn PickerSheet() -> Element {
         }
         Picker::Terminal(_) => "Terminal menu",
         Picker::TerminalName(_) => TerminalTabItem::Rename.label(),
-        Picker::Agent(_) => "Agent",
+        Picker::Agent(_) | Picker::AgentRow(_) => "Agent",
+        Picker::AgentProject(_) => agent_project::TITLE,
+        Picker::NewProject(_) => agent_project::NEW_TITLE,
+        Picker::StopSession(_) => STOP,
+        Picker::CloseAgent(_) => CLOSE_TITLE,
         Picker::Rename(_) => "Rename",
         Picker::WorkingFolder(_) => working_folder::TITLE,
         Picker::Relocate(_, menu) => relocate_sheets::title(menu),
@@ -81,6 +88,10 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
             match picker {
                 Picker::Commands(agent) => rsx! { CommandMenu { agent } },
                 Picker::Agent(agent) => rsx! { AgentMenu { agent } },
+                Picker::AgentRow(agent) => rsx! { AgentRowMenu { agent } },
+                Picker::NewProject(agent) => rsx! { NewProjectForm { agent } },
+                Picker::StopSession(agent) => rsx! { AskStop { agent } },
+                Picker::CloseAgent(agent) => rsx! { AskClose { agent } },
                 Picker::Rename(agent) => rsx! { RenameForm { agent } },
                 Picker::WorkingFolder(agent) => rsx! { WorkingFolder { agent } },
                 Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
@@ -93,12 +104,17 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             Picker::NewAgent(menu) => rsx! { FormChoices { menu } },
                             Picker::Relocate(agent, menu) => rsx! { RelocateChoices { agent, menu } },
                             Picker::Project => rsx! { ProjectChoices {} },
+                            Picker::AgentProject(agent) => rsx! { AgentProjects { agent } },
                             Picker::Machine => rsx! { MachineChoices {} },
                             Picker::Grouping => rsx! { GroupingChoices {} },
                             Picker::Model(agent) => rsx! { ModelChoices { agent } },
                             Picker::Mode(agent) => rsx! { ModeChoices { agent } },
                             Picker::Commands(_)
                             | Picker::Agent(_)
+                            | Picker::AgentRow(_)
+                            | Picker::NewProject(_)
+                            | Picker::StopSession(_)
+                            | Picker::CloseAgent(_)
                             | Picker::Rename(_)
                             | Picker::WorkingFolder(_)
                             | Picker::McpServer(_)

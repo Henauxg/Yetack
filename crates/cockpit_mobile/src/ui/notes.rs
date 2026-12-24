@@ -1,15 +1,18 @@
 //! The notes an action leaves, such as why a message was not sent, over every screen. An error stays
-//! until the user closes it. What an action did goes by itself.
+//! until the user closes it. What an action did goes by itself, and a closed agent's note offers it
+//! back.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use cockpit_app::state::NoteKind;
 use cockpit_app::state::note_ages::NoteAges;
+use cockpit_app::state::notes::{self, Note, NoteAction};
+use cockpit_app::state::{NoteKind, actions, reopen_files};
 use dioxus::dioxus_core::Task;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
+use super::parts::{Button, ButtonKind};
 use super::presence::EXIT;
 use crate::phone::Phone;
 
@@ -22,11 +25,13 @@ pub fn Notes() -> Element {
     let phone: Phone = use_context();
     // The notes closed a moment ago, which play their exit before the state lets them go.
     let leaving = use_signal(BTreeSet::<u32>::new);
+    // The note whose Undo was just tapped: the state holds it no more, and it plays its exit too.
+    let undone = use_signal(|| None::<Note>);
     use_passing(phone, leaving);
-    let notes = phone.state.read().ui.errors.clone();
+    let listed = use_memo(move || notes::listed(&phone.state.read().ui));
     rsx! {
         div { class: "notes", role: "status",
-            for note in notes {
+            for note in listed().into_iter().chain(undone()) {
                 {
                     let id = note.id;
                     let gone = leaving.read().contains(&id);
@@ -35,6 +40,13 @@ pub fn Notes() -> Element {
                     rsx! {
                         div { key: "{id}", class, inert: gone.then_some(true),
                             span { class: "note-text", "{note.text}" }
+                            if note.action.is_some() {
+                                Button {
+                                    kind: ButtonKind::Plain,
+                                    onclick: move |()| undo(phone, leaving, undone, note.clone()),
+                                    "Undo"
+                                }
+                            }
                             button {
                                 class: "tap",
                                 r#type: "button",
@@ -50,11 +62,33 @@ pub fn Notes() -> Element {
     }
 }
 
+/// Takes back what the note says, at once: a later close would take the note's place.
+fn undo(
+    phone: Phone,
+    mut leaving: Signal<BTreeSet<u32>>,
+    mut undone: Signal<Option<Note>>,
+    note: Note,
+) {
+    let (id, action) = (note.id, note.action);
+    leaving.write().insert(id);
+    undone.set(Some(note));
+    match action {
+        Some(NoteAction::UndoClose) => phone.change(|state, _| actions::undo_close(state)),
+        Some(NoteAction::ReopenFiles) => phone.update(|state, _| reopen_files::undo(state)),
+        None => {}
+    }
+    spawn(async move {
+        tokio::time::sleep(EXIT).await;
+        undone.set(None);
+        leaving.write().remove(&id);
+    });
+}
+
 fn close(phone: Phone, mut leaving: Signal<BTreeSet<u32>>, id: u32) {
     leaving.write().insert(id);
     spawn(async move {
         tokio::time::sleep(EXIT).await;
-        phone.update(|state, _| state.ui.dismiss(id));
+        phone.update(|state, _| notes::dismiss(&mut state.ui, id));
         leaving.write().remove(&id);
     });
 }
@@ -88,10 +122,11 @@ fn use_passing(phone: Phone, leaving: Signal<BTreeSet<u32>>) {
 
 /// The notes that go by themselves.
 fn passing(phone: Phone) -> Vec<u32> {
-    let state = phone.state.read();
-    let passing = state.ui.errors.iter();
-    let passing = passing.filter(|note| note.kind.goes_by_itself());
-    passing.map(|note| note.id).collect()
+    notes::listed(&phone.state.read().ui)
+        .into_iter()
+        .filter(|note| note.kind.goes_by_itself())
+        .map(|note| note.id)
+        .collect()
 }
 
 #[cfg(test)]
@@ -109,9 +144,36 @@ mod tests {
     }
 
     fn texts(phone: Phone) -> Vec<String> {
-        let state = phone.state.peek();
-        let texts = state.ui.errors.iter().map(|note| note.text.clone());
-        texts.collect()
+        notes::listed(&phone.state.peek().ui)
+            .into_iter()
+            .map(|note| note.text)
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_agents_note_offers_it_back_for_a_while() {
+        let (state, own) = demo::agents();
+        let agent = demo::first_agent();
+        let title = state.agents[&agent].summary.title.clone();
+        let mut dom = testing::dom(state, own, page);
+        dom.rebuild_in_place();
+        let phone = testing::phone(&dom);
+        dom.in_scope(ScopeId::APP, || {
+            let mut drafts = phone.drafts;
+            // No daemon is connected: the close is not sent, which would be an error of its own.
+            phone.update(|state, own| drop(own.close_agent(state, &mut drafts.write(), agent)));
+        });
+
+        testing::run_for(&mut dom, NOTE_LIFE - TICK * 2).await;
+        let early = notes::listed(&phone.state.peek().ui);
+        testing::run_for(&mut dom, TICK * 4).await;
+
+        let [note] = early.as_slice() else {
+            panic!("one note: {early:?}");
+        };
+        assert_eq!(note.text, format!("Closed {title}"));
+        assert_eq!(note.action, Some(NoteAction::UndoClose));
+        assert_eq!(texts(phone), [""; 0]);
     }
 
     #[tokio::test(start_paused = true)]

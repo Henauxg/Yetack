@@ -32,7 +32,9 @@ use super::resume::{self, FolderState, Refusal};
 use super::sending::{self, SendingId};
 use super::transcript::HistoryState;
 use super::transfer::RunId;
-use super::ui_state::{Dialog, GitShown, OpenFileView, RelocateAction, TerminalsShown};
+use super::ui_state::{
+    Dialog, GitShown, OpenFileView, RelocateAction, SelectionRule, TerminalsShown,
+};
 use super::{
     actions, chat_images, chat_reveal, claude_command, claude_defaults, code_sign_in,
     details_updates, file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check,
@@ -522,8 +524,12 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         open_file_requests(view, &mut requests);
     }
     requests.extend(chat_reveal::requests(state));
-    if state.ui.shown.git != GitShown::None {
-        requests.extend(git::card_requests(state));
+    match state.ui.shown.git {
+        GitShown::Everything => requests.extend(git::card_requests(state)),
+        GitShown::Checkouts(agent) if state.reaches_agent(agent) => {
+            requests.extend(git::status_request(state, agent));
+        }
+        GitShown::Checkouts(_) | GitShown::None => {}
     }
     // A pop-out window shows its agent's file whatever agent the main window shows.
     let windowed = state.ui.popout_agents();
@@ -561,10 +567,8 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         locate_request(entry, agent, &mut requests);
     }
     chat_images::requests(entry, agent, &mut requests);
-    match state.ui.shown.git {
-        GitShown::Everything => requests.extend(git::requests(state, agent)),
-        GitShown::Checkouts => requests.extend(git::status_request(state, agent)),
-        GitShown::None => {}
+    if state.ui.shown.git == GitShown::Everything {
+        requests.extend(git::requests(state, agent));
     }
     requests
 }
@@ -1631,7 +1635,12 @@ pub fn apply_response(
             }
         }
         Purpose::Reopen => match result {
-            Ok(ResponseBody::AgentStarted { agent }) => actions::select_agent(state, agent),
+            // Where only the user selects an agent, another one may be open by now.
+            Ok(ResponseBody::AgentStarted { agent }) => {
+                if state.ui.selection == SelectionRule::FirstRow {
+                    actions::select_agent(state, agent);
+                }
+            }
             other => {
                 state.ui.reopening = None;
                 let failure = Failure::from_result(other);
@@ -1902,9 +1911,9 @@ mod tests {
     /// them.
     #[test]
     fn an_app_that_shows_the_branch_alone_asks_nothing_of_a_files_git() {
+        let agent = connected_with_selection().ui.selected.unwrap();
         let asked = |git| {
             let mut state = connected_with_selection();
-            let agent = state.ui.selected.unwrap();
             let file = PathBuf::from("src/main.rs");
             actions::open_file(&mut state, agent, file.clone(), None);
             let read = FileRead::Text {
@@ -1918,12 +1927,23 @@ mod tests {
         };
 
         let everything = asked(GitShown::Everything);
-        let checkouts = asked(GitShown::Checkouts);
+        let checkouts = asked(GitShown::Checkouts(agent));
 
         assert!(everything.contains(&Method::AgentGitStatus));
         assert!(everything.contains(&Method::AgentGitFile));
         assert!(checkouts.contains(&Method::AgentGitStatus));
         assert!(!checkouts.contains(&Method::AgentGitFile));
+    }
+
+    /// The phone's list opens the menu of an agent whose page is closed.
+    #[test]
+    fn the_branch_of_an_agent_not_selected_is_asked_for() {
+        let mut state = connected_with_selection();
+        let agent = state.ui.selected.unwrap();
+        actions::select_none(&mut state);
+        state.ui.shown.git = GitShown::Checkouts(agent);
+
+        assert!(methods(&needed_requests(&mut state)).contains(&Method::AgentGitStatus));
     }
 
     #[test]

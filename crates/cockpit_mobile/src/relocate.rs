@@ -25,6 +25,7 @@ impl PhoneState {
         agent: AgentId,
         action: RelocateAction,
     ) {
+        self.show_agent(state, agent);
         relocate::open(state, drafts, agent, action);
         self.show_relocate(state, agent);
     }
@@ -92,22 +93,25 @@ impl PhoneState {
     /// What the screens show of the agent's git: its branch and its uncommitted files, in the menu
     /// of its folder, on the page and among its files.
     pub fn shown_git(&self) -> GitShown {
-        let menu = matches!(self.picker, Some(Picker::WorkingFolder(_)));
-        let screen = self.screens.iter().any(|screen| {
-            matches!(
-                screen,
-                Screen::Relocate(_) | Screen::Files(_) | Screen::File(_)
-            )
-        });
-        if menu || screen {
-            GitShown::Checkouts
-        } else {
-            GitShown::None
-        }
+        let menu = match self.picker {
+            Some(Picker::WorkingFolder(agent)) => Some(agent),
+            _ => None,
+        };
+        let screen = || {
+            self.screens.iter().find_map(|screen| match screen {
+                Screen::Relocate(agent) | Screen::Files(agent) | Screen::File(agent) => {
+                    Some(*agent)
+                }
+                _ => None,
+            })
+        };
+        menu.or_else(screen)
+            .map_or(GitShown::None, GitShown::Checkouts)
     }
 
     /// Shows the uncommitted files, in the agent's folder.
     pub fn open_uncommitted(&mut self, state: &mut AppState, agent: AgentId) {
+        self.show_agent(state, agent);
         file_tree::open_on_changes(state, agent);
         self.open_files(state, agent);
     }
@@ -208,6 +212,7 @@ mod tests {
     use cockpit_protocol::Request;
 
     use super::*;
+    use crate::agents_view::{self, GroupItem};
     use crate::composer_view::{self, ExitedBar};
     use crate::{demo, demo_move};
 
@@ -464,7 +469,8 @@ mod tests {
         phone.back();
         phone.back();
 
-        assert_eq!((folder, file), (GitShown::Checkouts, GitShown::Checkouts));
+        let checkouts = GitShown::Checkouts(agent);
+        assert_eq!((folder, file), (checkouts, checkouts));
         assert_eq!(phone.shown_git(), GitShown::None);
         assert_eq!(phone.screens, [Screen::Agent(agent)]);
     }
@@ -477,8 +483,45 @@ mod tests {
         let chat = phone.shown_git();
         phone.picker = Some(Picker::WorkingFolder(agent));
 
-        assert_eq!((page, chat), (GitShown::Checkouts, GitShown::None));
-        assert_eq!(phone.shown_git(), GitShown::Checkouts);
+        let checkouts = GitShown::Checkouts(agent);
+        assert_eq!((page, chat), (checkouts, GitShown::None));
+        assert_eq!(phone.shown_git(), checkouts);
+    }
+
+    /// What the agent's row in the list says of its move.
+    fn row_words(state: &AppState, phone: &PhoneState, agent: AgentId) -> Option<String> {
+        let groups = agents_view::view(state, phone).groups;
+        let mut items = groups.into_iter().flat_map(|group| group.items);
+        items.find_map(|item| match item {
+            GroupItem::Row(row) if row.id == agent => row.moving,
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_agents_row_says_how_far_a_hidden_move_is() {
+        let (mut state, mut phone, mut drafts, agent) = on_the_page(RelocateAction::Move);
+        let folder = "/srv/tides-next".to_owned();
+        folder_field::pick(&mut state, &mut drafts, FieldOwner::Relocate(agent), folder);
+        relocate::folder_changed(&mut state, &drafts, agent);
+        let sent = relocate::submit(&mut state, &drafts, agent);
+        let [outgoing] = sent.as_slice() else {
+            panic!("one request: {sent:?}");
+        };
+        let Request::AgentChangeFolder(params) = &outgoing.request else {
+            panic!("a move: {outgoing:?}");
+        };
+        let first = relocation::play_move(&state, params).reports.remove(0);
+        move_progress::arrived(&mut state, first.progress);
+
+        let on_page = row_words(&state, &phone, agent);
+        phone.leave_relocate(&mut state, agent);
+        let hidden = row_words(&state, &phone, agent);
+
+        assert_eq!(on_page, None);
+        assert_eq!(hidden.as_deref(), Some("Moving \u{b7} 1 of 4"));
+        play(&mut state, &mut phone, &mut drafts, sent, never);
+        assert_eq!(row_words(&state, &phone, agent), None);
     }
 
     #[test]

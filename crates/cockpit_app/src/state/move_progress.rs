@@ -188,6 +188,15 @@ impl Run {
         }
     }
 
+    /// "Moving · 2 of 4", for a row whose words have a line of their own.
+    pub fn row_words(&self) -> Option<String> {
+        let text = self.row_text()?;
+        Some(match self.phase {
+            Phase::Running { .. } => format!("{} \u{b7} {text}", doing_word(self.to.action)),
+            Phase::GivingUp | Phase::Failed { .. } => text,
+        })
+    }
+
     /// "Moving to devbox, …/shop: sending the conversation, 18.0 of 48.0 MB", for the bar above
     /// the agent's composer.
     pub fn bar_text(&self, state: &AppState) -> String {
@@ -777,6 +786,7 @@ mod tests {
         assert_eq!(lines[1].amount.as_deref(), Some("18.0 of 48.0 MB"));
         assert_eq!(lines[1].percent, Some(37));
         assert_eq!(run.row_text().as_deref(), Some("2 of 4"));
+        assert_eq!(run.row_words().as_deref(), Some("Moving \u{b7} 2 of 4"));
         assert!(!run.can_give_up(), "a move on one machine goes on");
     }
 
@@ -1262,6 +1272,7 @@ mod tests {
 
         assert_eq!(run.phase, Phase::GivingUp);
         assert_eq!(run.row_text().as_deref(), Some("Giving up"));
+        assert_eq!(run.row_words().as_deref(), Some("Giving up"));
         assert_eq!(run.bar_text(&state), "Giving up the move to devbox, …/shop");
     }
 

@@ -183,17 +183,9 @@ fn shared_dialog(dialog: Dialog) -> Element {
 #[component]
 fn CloseAgentDialog(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
-    let (question, can_reopen) = {
-        let state = cockpit.state.read();
-        let drafts = cockpit.drafts.read();
-        let Some(entry) = state.agents.get(&agent) else {
-            return rsx! {};
-        };
-        let question = match actions::close_warning(&state, entry, &drafts) {
-            Some(warning) => format!("{warning} Close it?"),
-            None => format!("Close {}?", entry.summary.title),
-        };
-        (question, actions::can_reopen(&state, &entry.summary))
+    let question = actions::close_question(&cockpit.state.read(), agent, &cockpit.drafts.read());
+    let Some(question) = question else {
+        return rsx! {};
     };
     // The shortcut that asked confirms too.
     let close_keys = cockpit
@@ -214,12 +206,7 @@ fn CloseAgentDialog(agent: AgentId) -> Element {
                 h2 { "Close the agent" }
                 span { class: "key-hint", "{close_keys}" }
             }
-            p { class: "dialog-text",
-                "{question}"
-                if can_reopen {
-                    " Its session stays in Resume a session."
-                }
-            }
+            p { class: "dialog-text", "{question}" }
             div { class: "dialog-actions",
                 button {
                     class: "button",

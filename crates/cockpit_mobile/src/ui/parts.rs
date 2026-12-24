@@ -89,6 +89,9 @@ pub fn TapButton(
     }
 }
 
+/// A question may open under the finger of the tap before it, so an early tap confirms nothing.
+pub const READING_TIME: Duration = Duration::from_millis(700);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
     Primary,

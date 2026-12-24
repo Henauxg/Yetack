@@ -10,10 +10,10 @@ use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::profiles::{self, SignInLine};
 use cockpit_app::state::projects::{self, ProjectKey};
-use cockpit_app::state::{AgentEntry, AppState, actions};
+use cockpit_app::state::{AgentEntry, AppState, actions, move_progress};
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, Mark, Timestamp};
 
-use crate::phone_state::{Grouping, PhoneState};
+use crate::phone_state::{Grouping, PhoneState, Picker};
 
 /// The context's share from which its ring turns amber, in percent.
 const FULL_CONTEXT: u8 = 70;
@@ -166,12 +166,14 @@ pub struct AgentRow {
     pub status_class: String,
     pub exited: bool,
     pub activity: String,
+    /// How far a fork or a move out of sight is, in the activity's place.
+    pub moving: Option<String>,
     /// The activity says the profile is not signed in.
     pub warns: bool,
     pub pending: u16,
     pub unread: bool,
     pub to_handle: bool,
-    /// The agent opened last.
+    /// The agent opened last, or the one whose menu shows.
     pub opened: bool,
     /// "3/5".
     pub tasks: Option<String>,
@@ -262,7 +264,8 @@ impl AgentRow {
             pending: summary.pending_count,
             unread: state.is_unread(id),
             to_handle: summary.mark != Mark::Unmarked,
-            opened: phone.opened == Some(id),
+            moving: move_progress::out_of_sight(state, id).and_then(|run| run.row_words()),
+            opened: phone.opened == Some(id) || phone.picker == Some(Picker::AgentRow(id)),
             tasks: summary
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),

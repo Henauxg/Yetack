@@ -1,14 +1,20 @@
-//! The menu of an agent's page: its usage, what the desktop keeps beside the chat, and the actions on
-//! the agent.
+//! The menu of an agent: from its page, its usage and what the desktop keeps beside the chat, then the
+//! actions on the agent. From its row in the list, the actions alone, under its name.
 
-use cockpit_app::state::{AppState, Block, Outgoing, actions, relocate, to_handle};
-use cockpit_protocol::{AgentId, MAX_TITLE_CHARS};
+use cockpit_app::format;
+use cockpit_app::machine::MachineId;
+use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::stop_session::{self, STOP};
+use cockpit_app::state::{
+    AppState, Block, Outgoing, actions, projects, relocate, to_handle, unread,
+};
+use cockpit_protocol::{AgentId, MAX_TITLE_CHARS, Mark};
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::parts::{self, Button, ButtonKind, TapButton};
-use super::presence::use_presence;
-use super::{composer, working_folder};
+use super::presence::{use_last, use_presence};
+use super::{agent_project, composer, working_folder};
 use crate::blocks_view::{self, BlockHead};
 use crate::phone::{Clock, Phone};
 use crate::phone_state::Picker;
@@ -58,16 +64,6 @@ pub fn AgentMenu(agent: AgentId) -> Element {
     let phone: Phone = use_context();
     let heads = use_memo(move || blocks_view::heads(&phone.state.read(), agent));
     let order = use_memo(move || phone.state.read().prefs.blocks.order());
-    let mark = use_memo(move || {
-        let state = phone.state.read();
-        let mark = state.agents.get(&agent)?.summary.mark;
-        Some((mark, to_handle::next(mark, state.prefs.sidebar.first_mark)))
-    });
-    let folder = use_memo(move || {
-        let state = phone.state.read();
-        let entry = state.agents.get(&agent)?;
-        Some(relocate::short_folder(&entry.summary.folder))
-    });
     let heads = heads();
     rsx! {
         div { class: "sheet-usage", UsageLine { agent } }
@@ -80,31 +76,144 @@ pub fn AgentMenu(agent: AgentId) -> Element {
                 }
             }
             div { class: "sheet-divider" }
-            if let Some(folder) = folder() {
-                MenuRow {
-                    icon: IconKind::Folder,
-                    label: working_folder::TITLE,
-                    detail: folder,
-                    onclick: move |()| phone.change_phone(|own| {
-                        own.picker = Some(Picker::WorkingFolder(agent));
-                    }),
-                }
+            AgentActions { agent }
+        }
+    }
+}
+
+/// Who the menu of a row is about: the list may show two rows alike.
+#[derive(Debug, Clone, PartialEq)]
+struct RowHead {
+    title: String,
+    status_class: String,
+    /// "Tide charts · kestrel".
+    place: String,
+}
+
+impl RowHead {
+    fn of(state: &AppState, agent: AgentId) -> Option<Self> {
+        let entry = state.agents.get(&agent)?;
+        let project = projects::look(state, &projects::project_of(state, entry)).name;
+        let machine = MachineName::of(state, MachineId::of(agent)).name;
+        Some(Self {
+            title: entry.summary.title.clone(),
+            status_class: format::agent_status_class(&entry.summary),
+            place: format!("{project} \u{b7} {machine}"),
+        })
+    }
+}
+
+/// The menu of the agent's row in the list.
+#[component]
+pub fn AgentRowMenu(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let head = use_memo(move || RowHead::of(&phone.state.read(), agent));
+    // A menu that leaves with its agent goes on showing it.
+    let Some(RowHead {
+        title,
+        status_class,
+        place,
+    }) = use_last(head())
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        div { class: "sheet-agent {status_class}",
+            span { class: "status-dot", aria_hidden: true }
+            span { class: "choice-text",
+                span { class: "choice-name", "{title}" }
+                span { class: "choice-sub ellipsis", "{place}" }
             }
-            if let Some((mark, next)) = mark() {
-                MenuRow {
-                    icon: IconKind::Flag,
-                    label: to_handle::action_label(mark, next),
-                    onclick: move |()| phone.change(|state, own| {
-                        own.picker = None;
-                        to_handle::set(state, agent, next)
-                    }),
-                }
-            }
-            MenuRow {
-                icon: IconKind::Pencil,
-                label: "Rename",
-                onclick: move |()| phone.change_phone(|own| own.picker = Some(Picker::Rename(agent))),
-            }
+        }
+        div { class: "sheet-items", AgentActions { agent } }
+    }
+}
+
+/// What the actions' rows say.
+#[derive(Debug, Clone, PartialEq)]
+struct ActionsView {
+    mark: &'static str,
+    next_mark: Mark,
+    unread: &'static str,
+    project: String,
+    folder: String,
+    stop_blocked: Option<&'static str>,
+}
+
+impl ActionsView {
+    fn of(state: &AppState, agent: AgentId) -> Option<Self> {
+        let entry = state.agents.get(&agent)?;
+        let summary = &entry.summary;
+        let next_mark = to_handle::next(summary.mark, state.prefs.sidebar.first_mark);
+        Some(Self {
+            mark: to_handle::action_label(summary.mark, next_mark),
+            next_mark,
+            unread: unread::action_label(state.is_unread(agent)),
+            project: projects::look(state, &projects::project_of(state, entry)).name,
+            folder: relocate::short_folder(&summary.folder),
+            stop_blocked: stop_session::blocked(summary),
+        })
+    }
+}
+
+/// The actions on the agent, in the order of the desktop's row menu.
+#[component]
+fn AgentActions(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let view = use_memo(move || ActionsView::of(&phone.state.read(), agent));
+    // As the agent closes, its menu leaves with its rows.
+    let Some(view) = use_last(view()) else {
+        return rsx! {};
+    };
+    let next_mark = view.next_mark;
+    let open = move |picker| phone.change_phone(|own| own.picker = Some(picker));
+    rsx! {
+        MenuRow {
+            icon: IconKind::Flag,
+            label: view.mark,
+            onclick: move |()| phone.change(|state, own| {
+                own.picker = None;
+                to_handle::set(state, agent, next_mark)
+            }),
+        }
+        MenuRow {
+            icon: IconKind::Circle,
+            label: view.unread,
+            onclick: move |()| phone.update(|state, own| own.toggle_unread(state, agent)),
+        }
+        MenuRow {
+            icon: IconKind::Pencil,
+            label: "Rename",
+            onclick: move |()| open(Picker::Rename(agent)),
+        }
+        div { class: "sheet-divider" }
+        MenuRow {
+            icon: IconKind::List,
+            label: agent_project::TITLE,
+            detail: view.project,
+            onclick: move |()| open(Picker::AgentProject(agent)),
+        }
+        MenuRow {
+            icon: IconKind::Folder,
+            label: working_folder::TITLE,
+            detail: view.folder,
+            onclick: move |()| open(Picker::WorkingFolder(agent)),
+        }
+        div { class: "sheet-divider" }
+        MenuRow {
+            icon: IconKind::Power,
+            label: STOP,
+            blocked: view.stop_blocked,
+            onclick: move |()| phone.change(|state, own| own.request_stop(state, agent)),
+        }
+        MenuRow {
+            icon: IconKind::Close,
+            label: "Close",
+            danger: true,
+            onclick: move |()| {
+                let mut drafts = phone.drafts;
+                phone.change(|state, own| own.request_close(state, &mut drafts.write(), agent));
+            },
         }
     }
 }
@@ -146,12 +255,29 @@ pub fn MenuRow(
     icon: IconKind,
     label: String,
     detail: Option<String>,
+    /// Why it cannot run now.
+    #[props(default)]
+    blocked: Option<&'static str>,
+    /// It ends or removes something.
+    #[props(default)]
+    danger: bool,
     onclick: EventHandler<()>,
 ) -> Element {
     rsx! {
-        button { class: "choice", r#type: "button", onclick: move |_| onclick.call(()),
+        button {
+            class: if danger { "choice danger" } else { "choice" },
+            r#type: "button",
+            disabled: blocked.is_some(),
+            onclick: move |_| onclick.call(()),
             span { class: "choice-mark", Icon { kind: icon, size: 19 } }
-            span { class: "choice-name", "{label}" }
+            if let Some(blocked) = blocked {
+                span { class: "choice-text",
+                    span { class: "choice-name", "{label}" }
+                    span { class: "choice-sub", "{blocked}" }
+                }
+            } else {
+                span { class: "choice-name", "{label}" }
+            }
             if let Some(detail) = detail {
                 span { class: "count", "{detail}" }
             }

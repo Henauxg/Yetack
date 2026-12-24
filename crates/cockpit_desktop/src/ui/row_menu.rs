@@ -13,9 +13,10 @@ use cockpit_app::state::actions::Direction;
 use cockpit_app::state::git::{MenuBranch, MenuGit};
 use cockpit_app::state::menu_keys::{self, MenuKey};
 use cockpit_app::state::product::Product;
+use cockpit_app::state::stop_session::{self, STOP};
 use cockpit_app::state::{
     AgentEntry, AppState, Popover, RelocateAction, actions, file_tree, git, notification_levels,
-    projects, relocate, settings, stop_session, to_handle, unread,
+    projects, relocate, settings, to_handle, unread,
 };
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
@@ -261,8 +262,7 @@ impl RowMenuShown {
             moves: relocate::offered(state, agent, RelocateAction::Move),
             fork_blocked: relocate::blocked(state, agent, RelocateAction::Fork),
             move_blocked: relocate::blocked(state, agent, RelocateAction::Move),
-            stop_blocked: (!stop_session::can_stop(&entry.summary))
-                .then_some("Its session has ended: Resume starts it again"),
+            stop_blocked: stop_session::blocked(&entry.summary),
             git: MenuGit::of(entry),
         })
     }
@@ -789,7 +789,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                 }
             },
             {action_row(Item::Mark, to_handle::action_label(mark, next_mark), "")}
-            {action_row(Item::Unread, if unread { "Mark as read" } else { "Mark as unread" }, "")}
+            {action_row(Item::Unread, unread::action_label(unread), "")}
             {action_row(Item::Rename, "Rename", "")}
             div { class: "menu-divider" }
             div { class: "submenu-anchor",
@@ -860,7 +860,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                 {action_row(Item::Move, "Move to…", "")}
             }
             div { class: "menu-divider" }
-            {action_row(Item::Stop, "Stop the session", "")}
+            {action_row(Item::Stop, STOP, "")}
             {action_row(Item::Close, "Close", " danger")}
         }
     }

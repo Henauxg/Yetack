@@ -19,7 +19,7 @@ use super::images::Thumbnails;
 use super::markdown::Markdown;
 use super::move_bar::MoveBar;
 use super::parts::{AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
-use super::presence::use_presence;
+use super::presence::{use_last, use_presence};
 use super::quotes::{QuoteField, QuoteLayer};
 use super::tabs::TabsButton;
 use super::task_stop::use_task_stop;
@@ -52,8 +52,10 @@ impl Folds {
     }
 }
 
+/// `leaving`: the page plays its exit. One that leaves with its agent, which the user closed, goes on
+/// showing its chat.
 #[component]
-pub fn AgentPage(agent: AgentId) -> Element {
+pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
     let phone: Phone = use_context();
     let Clock(now) = use_context();
     let folds = Folds {
@@ -74,7 +76,8 @@ pub fn AgentPage(agent: AgentId) -> Element {
             &mut counted.write(),
         )
     });
-    let Some(view) = view() else {
+    let last = use_last(view());
+    let Some(view) = view().or(last.filter(|_| leaving)) else {
         return rsx! {
             AgentGone { lead: Lead::Back }
         };

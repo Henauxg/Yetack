@@ -5,6 +5,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod add_server_form;
+mod agent_actions;
 mod agents_view;
 mod app;
 mod arguments;
@@ -13,6 +14,7 @@ mod blocks_view;
 mod chat_view;
 mod composer_view;
 mod demo;
+mod demo_close;
 mod demo_move;
 mod demo_new_agent;
 mod file_view;

@@ -11,6 +11,7 @@ use cockpit_protocol::{
 
 use super::app_state::AppState;
 use super::machine_load::IDLE_CORES;
+use super::product::Product;
 use super::requests::Outgoing;
 use super::ui_state::Dialog;
 use super::{actions, profiles};
@@ -33,9 +34,33 @@ pub(crate) fn busy_while_idle(measured: &AgentLoad, idle_for: Option<Duration>) 
     idle_for.is_some_and(|idle| idle >= LONG_IDLE) && cpu.get() >= BUSY_IDLE_CORES
 }
 
+/// The menu row that stops a session, and the question it may ask first.
+pub const STOP: &str = "Stop the session";
+
 /// Whether the agent has a `claude` to stop.
 pub fn can_stop(summary: &AgentSummary) -> bool {
     summary.status != AgentStatus::Exited
+}
+
+/// Why the session cannot stop: it ended.
+pub fn blocked(summary: &AgentSummary) -> Option<&'static str> {
+    (!can_stop(summary)).then_some("Its session has ended: Resume starts it again")
+}
+
+/// What the stop of the agent's session ends, as the question before it says it. The turn may end
+/// while the question is open.
+pub fn question(state: &AppState, agent: AgentId) -> Option<String> {
+    let summary = &state.agents.get(&agent)?.summary;
+    let doing = match profiles::turn_status(summary) {
+        AgentStatus::Working => "is working. The stop ends its turn,",
+        AgentStatus::NeedsYou => "waits for you. The stop ends its turn,",
+        AgentStatus::Idle | AgentStatus::Exited => "finished its turn. The stop ends",
+    };
+    let process = Product::of_summary(state, summary).process();
+    Some(format!(
+        "\u{201c}{}\u{201d} {doing} its {process} and its commands.",
+        summary.title
+    ))
 }
 
 /// Stops the session at once when the agent has no turn. A working agent, or one waiting for you,
@@ -279,6 +304,33 @@ mod tests {
         assert_eq!(confirmed, [stop_request(AgentId::new(2))]);
         assert_eq!(state.ui.dialog, None, "the Stop closes the dialog");
         assert!(exited.is_empty(), "an exited agent has nothing to stop");
+    }
+
+    #[test]
+    fn the_question_follows_the_turn() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
+        let agent = AgentId::new(1);
+        state.agents.get_mut(&agent).unwrap().summary.title = "Fix the offset".to_owned();
+
+        let working = question(&state, agent);
+        state.agents.get_mut(&agent).unwrap().summary.status = AgentStatus::Idle;
+        let ended = question(&state, agent);
+
+        assert_eq!(
+            working.as_deref(),
+            Some(
+                "\u{201c}Fix the offset\u{201d} is working. The stop ends its turn, its claude \
+                 and its commands."
+            )
+        );
+        assert_eq!(
+            ended.as_deref(),
+            Some(
+                "\u{201c}Fix the offset\u{201d} finished its turn. The stop ends its claude and \
+                 its commands."
+            )
+        );
+        assert_eq!(question(&state, AgentId::new(9)), None);
     }
 
     #[test]

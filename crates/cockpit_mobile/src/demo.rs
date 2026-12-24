@@ -85,6 +85,8 @@ pub enum Scene {
     Files,
     File,
     Menu,
+    RowMenu,
+    AgentProject,
     Blocks,
     McpServers,
     McpServer,
@@ -263,6 +265,8 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             let agent = open_first(&mut state, &mut phone);
             phone.picker = Some(Picker::Agent(agent));
         }
+        Scene::RowMenu => phone.picker = Some(Picker::AgentRow(idle_agent())),
+        Scene::AgentProject => phone.picker = Some(Picker::AgentProject(idle_agent())),
         Scene::Blocks => {
             let agent = open_first(&mut state, &mut phone);
             phone.open_block(&mut state, agent, Block::Tasks);
@@ -998,6 +1002,8 @@ mod tests {
                 "files",
                 "file",
                 "menu",
+                "row-menu",
+                "agent-project",
                 "blocks",
                 "mcp-servers",
                 "mcp-server",

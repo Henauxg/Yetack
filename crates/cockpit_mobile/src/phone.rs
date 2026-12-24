@@ -33,7 +33,7 @@ use crate::startup::{Run, Startup};
 use crate::storage::Storage;
 use crate::terminal_feed::{Output, TerminalFeed};
 use crate::unsent::{self, Unsent};
-use crate::{demo, demo_move, demo_new_agent};
+use crate::{demo, demo_close, demo_move, demo_new_agent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
 const THIS_DEVICE: &str = "this phone";
@@ -421,6 +421,7 @@ impl Demo {
     ) -> Option<Answered> {
         self.terminals.answer(request).or_else(|| {
             let answer = sample::answer(&self.samples, request)
+                .or_else(|| demo_close::answer(&mut self.samples, state, machine, request))
                 .or_else(|| demo_new_agent::answer(&mut self.samples, state, machine, request))
                 .or_else(|| demo_move::answer(&mut self.samples, state, machine, request))
                 .or_else(|| agent_changes::act(state, request))?;

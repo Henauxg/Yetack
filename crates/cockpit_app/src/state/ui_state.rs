@@ -943,8 +943,8 @@ pub struct Shown {
 pub enum GitShown {
     /// The checkouts, and the file views' own: the committed text, the blame and the history.
     Everything,
-    /// The checkouts alone: their branch and their uncommitted files.
-    Checkouts,
+    /// The checkouts of one agent alone, selected or not: their branch and their uncommitted files.
+    Checkouts(AgentId),
     None,
 }
 

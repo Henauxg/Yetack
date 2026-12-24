@@ -84,6 +84,16 @@ pub enum Picker {
     TerminalName(DockedTerminal),
     /// The menu of the agent's page: what it shows beside the chat, and actions on the agent.
     Agent(AgentId),
+    /// The menu of the agent's row in the list: the actions alone.
+    AgentRow(AgentId),
+    /// The projects the agent can move to.
+    AgentProject(AgentId),
+    /// The name of a new project for the agent.
+    NewProject(AgentId),
+    /// The question before the stop of the agent's session.
+    StopSession(AgentId),
+    /// The question before the agent closes.
+    CloseAgent(AgentId),
     /// The agent's folder: its forks and moves, and its git.
     WorkingFolder(AgentId),
     /// A menu of the page that forks or moves the agent's conversation.
@@ -564,6 +574,11 @@ impl PhoneState {
             | Picker::Mode(agent)
             | Picker::Commands(agent)
             | Picker::Agent(agent)
+            | Picker::AgentRow(agent)
+            | Picker::AgentProject(agent)
+            | Picker::NewProject(agent)
+            | Picker::StopSession(agent)
+            | Picker::CloseAgent(agent)
             | Picker::WorkingFolder(agent)
             | Picker::Rename(agent)
             | Picker::McpServer(agent) => state.agents.contains_key(agent),

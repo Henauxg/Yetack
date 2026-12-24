@@ -414,11 +414,10 @@ pub fn move_targets(state: &AppState) -> Vec<ProjectKey> {
     targets
 }
 
-/// A new kept project for the agent, named after its repository or its folder, with the agent
-/// moved into it.
-pub fn create_for(state: &mut AppState, agent: AgentId) -> Option<ProjectId> {
+/// The name of a new project for the agent: its repository's, or its folder's.
+pub fn suggested_name(state: &AppState, agent: AgentId) -> Option<String> {
     let entry = state.agents.get(&agent)?;
-    let name = match &entry.summary.repository {
+    Some(match &entry.summary.repository {
         Some(repository) => repository.name().to_owned(),
         None => {
             let folder = entry.summary.folder.to_string_lossy();
@@ -427,10 +426,20 @@ pub fn create_for(state: &mut AppState, agent: AgentId) -> Option<ProjectId> {
                 .unwrap_or(NEW_PROJECT_NAME)
                 .to_owned()
         }
-    };
-    let id = create(state, &name);
+    })
+}
+
+/// A new kept project for the agent, under its suggested name, with the agent moved into it.
+pub fn create_for(state: &mut AppState, agent: AgentId) -> Option<ProjectId> {
+    let name = suggested_name(state, agent)?;
+    Some(create_named_for(state, agent, &name))
+}
+
+/// A new kept project named `name`, with the agent moved into it.
+pub fn create_named_for(state: &mut AppState, agent: AgentId, name: &str) -> ProjectId {
+    let id = create(state, name.trim());
     move_agent(state, agent, &ProjectKey::Kept(id));
-    Some(id)
+    id
 }
 
 /// Makes the temporary project of `repository` a kept one, at the end of the order, or finds

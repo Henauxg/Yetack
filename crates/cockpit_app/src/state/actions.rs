@@ -3254,6 +3254,20 @@ pub fn close_warning(state: &AppState, entry: &AgentEntry, drafts: &Drafts) -> O
     Some(format!("{} {}.", entry.summary.title, losses.join(" and ")))
 }
 
+/// The question before the agent closes: what that would lose, and where its session stays.
+pub fn close_question(state: &AppState, agent: AgentId, drafts: &Drafts) -> Option<String> {
+    let entry = state.agents.get(&agent)?;
+    let question = match close_warning(state, entry, drafts) {
+        Some(warning) => format!("{warning} Close it?"),
+        None => format!("Close {}?", entry.summary.title),
+    };
+    Some(if can_reopen(state, &entry.summary) {
+        format!("{question} Its session stays in Resume a session.")
+    } else {
+        question
+    })
+}
+
 /// Closes the agent, after asking when it works, waits for you, or holds a draft.
 pub fn request_close(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) -> Vec<Outgoing> {
     let Some(entry) = state.agents.get(&agent) else {
@@ -4996,6 +5010,56 @@ mod tests {
         assert!(
             undo_close(&mut state).is_empty(),
             "the note went with the undo"
+        );
+    }
+
+    #[test]
+    fn undo_leaves_the_open_agent_selected_where_only_the_user_selects() {
+        let mut state = idle_ordered();
+        state.ui.selection = SelectionRule::Explicit;
+        let mut drafts = Drafts::default();
+        let mut back = state.agents[&AgentId::new(2)].summary.clone();
+        close_agent(&mut state, &mut drafts, AgentId::new(2));
+        select_agent(&mut state, AgentId::new(1));
+
+        undo_close(&mut state);
+        back.id = AgentId::new(4);
+        crate::state::apply::apply(
+            &mut state,
+            &mut drafts,
+            event(cockpit_protocol::Event::AgentAdded(back)),
+            MACHINE,
+        );
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::SessionsResume,
+            Purpose::Reopen,
+            Ok(ResponseBody::AgentStarted {
+                agent: AgentId::new(4),
+            }),
+            MACHINE,
+        );
+
+        assert!(state.agents.contains_key(&AgentId::new(4)));
+        assert_eq!(state.ui.selected, Some(AgentId::new(1)));
+    }
+
+    #[test]
+    fn the_close_question_says_what_is_lost_and_where_the_session_stays() {
+        let mut state = idle_ordered();
+        let agent = AgentId::new(2);
+        let title = state.agents[&agent].summary.title.clone();
+
+        let idle = close_question(&state, agent, &Drafts::default());
+        state.agents.get_mut(&agent).unwrap().summary.status = AgentStatus::Working;
+        let working = close_question(&state, agent, &Drafts::default());
+
+        let stays = "Its session stays in Resume a session.";
+        assert_eq!(idle, Some(format!("Close {title}? {stays}")));
+        assert_eq!(
+            working,
+            Some(format!("{title} is working. Close it? {stays}"))
         );
     }
 
