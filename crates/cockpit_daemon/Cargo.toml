@@ -35,7 +35,7 @@ base64 = "0.23.1"
 jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 portable-pty = "0.9"
 # Tells a thread's copy from a file that Codex changed since.
-sha2 = "0.10.9"
+sha2 = "0.11.2"
 # What changed in a terminal's text since an agent read it.
 similar = "3.2.1"
 acp_protocol.workspace = true

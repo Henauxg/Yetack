@@ -40,7 +40,7 @@ notify-rust = { version = "4.18.2", default-features = false, features = ["z-wit
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10.9"
+sha2 = "0.11.2"
 strum.workspace = true
 # A private folder for the copy of a server's web page, which the browser opens.
 tempfile.workspace = true
