@@ -705,7 +705,7 @@ The hub keeps each terminal's last 512 KB of output, and sends the clients what 
 That message has no sequence number and no log: a shell can write megabytes a second, and an old screen is worth nothing in a replay.
 A client whose queue is full misses it rather than being dropped. Output also skips a client whose queue is half full, since an event that finds the queue full drops the client.
 Each output carries its byte offset in all the shell wrote. `terminal.attach` answers the kept output and its offset, so a client that shows a terminal again writes the kept output, then only the output past it. Output can reach the client before the answer to its attach: the client keeps it until the answer, and writes the part past the kept output.
-The answer also lists the sizes the PTY took over the kept output, each from the byte it took it at, at most 256: its opening size, then each `terminal.resize`. A shell lays its output out for the PTY's size, as its cursor moves and its line ends show, and a client that wrote it all at another size would scatter it. A size taken before any more output replaces the one before, and the sizes no kept byte was written at go with that output. The field is optional, so the protocol's version stays: an older daemon sends none.
+The answer also lists the sizes the PTY took over the kept output, each from the byte it took it at, at most 256: its opening size, then each one it took since (see [Which client leads a terminal](#which-client-leads-a-terminal)). A shell lays its output out for the PTY's size, as its cursor moves and its line ends show, and a client that wrote it all at another size would scatter it. A size taken before any more output replaces the one before, and the sizes no kept byte was written at go with that output. The field is optional, so the protocol's version stays: an older daemon sends none.
 A terminal stays, with its output, after its shell ends, until `terminal.close`. Removing the agent closes its terminals, and stopping the daemon kills their shells.
 
 A daemon also runs terminals of its machine, which belong to none of its agents. The user opens one from an agent's dock in the app, on a machine other than the agent's. The shell then runs under that machine's daemon, not under the agent's.
@@ -747,9 +747,21 @@ A client gets the output of every terminal, unless its hello asks for the output
 - The hub answers the attach and starts the output in one step, before it takes the shell's next output. So each byte is in the answer or in the output that follows, with no gap and no repeat.
 - The hub chooses the clients of each output (module `hub::clients`), rather than the connection, so output a client does not get never enters its queue. On a slow link, it would delay the events and the echo of a key there. It would also fill half of the queue, past which the client misses the output of the terminal it shows.
 - A new connection is attached to no terminal: the client attaches again for each terminal it shows.
-- `terminal.detach` answers `Done` for a closed terminal too, since a screen often closes because its terminal did. For a client that gets every terminal's output, it changes nothing. An agent's session cannot send it.
+- `terminal.detach` answers `Done` for a closed terminal too, since a screen often closes because its terminal did. A client that gets every terminal's output goes on getting it. An agent's session cannot send it.
 
 The protocol's version stays. An older app does not ask, so it gets every terminal's output. An older daemon ignores the part of the hello it does not know and sends every terminal's output, and it answers `terminal.detach` with ``unknown method``.
+
+#### Which client leads a terminal
+
+Two clients may show one terminal, as a desktop and a phone do. The shell writes for one size, and reads each answer to its queries, such as where the cursor is. So one client at a time leads the terminal (module `hub::terminal_viewers`): the shell has the size of that client's screen, and gets only that client's answers.
+
+- The client that opened the terminal leads it, then the one the user typed on last. Showing a terminal, or a screen that changes size, takes no lead.
+- `terminal.resize` says the size of a client's screen. The daemon keeps one for each client that shows the terminal, and the PTY takes the size of the one that leads. `terminal.input` gives the PTY that size before it writes the keys.
+- Once the client that leads detaches or loses its connection, the one that led before it leads again, and the PTY takes its size. When none did, the first one that showed the terminal leads. A desktop that hides a terminal still shows it here, since it does not detach.
+- The clients write the same output, so each one's ghostty-web answers a query in it. The pages tell those answers from the keys typed (`terminal_screen.js`): a `terminal.input` says which of the two it holds, and the daemon drops an answer of a client that does not lead.
+- A client that does not lead draws the output at its own screen's size, though the shell wrote it for another. A full-screen program looks scattered there until the user types.
+
+The protocol's version stays. An older app marks no answer, so each of its answers counts as typed: the shell gets it, and the app takes the lead. An older daemon ignores the mark, writes every answer, and takes the last size it was given.
 
 ### Server and peer checks
 
@@ -1226,7 +1238,7 @@ The paths are in `crates/cockpit_mobile/src/`.
   - A new connection is attached to nothing. The phone lists the agent's terminals again, and draws the open terminal's screen anew once the list comes, which attaches again.
   - An older daemon sends the output of every terminal, and refuses the detach as an unknown method, which the phone only logs. The phone drops the output of every terminal but the one whose screen is open, whatever the daemon.
   - The page draws with ghostty-web and the functions it shares with the desktop. Its script (`ui/terminal.js`) runs while the screen is open, and frees the terminal at its end. The shell keeps running, and the next opening asks for the kept output again. A terminal under the tabs stays as it is. A file or the folder takes the terminal's place among the screens, so that no terminal draws under them.
-  - The terminal takes the size of its screen, and a new one as the keyboard opens or closes. A PTY has one size, so another client that shows the same terminal sees the phone's size until it sets its own.
+  - The terminal says the size of its screen, and a new one as the keyboard opens or closes. The shell has that size while the phone leads the terminal: at once when the phone opened it or shows it alone, else from the first key typed there, and until the screen closes (see [Which client leads a terminal](#which-client-leads-a-terminal)).
   - An Android keyboard sends no key for a letter. It changes the text of a field, and changes it again as it corrects a word. The script compares the field's text before and after each change, and sends the shell the characters to erase and those to add (`ui/terminal_keys.js`). The field starts with line ends of its own, since the keyboard's backspace changes nothing in an empty one, and starts afresh after Enter or a key of the row. The shell never gets those line ends: a caret that moves in the field goes back to its end, and a letter typed elsewhere is sent alone. The field belongs to the screen rather than to a terminal, so the keyboard keeps its word while a terminal starts again.
   - A text with a line end that comes at once is a paste, and goes through ghostty-web's paste as on the desktop. When the shell has bracketed paste off, each line would run as it comes, so the phone shows the text and asks first.
   - Ctrl holds for the next key, from the row or the keyboard, or until its next tap after a double tap. The row's keys go through ghostty-web's own encoder, which knows whether the program wants the application's arrows.

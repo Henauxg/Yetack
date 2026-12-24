@@ -35,7 +35,7 @@ use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
-use crate::hub::{agents, claude_probe, spend, tasks};
+use crate::hub::{claude_probe, spend, tasks};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
 use crate::profiles::KnownLogin;
@@ -454,16 +454,15 @@ impl Hub {
                 progress,
                 reply,
             } => self.sessions_search(params, cancel, progress, reply),
-            HubInput::TerminalAttach {
+            HubInput::ClientRequest {
                 client,
-                params,
+                request,
                 reply,
-            } => agents::respond(reply, self.attach_terminal(client, params)),
-            HubInput::TerminalDetach {
-                client,
-                params,
-                reply,
-            } => agents::respond(reply, Ok(self.detach_terminal(client, params))),
+            } => self.client_request(client, request, reply),
+            HubInput::ClientLeft { client } => {
+                self.clients.remove(client);
+                self.terminals.client_left(client);
+            }
             #[cfg(unix)]
             HubInput::AgentOfProcess { process, reply } => {
                 // The connection may have closed meanwhile.
@@ -573,11 +572,12 @@ impl Hub {
                 reply,
             } => self.shells_found(agent, shells, reply),
             HubInput::TerminalSpawned {
+                client,
                 kind,
                 terminal,
                 spawned,
                 reply,
-            } => self.terminal_spawned(kind, terminal, spawned, reply),
+            } => self.terminal_spawned(client, kind, terminal, spawned, reply),
             HubInput::TerminalOutput { terminal, data } => self.terminal_output(terminal, &data),
             HubInput::TerminalExited { terminal, code } => self.terminal_exited(terminal, code),
         }
@@ -869,8 +869,10 @@ impl Hub {
         inputs: &mut mpsc::Receiver<HubInput>,
         request: Request,
     ) -> Result<ResponseBody, ErrorBody> {
+        use crate::hub::ClientId;
+
         let (reply, answered) = oneshot::channel();
-        self.request(request, reply);
+        self.client_request(ClientId::for_test(0), request, reply);
         self.await_answer(inputs, answered).await
     }
 }

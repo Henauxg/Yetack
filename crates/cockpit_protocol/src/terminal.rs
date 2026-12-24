@@ -155,6 +155,12 @@ pub struct TerminalInputParams {
     pub terminal: TerminalId,
     /// What the user typed, as the terminal encodes it: text and escape sequences.
     pub data: String,
+    /// Whether the client's terminal wrote `data` by itself, to answer a query of the shell's
+    /// such as where the cursor is. Every client that shows the terminal answers, and the shell
+    /// gets the answers of the one that leads it. An older client does not tell them from what
+    /// the user typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

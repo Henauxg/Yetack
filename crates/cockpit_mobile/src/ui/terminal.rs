@@ -80,6 +80,10 @@ enum FromPage {
     Input {
         data: String,
     },
+    /// What the terminal answered by itself to a query of the shell's.
+    Answer {
+        data: String,
+    },
     Resize {
         cols: u16,
         rows: u16,
@@ -547,6 +551,9 @@ async fn receive(
         FromPage::Input { data } => {
             phone.send_terminal_keys(terminals::input(agent, terminal, data));
         }
+        FromPage::Answer { data } => {
+            phone.send_terminal_keys(terminals::answer(agent, terminal, data));
+        }
         FromPage::Resize { cols, rows } => {
             let size = TerminalSize { cols, rows };
             phone.send_terminal_keys(terminals::resize(agent, terminal, size));
@@ -642,6 +649,7 @@ mod tests {
             json!({ "type": "library" }),
             json!({ "type": "attach" }),
             json!({ "type": "input", "data": "ls\r" }),
+            json!({ "type": "answer", "data": "\u{1b}[1;1R" }),
             json!({ "type": "resize", "cols": 53, "rows": 40 }),
             json!({ "type": "lines", "lines": ["$ ls"] }),
             json!({ "type": "taken", "length": 40_000 }),

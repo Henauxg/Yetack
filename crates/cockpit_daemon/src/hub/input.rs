@@ -9,7 +9,7 @@ use cockpit_protocol::{
     AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PastSession,
     PermissionMode, Profile, ProfileId, ProfileState, Repository, Request, ResponseBody,
     ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId,
-    TerminalId, TerminalParams, Timestamp, TransferAction, TransferId,
+    TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -53,17 +53,15 @@ pub(crate) enum HubInput {
         progress: SearchProgress,
         reply: Reply,
     },
-    /// `terminal.attach` from `client`, which gets the terminal's output from then on.
-    TerminalAttach {
+    /// A request from `client`, for those whose effect depends on who asks.
+    ClientRequest {
         client: ClientId,
-        params: TerminalParams,
+        request: Request,
         reply: Reply,
     },
-    /// `terminal.detach` from `client`.
-    TerminalDetach {
+    /// The connection of `client` ended.
+    ClientLeft {
         client: ClientId,
-        params: TerminalParams,
-        reply: Reply,
     },
     /// A connection from under the daemon asks which agent's `claude` is `process`, the daemon's
     /// child it descends from. `None` when it is no agent's.
@@ -217,6 +215,8 @@ pub(crate) enum HubInput {
     },
     /// A task started a terminal's shell in its folder, or could not.
     TerminalSpawned {
+        /// The client that asked for the terminal.
+        client: ClientId,
         kind: TerminalKind,
         terminal: TerminalId,
         spawned: Result<SpawnedShell, ErrorBody>,

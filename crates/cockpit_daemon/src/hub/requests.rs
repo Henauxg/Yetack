@@ -17,6 +17,7 @@ use crate::daemon_config::HOME_ENV;
 use crate::git::GitError;
 use crate::harness::HarnessRequest;
 use crate::harness::claude::words;
+use crate::hub::clients::ClientId;
 use crate::hub::input::{ControlPurpose, Reply};
 use crate::hub::state::{Agent, HistoryWait, Hub};
 use crate::hub::{agents, errors, history, past_sessions, start};
@@ -41,6 +42,30 @@ struct FileAccess {
 }
 
 impl Hub {
+    /// Acts on a request from `client`: a terminal's depends on who shows it.
+    pub(super) fn client_request(&mut self, client: ClientId, request: Request, reply: Reply) {
+        match request {
+            Request::AgentTerminalOpen(params) => self.open_terminal(client, params, reply),
+            Request::MachineTerminalOpen(params) => {
+                self.open_machine_terminal(client, params, reply);
+            }
+            Request::TerminalAttach(params) => {
+                agents::respond(reply, self.attach_terminal(client, params));
+            }
+            Request::TerminalDetach(params) => {
+                agents::respond(reply, Ok(self.detach_terminal(client, params)));
+            }
+            Request::TerminalInput(params) => {
+                agents::respond(reply, self.type_in_terminal(client, params));
+            }
+            Request::TerminalResize(params) => {
+                agents::respond(reply, self.resize_terminal(client, params));
+            }
+            request => self.request(request, reply),
+        }
+    }
+
+    /// Acts on a request that is the same whoever sends it.
     pub(super) fn request(&mut self, request: Request, reply: Reply) {
         match request {
             Request::AgentStart(params) => self.start_agent(params, reply),
@@ -166,10 +191,7 @@ impl Hub {
                     ControlPurpose::ReloadPlugins { reply, before },
                 );
             }
-            Request::AgentTerminalOpen(params) => self.open_terminal(params, reply),
             Request::AgentTerminals(params) => self.list_terminals(params.agent, reply),
-            Request::TerminalInput(params) => agents::respond(reply, self.type_in_terminal(params)),
-            Request::TerminalResize(params) => agents::respond(reply, self.resize_terminal(params)),
             Request::TerminalClose(params) => agents::respond(reply, self.close_terminal(params)),
             Request::TerminalShare(params) => agents::respond(reply, self.share_terminal(params)),
             Request::TerminalRename(params) => agents::respond(reply, self.rename_terminal(params)),
@@ -244,11 +266,16 @@ impl Hub {
                     "a search goes through a client's connection".to_owned(),
                 )),
             ),
-            Request::TerminalAttach(_) | Request::TerminalDetach(_) => agents::respond(
+            Request::AgentTerminalOpen(_)
+            | Request::MachineTerminalOpen(_)
+            | Request::TerminalAttach(_)
+            | Request::TerminalDetach(_)
+            | Request::TerminalInput(_)
+            | Request::TerminalResize(_) => agents::respond(
                 reply,
                 Err(ErrorBody::new(
                     ErrorCode::InvalidRequest,
-                    "a terminal's output goes through a client's connection".to_owned(),
+                    "a terminal goes through a client's connection".to_owned(),
                 )),
             ),
             Request::FoldersList(params) => list_folders(params, reply),
@@ -259,7 +286,6 @@ impl Hub {
             }
             Request::MachineHarnesses => self.list_harnesses(reply),
             Request::MachineUpdateHarness(params) => self.update_harness(params, reply),
-            Request::MachineTerminalOpen(params) => self.open_machine_terminal(params, reply),
             Request::MachineTerminals => self.list_machine_terminals(reply),
             Request::ProfilesList => self.profiles_list(reply),
             Request::ProfilesAdd(params) => self.profiles_add(params, reply),

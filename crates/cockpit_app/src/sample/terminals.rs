@@ -315,6 +315,7 @@ mod tests {
             agent: Some(agent()),
             terminal,
             data: data.to_owned(),
+            answer: false,
         });
         let answered = terminals.answer(&request).unwrap();
         assert!(matches!(answered.answer, Ok(ResponseBody::Done)));

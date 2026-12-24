@@ -184,7 +184,8 @@ pub enum Request {
     /// The branch and the changed files of the agent's checkout and of the checkouts it worked
     /// in. Answered by `GitStatus`.
     AgentGitStatus(AgentParams),
-    /// Starts a shell on a PTY in the agent's folder. Answered by `TerminalOpened`.
+    /// Starts a shell on a PTY in the agent's folder. The client leads the terminal until the user
+    /// types on another one: see `TerminalResize`. Answered by `TerminalOpened`.
     AgentTerminalOpen(TerminalOpenParams),
     /// The agent's terminals. Answered by `Terminals`.
     AgentTerminals(AgentParams),
@@ -196,9 +197,11 @@ pub enum Request {
     /// client attached. A client that gets every terminal's output goes on getting it. Answered by
     /// `Done`, for a closed terminal too.
     TerminalDetach(TerminalParams),
-    /// Writes to a terminal what the user typed. Answered by `Done`.
+    /// Writes to a terminal what the user typed, and has the client lead it. Answered by `Done`.
     TerminalInput(TerminalInputParams),
-    /// Answered by `Done`.
+    /// Says the size of the client's screen. The terminal takes the size of the client that leads
+    /// it, the one typed on last, and that of the one before once it detaches or leaves. Answered
+    /// by `Done`.
     TerminalResize(TerminalResizeParams),
     /// Ends a terminal's shell and forgets the terminal. Answered by `Done`.
     TerminalClose(TerminalParams),

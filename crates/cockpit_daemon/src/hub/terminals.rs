@@ -16,6 +16,9 @@
 //!
 //! The user may share a terminal with its agent, which then reads the kept output as text
 //! (`terminal.read_text`, module `terminal_text`), and may give its tab a name.
+//!
+//! Several clients may show one terminal. The one that leads it gives the PTY its size and answers
+//! the shell's queries (module `terminal_viewers`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::RandomState;
@@ -47,6 +50,7 @@ use crate::hub::clients::ClientId;
 use crate::hub::input::{HubInput, Reply};
 use crate::hub::shells::{self, Shell};
 use crate::hub::state::{CLIENT_QUEUE, Hub};
+use crate::hub::terminal_viewers::Viewers;
 use crate::hub::{errors, start, terminal_text};
 use crate::process::program::NESTED_SESSION_ENV;
 #[cfg(windows)]
@@ -127,6 +131,9 @@ struct Terminal {
     /// To the thread that writes to the shell.
     input: std_mpsc::Sender<Vec<u8>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    viewers: Viewers,
+    /// The PTY's size.
+    size: TerminalSize,
     /// The last output, at most [`RECENT_BYTES`].
     recent: VecDeque<u8>,
     /// How many bytes the shell wrote in all.
@@ -196,10 +203,33 @@ impl Terminal {
         }
     }
 
+    /// Gives the PTY the size of the client that leads the terminal, unless it has it.
+    fn follow_lead(&mut self) -> Result<(), String> {
+        let Some(size) = self.viewers.size().map(taken) else {
+            return Ok(());
+        };
+        if size == self.size {
+            return Ok(());
+        }
+        self.master
+            .resize(pty_size(size))
+            .map_err(|error| format!("cannot resize the terminal: {error}"))?;
+        self.note_size(size);
+        Ok(())
+    }
+
+    /// As [`Terminal::follow_lead`], where nobody waits for the outcome.
+    fn follow_lead_quietly(&mut self) {
+        if let Err(error) = self.follow_lead() {
+            tracing::warn!("a client leads a terminal at another's size: {error}");
+        }
+    }
+
     /// Notes that the PTY took `size` after the output so far. A size taken before any more
     /// output replaces the one before it.
     fn note_size(&mut self, size: TerminalSize) {
         let size = taken(size);
+        self.size = size;
         if self
             .sizes
             .back()
@@ -252,10 +282,11 @@ impl Terminals {
         Some(terminal)
     }
 
-    /// Makes `shell`, started as `terminal`, a terminal of `kind`, and starts the threads that
-    /// read and write it. Returns its title.
+    /// Makes `shell`, started as `terminal`, a terminal of `kind` that `opener` shows, and starts
+    /// the threads that read and write it. Returns its title.
     pub(super) fn add(
         &mut self,
+        opener: Option<ClientId>,
         kind: TerminalKind,
         terminal: TerminalId,
         shell: SpawnedShell,
@@ -290,6 +321,9 @@ impl Terminals {
                 master,
                 input,
                 killer,
+                viewers: opener
+                    .map_or_else(Viewers::default, |client| Viewers::opened_by(client, size)),
+                size: taken(size),
                 recent: VecDeque::new(),
                 written: 0,
                 sizes: VecDeque::from([TerminalSizeAt {
@@ -391,30 +425,67 @@ impl Terminals {
             .ok_or_else(|| "This terminal is closed.".to_owned())
     }
 
+    /// Writes to the shell what the user typed on `client`, which leads from then on, or what its
+    /// terminal answered, when it leads.
     pub(super) fn input(
         &mut self,
-        agent: Option<AgentId>,
-        terminal: TerminalId,
-        data: String,
+        client: ClientId,
+        params: TerminalInputParams,
     ) -> Result<(), String> {
+        let TerminalInputParams {
+            agent,
+            terminal,
+            data,
+            answer,
+        } = params;
         let open = self.named(agent, terminal)?;
+        if answer {
+            if !open.viewers.takes_answers_of(client) {
+                return Ok(());
+            }
+        } else {
+            open.viewers.typed(client, open.size);
+            open.follow_lead_quietly();
+        }
         open.input
             .send(data.into_bytes())
             .map_err(|_| "The terminal's shell ended.".to_owned())
     }
 
+    /// Notes the size of `client`'s screen, which the PTY takes when the client leads.
     pub(super) fn resize(
         &mut self,
-        agent: Option<AgentId>,
-        terminal: TerminalId,
-        size: TerminalSize,
+        client: ClientId,
+        params: TerminalResizeParams,
     ) -> Result<(), String> {
-        let open = self.named(agent, terminal)?;
-        open.master
-            .resize(pty_size(size))
-            .map_err(|error| format!("cannot resize the terminal: {error}"))?;
-        open.note_size(size);
-        Ok(())
+        let open = self.named(params.agent, params.terminal)?;
+        open.viewers.resize(client, params.size);
+        open.follow_lead()
+    }
+
+    /// `client` shows the terminal. Until it gives a size, its screen has the PTY's: it gives its
+    /// own when the kept output shows another.
+    pub(super) fn attached(&mut self, client: ClientId, terminal: TerminalId) {
+        if let Some(open) = self.open.get_mut(&terminal) {
+            open.viewers.show(client, open.size);
+            open.follow_lead_quietly();
+        }
+    }
+
+    /// `client` shows the terminal no more.
+    pub(super) fn detached(&mut self, client: ClientId, terminal: TerminalId) {
+        if let Some(open) = self.open.get_mut(&terminal) {
+            open.viewers.leave(client);
+            open.follow_lead_quietly();
+        }
+    }
+
+    /// `client` shows no terminal any more.
+    pub(super) fn client_left(&mut self, client: ClientId) {
+        for open in self.open.values_mut() {
+            open.viewers.leave(client);
+            open.follow_lead_quietly();
+        }
     }
 
     /// The output kept, base64, where it starts in everything the shell wrote, and the sizes the
@@ -707,19 +778,26 @@ fn write_input(
 
 impl Hub {
     /// Starts the shell asked for, or the default one, in the agent's folder.
-    pub(super) fn open_terminal(&mut self, params: TerminalOpenParams, reply: Reply) {
+    pub(super) fn open_terminal(
+        &mut self,
+        client: ClientId,
+        params: TerminalOpenParams,
+        reply: Reply,
+    ) {
         let TerminalOpenParams { agent, size, shell } = params;
         let folder = match self.agent(agent) {
             Ok(found) => found.record.folder.clone(),
             Err(error) => return respond(reply, Err(error)),
         };
-        self.start_shell(TerminalKind::Agent(agent), folder, size, shell, reply);
+        let kind = TerminalKind::Agent(agent);
+        self.start_shell(client, kind, folder, size, shell, reply);
     }
 
     /// Starts the shell asked for, or the default one, in the folder the client names, or in the
     /// home folder.
     pub(super) fn open_machine_terminal(
         &mut self,
+        client: ClientId,
         params: MachineTerminalOpenParams,
         reply: Reply,
     ) {
@@ -755,13 +833,14 @@ impl Hub {
             folder: folder.clone(),
             owner,
         };
-        self.start_shell(kind, folder, size, shell, reply);
+        self.start_shell(client, kind, folder, size, shell, reply);
     }
 
     /// Starts the shell in `folder` in a task, with the time limit of an agent's start. The hub
     /// takes the terminal and answers in [`Hub::terminal_spawned`].
     fn start_shell(
         &mut self,
+        client: ClientId,
         kind: TerminalKind,
         folder: PathBuf,
         size: TerminalSize,
@@ -788,6 +867,7 @@ impl Hub {
             .await;
             let spawned = spawned.unwrap_or_else(|error| Err(start::not_answered(&folder, &error)));
             let input = HubInput::TerminalSpawned {
+                client,
                 kind,
                 terminal,
                 spawned,
@@ -804,17 +884,19 @@ impl Hub {
     /// A task started a terminal's shell, or could not.
     pub(super) fn terminal_spawned(
         &mut self,
+        client: ClientId,
         kind: TerminalKind,
         terminal: TerminalId,
         spawned: Result<SpawnedShell, ErrorBody>,
         reply: Reply,
     ) {
-        let opened = spawned.and_then(|shell| self.add_terminal(kind, terminal, shell));
+        let opened = spawned.and_then(|shell| self.add_terminal(client, kind, terminal, shell));
         respond(reply, opened);
     }
 
     fn add_terminal(
         &mut self,
+        client: ClientId,
         kind: TerminalKind,
         terminal: TerminalId,
         shell: SpawnedShell,
@@ -824,9 +906,11 @@ impl Hub {
             self.agent(*agent)?;
         }
         let agent = kind.agent();
+        // A client that left meanwhile would lead the terminal for good.
+        let opener = Some(client).filter(|client| self.clients.is_connected(*client));
         let title = self
             .terminals
-            .add(kind, terminal, shell, &self.inputs)
+            .add(opener, kind, terminal, shell, &self.inputs)
             .map_err(unsupported)?;
         self.send_terminal(TerminalUpdate {
             agent,
@@ -912,6 +996,7 @@ impl Hub {
             .terminals
             .screen(params.agent, params.terminal)
             .map_err(not_found)?;
+        self.terminals.attached(client, params.terminal);
         self.clients.attach(client, params.terminal);
         Ok(ResponseBody::TerminalScreen {
             offset,
@@ -927,27 +1012,26 @@ impl Hub {
         client: ClientId,
         params: TerminalParams,
     ) -> ResponseBody {
+        self.terminals.detached(client, params.terminal);
         self.clients.detach(client, params.terminal);
         ResponseBody::Done
     }
 
     pub(super) fn type_in_terminal(
         &mut self,
+        client: ClientId,
         params: TerminalInputParams,
     ) -> Result<ResponseBody, ErrorBody> {
-        self.terminals
-            .input(params.agent, params.terminal, params.data)
-            .map_err(not_found)?;
+        self.terminals.input(client, params).map_err(not_found)?;
         Ok(ResponseBody::Done)
     }
 
     pub(super) fn resize_terminal(
         &mut self,
+        client: ClientId,
         params: TerminalResizeParams,
     ) -> Result<ResponseBody, ErrorBody> {
-        self.terminals
-            .resize(params.agent, params.terminal, params.size)
-            .map_err(not_found)?;
+        self.terminals.resize(client, params).map_err(not_found)?;
         Ok(ResponseBody::Done)
     }
 
@@ -1305,7 +1389,7 @@ mod tests {
         hub.clients.push(client);
         let (reply, mut answered) = oneshot::channel();
 
-        hub.request(open_request(agent), reply);
+        hub.client_request(ClientId::for_test(0), open_request(agent), reply);
         let at_once = answered.try_recv().is_ok();
         let listed_at_once = hub.terminals.list(agent).len();
         let opened = hub.await_answer(&mut inputs, answered).await;
@@ -1491,6 +1575,7 @@ mod tests {
         let (reply, mut answered) = oneshot::channel();
 
         hub.terminal_spawned(
+            ClientId::for_test(0),
             TerminalKind::Agent(agent),
             terminal,
             spawned.map_err(unsupported),
@@ -1535,6 +1620,8 @@ mod tests {
             master: pair.master,
             input,
             killer,
+            viewers: Viewers::default(),
+            size: SMALL,
             recent: VecDeque::new(),
             written: 0,
             sizes: VecDeque::from([TerminalSizeAt {
@@ -1687,9 +1774,12 @@ mod tests {
         terminals.output(TerminalId::new(1), b"ls\r\n");
         terminals
             .resize(
-                Some(AgentId::new(3)),
-                TerminalId::new(1),
-                TerminalSize { cols: 0, rows: 0 },
+                ClientId::for_test(0),
+                TerminalResizeParams {
+                    agent: Some(AgentId::new(3)),
+                    terminal: TerminalId::new(1),
+                    size: TerminalSize { cols: 0, rows: 0 },
+                },
             )
             .unwrap();
 
@@ -1722,18 +1812,17 @@ mod tests {
 
     /// The hub's answer to `request`, which may come from a blocking thread rather than the hub.
     async fn answer(hub: &mut Hub, request: Request) -> Result<ResponseBody, ErrorBody> {
+        answer_to(hub, ClientId::for_test(0), request).await
+    }
+
+    /// The hub's answer to `client`'s `request`.
+    async fn answer_to(
+        hub: &mut Hub,
+        client: ClientId,
+        request: Request,
+    ) -> Result<ResponseBody, ErrorBody> {
         let (reply, answered) = tokio::sync::oneshot::channel();
-        match request {
-            Request::TerminalAttach(params) => {
-                let client = hub.clients.push(mpsc::channel(1).0);
-                hub.handle(HubInput::TerminalAttach {
-                    client,
-                    params,
-                    reply,
-                });
-            }
-            request => hub.request(request, reply),
-        }
+        hub.client_request(client, request, reply);
         tokio::time::timeout(std::time::Duration::from_secs(10), answered)
             .await
             .expect("an answer in time")
@@ -2508,6 +2597,7 @@ mod tests {
             agent,
             terminal,
             data: "ls\r".to_owned(),
+            answer: false,
         })
     }
 
@@ -2521,6 +2611,134 @@ mod tests {
 
     fn close(agent: Option<AgentId>, terminal: TerminalId) -> Request {
         Request::TerminalClose(TerminalParams { agent, terminal })
+    }
+
+    /// The machine's terminal 2 of [`hub_with_machine_terminal`], with a shell that reads what is
+    /// typed.
+    fn listening_shell(hub: &mut Hub) -> std_mpsc::Receiver<Vec<u8>> {
+        let (input, typed) = std_mpsc::channel();
+        hub.terminals
+            .open
+            .get_mut(&TerminalId::new(2))
+            .unwrap()
+            .input = input;
+        typed
+    }
+
+    fn give_size(cols: u16) -> Request {
+        Request::TerminalResize(TerminalResizeParams {
+            agent: None,
+            terminal: TerminalId::new(2),
+            size: TerminalSize { cols, rows: 24 },
+        })
+    }
+
+    fn give_input(data: &str, answer: bool) -> Request {
+        Request::TerminalInput(TerminalInputParams {
+            agent: None,
+            terminal: TerminalId::new(2),
+            data: data.to_owned(),
+            answer,
+        })
+    }
+
+    /// The columns of the PTY of terminal 2.
+    fn pty_cols(hub: &Hub) -> u16 {
+        let open = &hub.terminals.open[&TerminalId::new(2)];
+        open.master.get_size().unwrap().cols
+    }
+
+    #[tokio::test]
+    async fn a_terminal_has_the_size_of_the_client_typed_on_last_until_it_leaves() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, _agent, _frames) = hub_with_machine_terminal(temp.path());
+        let _typed = listening_shell(&mut hub);
+        let desktop = hub.clients.push(mpsc::channel(16).0);
+        let phone = hub.clients.push(mpsc::channel(16).0);
+        let on = attach(None, TerminalId::new(2));
+        let off = Request::TerminalDetach(TerminalParams {
+            agent: None,
+            terminal: TerminalId::new(2),
+        });
+        let steps = [
+            ("the desktop shows it", desktop, on.clone(), 80),
+            ("and gives its size", desktop, give_size(120), 120),
+            ("the phone shows it", phone, on.clone(), 120),
+            ("and gives its size", phone, give_size(50), 120),
+            ("the phone types", phone, give_input("l", false), 50),
+            ("the desktop's pane grows", desktop, give_size(130), 50),
+            ("the phone turns", phone, give_size(90), 90),
+            ("the phone's screen closes", phone, off, 130),
+            ("and opens again", phone, on, 130),
+            ("with its size", phone, give_size(50), 130),
+            ("the phone types again", phone, give_input("s", false), 50),
+        ];
+
+        for (step, client, request, cols) in steps {
+            answer_to(&mut hub, client, request).await.unwrap();
+            assert_eq!(pty_cols(&hub), cols, "{step}");
+        }
+        hub.handle(HubInput::ClientLeft { client: phone });
+        assert_eq!(pty_cols(&hub), 130, "the phone lost its connection");
+
+        let sizes = hub
+            .terminals
+            .screen(None, TerminalId::new(2))
+            .unwrap()
+            .sizes;
+        let last = sizes.last().map(|last| last.size.cols);
+        assert_eq!(last, Some(130), "the kept output's size follows");
+    }
+
+    /// Both clients show the terminal and answer its shell's query. The shell reads one answer.
+    #[tokio::test]
+    async fn the_shell_gets_the_answers_of_the_client_that_leads_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, _agent, _frames) = hub_with_machine_terminal(temp.path());
+        let typed = listening_shell(&mut hub);
+        let desktop = hub.clients.push(mpsc::channel(16).0);
+        let phone = hub.clients.push(mpsc::channel(16).0);
+        for client in [desktop, phone] {
+            answer_to(&mut hub, client, attach(None, TerminalId::new(2)))
+                .await
+                .unwrap();
+        }
+
+        for (client, data, answer) in [
+            (phone, "phone 1", true),
+            (desktop, "desktop 1", true),
+            (phone, "ls", false),
+            (desktop, "desktop 2", true),
+            (phone, "phone 2", true),
+        ] {
+            answer_to(&mut hub, client, give_input(data, answer))
+                .await
+                .unwrap();
+        }
+
+        let read: Vec<String> = typed
+            .try_iter()
+            .map(|data| String::from_utf8(data).unwrap())
+            .collect();
+        assert_eq!(read, ["desktop 1", "ls", "phone 2"]);
+    }
+
+    /// The client's connection ends while the shell it asked for starts.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_client_that_left_before_its_terminal_opened_does_not_lead_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs, agent) = hub_with_agent(temp.path());
+        let gone = hub.clients.push(mpsc::channel(16).0);
+        let phone = hub.clients.push(mpsc::channel(16).0);
+        let (reply, answered) = tokio::sync::oneshot::channel();
+
+        hub.client_request(gone, open_request(agent), reply);
+        hub.handle(HubInput::ClientLeft { client: gone });
+        hub.await_answer(&mut inputs, answered).await.unwrap();
+
+        let open = hub.terminals.open.values().next().unwrap();
+        assert!(open.viewers.takes_answers_of(phone));
     }
 
     /// A request without an agent names one of the machine's terminals, and one with an agent

@@ -19,6 +19,8 @@ const send = (message) => dioxus.send(message);
 const css = getComputedStyle(document.documentElement);
 const color = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
 const terminals = new Map();
+// The connection each live terminal is on, by its name.
+let connections = new Map();
 const key = (agent, terminal) => `${agent}:${terminal}`;
 
 // When each terminal started again lately, after a gap or a failure. Past a few in a row, it waits
@@ -104,6 +106,11 @@ function restart(entry, afterGap) {
     return;
   }
   restarts.set(entry.name, [...recent, now]);
+  startAgain(entry);
+}
+
+// Has a new screen take the place of a terminal's.
+function startAgain(entry) {
   // Without the focus, it does not take it from the composer.
   unfocused = entry.box.contains(document.activeElement) ? null : entry.name;
   try {
@@ -353,12 +360,16 @@ function terminalFor(agent, terminal) {
   // the output holds, such as the cursor's place, and the shell reads those answers as typed: only
   // the answers to a fresh terminal's queries reach it, since older ones were answered long ago.
   const replaying = { on: false, answers: false };
-  const sendInput = (data) => send({ type: "input", agent, terminal, data });
-  term.onData((data) => {
-    if (!replaying.on || replaying.answers) {
-      sendInput(data);
-    }
-  });
+  const sendAnswer = (data) => send({ type: "answer", agent, terminal, data });
+  tellAnswersApart(
+    term,
+    (data) => send({ type: "input", agent, terminal, data }),
+    (data) => {
+      if (!replaying.on || replaying.answers) {
+        sendAnswer(data);
+      }
+    },
+  );
   const sendSize = ({ cols, rows }) => send({ type: "resize", agent, terminal, cols, rows });
   term.onResize((size) => {
     if (!replaying.on) {
@@ -528,7 +539,7 @@ function terminalFor(agent, terminal) {
     box,
     scrollbar,
     sendSize,
-    sendInput,
+    sendAnswer,
     replaying,
     attach,
     hyperlinks,
@@ -712,12 +723,22 @@ function receive(message) {
   } else if (message.type === "focus" && entry !== undefined) {
     entry.term.focus();
   } else if (message.type === "live") {
-    const live = new Set(message.terminals.map(({ agent, terminal }) => key(agent, terminal)));
+    const live = new Map(
+      message.terminals.map((shown) => [key(shown.agent, shown.terminal), shown.connection]),
+    );
+    const before = connections;
+    connections = live;
     for (const gone of [...terminals.values()].filter((entry) => !live.has(entry.name))) {
       forget(gone);
     }
     for (const name of [...restarts.keys()].filter((name) => !live.has(name))) {
       restarts.delete(name);
+    }
+    // The daemon takes a new connection for another client: the terminal attaches again.
+    for (const entry of [...terminals.values()]) {
+      if (before.has(entry.name) && before.get(entry.name) !== live.get(entry.name)) {
+        startAgain(entry);
+      }
     }
   }
 }

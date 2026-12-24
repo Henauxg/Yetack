@@ -16,7 +16,9 @@ use cockpit_app::render::{self, LineRef};
 use cockpit_app::state::docks::{self, Dock, TabKey};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::terminal_menu::{self, MenuSpot, TerminalLink};
-use cockpit_app::state::terminals::{self, AgentTerminals, DockedTerminal, SHARED_TOOLTIP};
+use cockpit_app::state::terminals::{
+    self, AgentTerminals, DockedTerminal, LiveTerminal, SHARED_TOOLTIP,
+};
 use cockpit_app::state::{
     AppState, Popover, actions, grouping, machine_terminals, pages, terminal_tab_menu,
 };
@@ -94,6 +96,12 @@ enum FromPage {
         text: String,
     },
     Input {
+        agent: AgentId,
+        terminal: TerminalId,
+        data: String,
+    },
+    /// What the terminal answered by itself to a query of the shell's.
+    Answer {
         agent: AgentId,
         terminal: TerminalId,
         data: String,
@@ -189,7 +197,7 @@ enum ToPage {
         fresh: bool,
     },
     /// The terminals the page keeps a screen for.
-    Live { terminals: Vec<DockedTerminal> },
+    Live { terminals: Vec<LiveTerminal> },
     /// The answer to [`FromPage::Links`].
     Links { id: u64, links: Vec<PageLink> },
     /// A row of the right-click menu that only the page can run.
@@ -468,6 +476,11 @@ fn receive(cockpit: Cockpit, script: document::Eval, message: FromPage) {
             terminal,
             data,
         } => cockpit.send_terminal_keys(terminals::input(agent, terminal, data)),
+        FromPage::Answer {
+            agent,
+            terminal,
+            data,
+        } => cockpit.send_terminal_keys(terminals::answer(agent, terminal, data)),
         FromPage::Resize {
             agent,
             terminal,
@@ -944,7 +957,10 @@ mod tests {
                 fresh: true,
             },
             ToPage::Live {
-                terminals: vec![DockedTerminal { agent, terminal }],
+                terminals: vec![LiveTerminal {
+                    docked: DockedTerminal { agent, terminal },
+                    connection: 1,
+                }],
             },
             ToPage::Links {
                 id: 5,
@@ -964,6 +980,7 @@ mod tests {
         ];
         let from_page = [
             r#"{"type":"input","agent":3,"terminal":2,"data":"ls\r"}"#,
+            r#"{"type":"answer","agent":3,"terminal":2,"data":"\u001b[1;1R"}"#,
             r#"{"type":"resize","agent":3,"terminal":2,"cols":100,"rows":30}"#,
             r#"{"type":"title","agent":3,"terminal":2,"title":"vim"}"#,
             r#"{"type":"attach","agent":3,"terminal":2}"#,
@@ -1007,7 +1024,7 @@ mod tests {
                     "sizes": [{ "offset": 0, "size": { "cols": 80, "rows": 24 } }],
                     "fresh": true,
                 },
-                { "type": "live", "terminals": [{ "agent": 3, "terminal": 2 }] },
+                { "type": "live", "terminals": [{ "agent": 3, "terminal": 2, "connection": 1 }] },
                 { "type": "links", "id": 5, "links": [{ "start": 0, "end": 6, "path": "a.rs", "line": 2 }] },
                 { "type": "act", "agent": 3, "terminal": 2, "action": "clear" },
                 { "type": "scrollback", "bytes": 25_000_000 },
@@ -1018,6 +1035,7 @@ mod tests {
                 parsed.as_slice(),
                 [
                     FromPage::Input { .. },
+                    FromPage::Answer { .. },
                     FromPage::Resize {
                         cols: 100,
                         rows: 30,

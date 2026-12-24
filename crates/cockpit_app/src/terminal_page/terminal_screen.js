@@ -226,6 +226,23 @@ function resizeTo(term, size) {
   }
 }
 
+// Gives `type` the keys and the pastes that `term` emits, and `answer` what it emits by itself as
+// it writes the shell's output: the answers to the shell's queries, such as the cursor's place. No
+// key comes during a write.
+function tellAnswersApart(term, type, answer) {
+  let writing = false;
+  const write = term.write;
+  term.write = (data, callback) => {
+    writing = true;
+    try {
+      write.call(term, data, callback);
+    } finally {
+      writing = false;
+    }
+  };
+  term.onData((data) => (writing ? answer : type)(data));
+}
+
 // Takes the answers to queries that ghostty-web still holds: a write emits at most 256 bytes of
 // them, and the next write would send the rest to the shell. With `keep`, they go to the shell
 // now, after the ones the writes emitted; without it, they go nowhere.
@@ -241,7 +258,7 @@ function takeAnswers(entry, keep) {
   let answer = wasm.readResponse();
   while (answer !== null) {
     if (keep) {
-      entry.sendInput(answer);
+      entry.sendAnswer(answer);
     }
     answer = wasm.readResponse();
   }
@@ -282,7 +299,8 @@ function replay(entry, start, data, sizes, fresh) {
       entry.replaying.answers = false;
     }
   }
-  // The PTY keeps the size another client gave it, or the one it opened with, until told.
+  // Until told, the daemon takes the PTY's size for this screen's, and gives it to the PTY once the
+  // user types here.
   const last = sizes.at(-1)?.size;
   if (last !== undefined && (last.cols !== pane.cols || last.rows !== pane.rows)) {
     entry.sendSize(pane);

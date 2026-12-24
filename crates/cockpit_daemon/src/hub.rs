@@ -28,6 +28,7 @@ mod start;
 mod state;
 mod tasks;
 mod terminal_text;
+mod terminal_viewers;
 mod terminals;
 mod transfers;
 mod usage_refresh;

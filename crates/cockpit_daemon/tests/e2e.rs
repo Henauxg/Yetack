@@ -3341,6 +3341,7 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
             agent: Some(agent),
             terminal,
             data: "pwd; echo marker-$((40 + 2))\n".to_owned(),
+            answer: false,
         }))
         .await;
     let deadline = Instant::now() + WAIT;
@@ -3424,6 +3425,7 @@ async fn a_machine_terminal_runs_a_shell_in_the_home_folder() {
             agent: None,
             terminal,
             data: "pwd; echo marker-$((40 + 2))\n".to_owned(),
+            answer: false,
         }))
         .await;
     let deadline = Instant::now() + WAIT;

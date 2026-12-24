@@ -64,13 +64,18 @@ declare function replay(
     term: any;
     replaying: { on: boolean; answers: boolean };
     hyperlinks: { reset(): void };
-    sendInput(data: string): void;
+    sendAnswer(data: string): void;
     sendSize(size: ShellSize): void;
   },
   start: number,
   data: Uint8Array,
   sizes: { offset: number; size: ShellSize }[],
   fresh: boolean,
+): void;
+declare function tellAnswersApart(
+  term: any,
+  type: (data: string) => void,
+  answer: (data: string) => void,
 ): void;
 declare function scrollbarFor(term: any, box: HTMLElement): () => void;
 declare function openIn(

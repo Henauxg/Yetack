@@ -14,6 +14,13 @@ use tokio::sync::mpsc::error::TrySendError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClientId(u64);
 
+#[cfg(test)]
+impl ClientId {
+    pub(super) const fn for_test(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 /// The terminals whose output a client gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum OutputOf {
@@ -55,6 +62,15 @@ impl Clients {
             output_of,
         });
         id
+    }
+
+    pub(super) fn is_connected(&self, client: ClientId) -> bool {
+        self.connected.iter().any(|known| known.id == client)
+    }
+
+    /// Forgets a client whose connection ended.
+    pub(super) fn remove(&mut self, client: ClientId) {
+        self.connected.retain(|known| known.id != client);
     }
 
     /// Sends `terminal`'s output to the client from the next one on.

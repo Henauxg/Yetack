@@ -1003,6 +1003,7 @@ fn requests() -> Vec<Request> {
             agent: Some(agent),
             terminal: TerminalId::new(2),
             data: "ls\r".to_owned(),
+            answer: false,
         }),
         Request::TerminalResize(TerminalResizeParams {
             agent: Some(agent),
@@ -4013,6 +4014,13 @@ fn a_machine_terminal_names_no_agent_on_the_wire() {
         agent: None,
         terminal: TerminalId::new(5),
         data: "ls\r".to_owned(),
+        answer: false,
+    });
+    let answer = Request::TerminalInput(TerminalInputParams {
+        agent: None,
+        terminal: TerminalId::new(5),
+        data: "\u{1b}[1;1R".to_owned(),
+        answer: true,
     });
     let update = TerminalUpdate {
         agent: None,
@@ -4031,6 +4039,13 @@ fn a_machine_terminal_names_no_agent_on_the_wire() {
     assert_wire(
         &input,
         json!({"method": "terminal.input", "params": {"terminal": 5, "data": "ls\r"}}),
+    );
+    assert_wire(
+        &answer,
+        json!({
+            "method": "terminal.input",
+            "params": {"terminal": 5, "data": "\u{1b}[1;1R", "answer": true},
+        }),
     );
     assert_wire(
         &update,

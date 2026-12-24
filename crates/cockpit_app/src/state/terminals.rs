@@ -69,6 +69,16 @@ pub struct DockedTerminal {
     pub terminal: TerminalId,
 }
 
+/// A terminal the page keeps a screen for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LiveTerminal {
+    #[serde(flatten)]
+    pub docked: DockedTerminal,
+    /// Which of the app's connections to its machine this is. The daemon takes each for another
+    /// client, which has shown no terminal yet: the page shows the terminal afresh.
+    pub connection: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalTab {
     pub terminal: TerminalId,
@@ -188,14 +198,20 @@ pub fn selected(state: &AppState) -> Option<(AgentId, &AgentTerminals)> {
 }
 
 /// Every agent's terminals: the page keeps a screen for these and drops the others.
-pub fn live(state: &AppState) -> Vec<DockedTerminal> {
+pub fn live(state: &AppState) -> Vec<LiveTerminal> {
     state
         .agents
         .iter()
         .flat_map(|(agent, entry)| {
-            entry.terminals.tabs.iter().map(|tab| DockedTerminal {
-                agent: *agent,
-                terminal: tab.terminal,
+            entry.terminals.tabs.iter().map(|tab| LiveTerminal {
+                docked: DockedTerminal {
+                    agent: *agent,
+                    terminal: tab.terminal,
+                },
+                connection: state
+                    .machines
+                    .get(MachineId::of_terminal(tab.terminal))
+                    .map_or(0, |known| known.connections),
             })
         })
         .collect()
@@ -1203,18 +1219,31 @@ pub fn set_title(state: &mut AppState, agent: AgentId, terminal: TerminalId, tit
     }
 }
 
+/// What the user typed. This client then leads the terminal: the shell writes for its size.
 pub fn input(agent: AgentId, terminal: TerminalId, data: String) -> Outgoing {
+    to_shell(agent, terminal, data, /* answer */ false)
+}
+
+/// What the page's terminal answered by itself to a query of the shell's. The daemon keeps it from
+/// the shell while another client leads the terminal.
+pub fn answer(agent: AgentId, terminal: TerminalId, data: String) -> Outgoing {
+    to_shell(agent, terminal, data, /* answer */ true)
+}
+
+fn to_shell(agent: AgentId, terminal: TerminalId, data: String, answer: bool) -> Outgoing {
     outgoing(
         agent,
         Request::TerminalInput(TerminalInputParams {
             agent: machine_terminals::params(agent, terminal).agent,
             terminal,
             data,
+            answer,
         }),
         Purpose::TerminalKeys,
     )
 }
 
+/// The size of this client's screen, which the terminal takes while the client leads it.
 pub fn resize(agent: AgentId, terminal: TerminalId, size: TerminalSize) -> Outgoing {
     outgoing(
         agent,
@@ -1787,8 +1816,10 @@ mod tests {
 
         close(&mut state, agent(), TerminalId::new(2));
 
+        let docked: Vec<DockedTerminal> =
+            live(&state).into_iter().map(|live| live.docked).collect();
         assert_eq!(
-            live(&state),
+            docked,
             [
                 DockedTerminal {
                     agent: agent(),
@@ -1800,6 +1831,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The daemon has the client typed on lead the terminal: an answer sent as typed would take
+    /// the lead from the client in use.
+    #[test]
+    fn only_what_the_terminal_answers_by_itself_is_marked_as_an_answer() {
+        let marked = |outgoing: Outgoing| match outgoing.request {
+            Request::TerminalInput(params) => (params.data, params.answer),
+            other => panic!("expected input, got {other:?}"),
+        };
+        let terminal = TerminalId::new(2);
+
+        let typed = marked(input(agent(), terminal, "l".to_owned()));
+        let answered = marked(answer(agent(), terminal, "\x1b[1;1R".to_owned()));
+
+        assert_eq!(typed, ("l".to_owned(), false));
+        assert_eq!(answered, ("\x1b[1;1R".to_owned(), true));
+    }
+
+    /// The terminals can be listed again before the page heard that they went: only the connection
+    /// tells it then.
+    #[test]
+    fn a_terminal_listed_again_after_a_new_connection_reads_as_another_live_one() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let connect = |state: &mut AppState| {
+            apply_session_update(
+                state,
+                &mut Drafts::default(),
+                connected_update(Catchup::Replay),
+                Instant::now(),
+                MACHINE,
+            );
+            listed(state, agent(), Some(vec![tab(2)]), Vec::new());
+            live(state)
+        };
+
+        let before = connect(&mut state);
+        let after = connect(&mut state);
+
+        let docked = |live: &[LiveTerminal]| live.iter().map(|live| live.docked).collect();
+        let (docked_before, docked_after): (Vec<_>, Vec<_>) = (docked(&before), docked(&after));
+        assert_eq!(docked_before, docked_after);
+        assert_ne!(before, after);
     }
 
     #[test]

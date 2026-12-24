@@ -83,8 +83,8 @@ function openTerminal(ghostty, instance) {
     if (kept.length > 0) writeAll(kept, callback);
   };
   const replaying = { on: false, answers: false };
-  term.onData((data) => {
-    if (!replaying.on || replaying.answers) sendInput(data);
+  tellAnswersApart(term, sendInput, (data) => {
+    if (!replaying.on || replaying.answers) sendAnswer(data);
   });
   term.onResize((size) => {
     if (replaying.on) return;
@@ -101,7 +101,7 @@ function openTerminal(ghostty, instance) {
     documentListeners,
     hyperlinks,
     replaying,
-    sendInput,
+    sendAnswer,
     sendSize,
     scrollbar: scrollbarFor(term, box),
     // Where the shell's output shown ends.
@@ -113,6 +113,7 @@ function openTerminal(ghostty, instance) {
 }
 
 const sendInput = (data) => send({ type: "input", data });
+const sendAnswer = (data) => send({ type: "answer", data });
 let sentSize = { cols: 0, rows: 0 };
 function sendSize(size) {
   sentSize = size;
