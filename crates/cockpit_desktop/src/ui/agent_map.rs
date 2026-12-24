@@ -3,16 +3,18 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
 
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
-use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, OutlineRow, RowKind, StopKind};
+use cockpit_app::state::agent_map::{self, MapRow, MapTab, MapView, StopKind};
+use cockpit_app::state::agent_map_rows::{
+    self, AgentFacts, MESSAGES_NOT_HELD, NO_CALLS, NO_MESSAGES, PROMPT_NOT_HELD, RowView, STOPPED,
+    STOPPED_BY_YOU, SecondLine, THIS_AGENT,
+};
 use cockpit_app::state::call_stage::CallStage;
 use cockpit_app::state::{self, actions, chat_rows, subagent_menu};
 use cockpit_protocol::{
-    AgentId, AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp,
-    ToolCall, TranscriptItem,
+    AgentId, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, ToolCall, TranscriptItem,
 };
 use dioxus::prelude::*;
 
@@ -29,265 +31,6 @@ use crate::ui::transcript::{self, CompactItem, ItemView, StatusMark};
 /// One level of the outline's indent, in pixels. The stylesheet draws its guide lines at the
 /// same step.
 const INDENT_PX: u16 = 20;
-
-/// What a row's second line says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum SecondLine {
-    /// The subagent's latest tool call.
-    Tool {
-        tool: String,
-        summary: String,
-    },
-    /// The subagent waits for a subagent it started.
-    WaitsFor {
-        item: ItemId,
-        description: String,
-    },
-    /// Its approval, question or plan waits for you.
-    WaitsForYou(String),
-    Failed(String),
-    Stopped,
-    Plain(String),
-}
-
-/// A row of the outline, ready to draw.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RowView {
-    row: MapRow,
-    depth: u16,
-    folded: Option<bool>,
-    /// The status classes of the row's dot; `None` for a row without one.
-    status: Option<String>,
-    title: String,
-    agent_type: Option<String>,
-    tags: Vec<String>,
-    second: Option<SecondLine>,
-    calls: String,
-    time: String,
-    tokens: String,
-    /// The calls, time and tokens in one line, which a dock too narrow for their columns shows
-    /// under the name.
-    numbers: String,
-}
-
-/// A row's calls, time and tokens in one line, such as "5 calls · 6 min · 54.1k tokens". A value
-/// the row lacks is left out.
-fn row_numbers(calls: Option<u32>, time: &str, tokens: &str) -> String {
-    let calls = calls.map(|calls| {
-        format::count(
-            usize::try_from(calls).unwrap_or(usize::MAX),
-            "call",
-            "calls",
-        )
-    });
-    let tokens = (!tokens.is_empty()).then(|| format!("{tokens} tokens"));
-    let time = (!time.is_empty()).then(|| time.to_owned());
-    [calls, time, tokens]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-/// What each subagent waits for you about, by the subagent's item.
-fn waiting_by_subagent<'item>(
-    items: impl Iterator<Item = &'item TranscriptItem>,
-) -> BTreeMap<ItemId, String> {
-    let mut waiting = BTreeMap::new();
-    for item in items {
-        let Some(parent) = item.parent.filter(|_| chat_rows::waits_for_answer(item)) else {
-            continue;
-        };
-        let what = match &item.body {
-            ItemBody::Approval(approval) => format!("approve {}", approval.tool),
-            ItemBody::Question(_) => "answer a question".to_owned(),
-            ItemBody::Plan(_) => "review a plan".to_owned(),
-            _ => continue,
-        };
-        waiting.insert(parent, what);
-    }
-    waiting
-}
-
-/// How long the subagent ran, or runs so far.
-fn run_time(started: Timestamp, ended: Option<Timestamp>, now: SystemTime) -> Option<Duration> {
-    let end = match ended {
-        Some(ended) => ended.to_system_time()?,
-        None => now,
-    };
-    // The daemon's clock may run ahead of the laptop's: a subagent that starts later than now
-    // has just started.
-    let elapsed = end
-        .duration_since(started.to_system_time()?)
-        .unwrap_or(Duration::ZERO);
-    Some(Duration::from_secs(elapsed.as_secs()))
-}
-
-fn subagent_time(subagent: &Subagent, now: SystemTime) -> Option<Duration> {
-    if subagent.ended_at.is_none() && !subagent.status.is_running() {
-        return None;
-    }
-    run_time(subagent.started_at, subagent.ended_at, now)
-}
-
-fn second_line(
-    subagent: &Subagent,
-    by_item: &BTreeMap<ItemId, &Subagent>,
-    waiting: &BTreeMap<ItemId, String>,
-) -> Option<SecondLine> {
-    match subagent.status {
-        SubagentStatus::NeedsYou => Some(SecondLine::WaitsForYou(
-            waiting.get(&subagent.item).map_or_else(
-                || "Waits for your answer".to_owned(),
-                |what| format!("Waits for you to {what}"),
-            ),
-        )),
-        SubagentStatus::Running => {
-            let call = subagent.last_tool.as_ref()?;
-            let started = call.item.and_then(|item| by_item.get(&item));
-            match started {
-                Some(child) if child.status.is_running() => Some(SecondLine::WaitsFor {
-                    item: child.item,
-                    description: child.description.clone(),
-                }),
-                Some(_) | None => Some(SecondLine::Tool {
-                    tool: call.tool.clone(),
-                    summary: call.summary.clone(),
-                }),
-            }
-        }
-        SubagentStatus::Failed => Some(SecondLine::Failed(
-            subagent
-                .error
-                .clone()
-                .unwrap_or_else(|| "Failed".to_owned()),
-        )),
-        SubagentStatus::Stopped => Some(SecondLine::Stopped),
-        SubagentStatus::Done => None,
-    }
-}
-
-/// What the agent's own row says under its title.
-fn agent_line(status: AgentStatus, turn: u32, running: usize) -> String {
-    match status {
-        AgentStatus::Working | AgentStatus::NeedsYou if running > 0 => {
-            format!("Turn {turn}, waiting for its subagents")
-        }
-        AgentStatus::Working => format!("Turn {turn}, working"),
-        AgentStatus::NeedsYou => format!("Turn {turn}, waiting for you"),
-        AgentStatus::Idle if turn == 0 => "No turn yet".to_owned(),
-        AgentStatus::Idle => format!("Turn {turn} ended"),
-        AgentStatus::Exited => "Exited".to_owned(),
-    }
-}
-
-/// The facts the rows and the details need about the agent.
-struct AgentFacts<'facts> {
-    title: &'facts str,
-    status: AgentStatus,
-    /// Its dot's classes, which say the background work of an idle agent too.
-    status_class: String,
-    turn: u32,
-    turn_time: Option<Duration>,
-}
-
-fn row_views(
-    rows: &[OutlineRow<'_>],
-    subagents: &[Subagent],
-    agent: &AgentFacts<'_>,
-    waiting: &BTreeMap<ItemId, String>,
-    now: SystemTime,
-) -> Vec<RowView> {
-    let by_item: BTreeMap<ItemId, &Subagent> = subagents
-        .iter()
-        .map(|subagent| (subagent.item, subagent))
-        .collect();
-    let in_turn = agent_map::turn_subagents(subagents, agent.turn);
-    let running = in_turn
-        .iter()
-        .filter(|subagent| subagent.status.is_running())
-        .count();
-    let duration = |time: Option<Duration>| time.map(format::duration).unwrap_or_default();
-    rows.iter()
-        .map(|row| {
-            let base = RowView {
-                row: row.row,
-                depth: row.depth,
-                folded: row.folded,
-                status: None,
-                title: String::new(),
-                agent_type: None,
-                tags: Vec::new(),
-                second: None,
-                calls: String::new(),
-                time: String::new(),
-                tokens: String::new(),
-                numbers: String::new(),
-            };
-            match row.kind {
-                RowKind::Agent => {
-                    let time = duration(agent.turn_time);
-                    let tokens = agent_map::total_tokens(in_turn.iter().copied())
-                        .map(format::tokens)
-                        .unwrap_or_default();
-                    RowView {
-                        status: Some(agent.status_class.clone()),
-                        title: agent.title.to_owned(),
-                        tags: vec!["this agent".to_owned()],
-                        second: Some(SecondLine::Plain(agent_line(
-                            agent.status,
-                            agent.turn,
-                            running,
-                        ))),
-                        numbers: row_numbers(None, &time, &tokens),
-                        time,
-                        tokens,
-                        ..base
-                    }
-                }
-                RowKind::Subagent(subagent) => {
-                    let mut tags = Vec::new();
-                    if subagent.run == SubagentRun::Background {
-                        tags.push("background".to_owned());
-                    }
-                    if !agent_map::in_current_turn(subagent, agent.turn) {
-                        tags.push(format!("turn {}", subagent.turn));
-                    }
-                    let time = duration(subagent_time(subagent, now));
-                    let tokens = subagent.tokens.map(format::tokens).unwrap_or_default();
-                    RowView {
-                        status: Some(format::subagent_status_class(subagent.status).to_owned()),
-                        title: subagent.description.clone(),
-                        agent_type: subagent.agent_type.clone(),
-                        tags,
-                        second: second_line(subagent, &by_item, waiting),
-                        calls: subagent.tool_calls.to_string(),
-                        numbers: row_numbers(Some(subagent.tool_calls), &time, &tokens),
-                        time,
-                        tokens,
-                        ..base
-                    }
-                }
-                RowKind::Earlier { turns, subagents } => RowView {
-                    title: format!(
-                        "Earlier turns: {}, {}",
-                        format::count(turns, "turn", "turns"),
-                        format::count(subagents, "subagent", "subagents")
-                    ),
-                    ..base
-                },
-                RowKind::More { count, all_done } => RowView {
-                    title: if all_done {
-                        format!("{count} more done")
-                    } else {
-                        format!("{count} more ended")
-                    },
-                    ..base
-                },
-            }
-        })
-        .collect()
-}
 
 /// A count the header shows, with the class that colors its dot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,16 +84,10 @@ pub fn AgentMapPage(view: MapView) -> Element {
         .details
         .loaded()
         .map_or(&[], |details| details.subagents.as_slice());
-    let facts = AgentFacts {
-        title: &entry.summary.title,
-        status: entry.summary.status,
-        status_class: format::agent_status_class(&entry.summary),
-        turn: agent_map::current_turn(&entry.summary),
-        turn_time: entry.turn_start().map(|start| start.elapsed(now)),
-    };
-    let waiting = waiting_by_subagent(entry.transcript.items());
+    let facts = AgentFacts::of(entry, now);
+    let waiting = agent_map_rows::waiting_by_subagent(entry.transcript.items());
     let rows = agent_map::outline(subagents, facts.turn, &view);
-    let row_views = row_views(&rows, subagents, &facts, &waiting, now);
+    let row_views = agent_map_rows::row_views(&rows, subagents, &facts, &waiting, now);
     let in_turn = agent_map::turn_subagents(subagents, facts.turn);
     let counts = status_counts(&in_turn);
     let total = agent_map::total_tokens(in_turn.iter().copied())
@@ -593,7 +330,7 @@ fn SecondLineView(second: SecondLine) -> Element {
             div { class: "map-line second failed", span { class: "map-line-text", title: "{error}", "{error}" } }
         },
         SecondLine::Stopped => rsx! {
-            div { class: "map-line second", span { class: "map-line-text", "Stopped by you" } }
+            div { class: "map-line second", span { class: "map-line-text", "{STOPPED}" } }
         },
         SecondLine::Plain(text) => rsx! {
             div { class: "map-line second", span { class: "map-line-text", title: "{text}", "{text}" } }
@@ -760,7 +497,7 @@ fn SubagentDetails(
     let item = subagent.item;
     let status_class = format::subagent_status_class(subagent.status);
     let running = subagent.status.is_running();
-    let time = subagent_time(&subagent, now)
+    let time = agent_map_rows::subagent_time(&subagent, now)
         .map(format::duration)
         .unwrap_or_default();
     let tokens = subagent.tokens.map(format::tokens);
@@ -823,7 +560,7 @@ fn SubagentDetails(
             rsx! {
                 div { class: "map-transcript",
                     if quiet {
-                        p { class: "map-note", "No messages from it yet." }
+                        p { class: "map-note", "{NO_MESSAGES}" }
                     }
                     for (entry, grandchildren, awaits_approval) in entries {
                         match by_child.get(&entry.id).copied() {
@@ -838,11 +575,7 @@ fn SubagentDetails(
                     if running {
                         div { class: "map-working",
                             span { class: "spinner", role: "status", aria_label: "Running" }
-                            if waits_for_child {
-                                "Waiting for its subagents, {time}"
-                            } else {
-                                "Working, {time}"
-                            }
+                            {agent_map_rows::working_words(&subagent, waits_for_child, now)}
                         }
                     }
                 }
@@ -856,13 +589,13 @@ fn SubagentDetails(
                     div { class: "map-error", "{error}" }
                 }
                 if subagent.status == SubagentStatus::Stopped {
-                    p { class: "map-note", "You stopped it." }
+                    p { class: "map-note", "{STOPPED_BY_YOU}" }
                 }
             }
         }
         MapTab::Prompt => {
             let sender = started_by.as_ref().map_or_else(
-                || "this agent".to_owned(),
+                || THIS_AGENT.to_owned(),
                 |started_by| started_by.description.clone(),
             );
             rsx! {
@@ -874,7 +607,7 @@ fn SubagentDetails(
                         p { class: "map-note", "Sent by {sender} at {started}, through its Agent call." }
                     },
                     None => rsx! {
-                        p { class: "map-note", "The prompt is not in the part of the chat the app holds." }
+                        p { class: "map-note", "{PROMPT_NOT_HELD}" }
                     },
                 }
             }
@@ -890,7 +623,7 @@ fn SubagentDetails(
                 .collect();
             rsx! {
                 if cards.is_empty() {
-                    p { class: "map-note", "No tool calls yet." }
+                    p { class: "map-note", "{NO_CALLS}" }
                 } else {
                     div { class: "map-calls",
                         for (card, awaits_approval, stage) in cards {
@@ -975,7 +708,7 @@ fn SubagentDetails(
                     }
                 },
                 None => rsx! {
-                    span { "Started by this agent" }
+                    span { "Started by {THIS_AGENT}" }
                 },
             }
         }
@@ -1050,7 +783,7 @@ fn SubagentDetails(
             if loaded {
                 {body}
             } else {
-                p { class: "map-note", "Its messages are older than the part of the chat the app holds." }
+                p { class: "map-note", "{MESSAGES_NOT_HELD}" }
                 if has_older {
                     button {
                         class: "button small",
@@ -1069,19 +802,7 @@ fn SubagentRef(child: Subagent) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
     let item = child.item;
-    let calls = format::count(
-        usize::try_from(child.tool_calls).unwrap_or(usize::MAX),
-        "tool call",
-        "tool calls",
-    );
-    let time = subagent_time(&child, now()).map(format::duration);
-    let meta = match (child.status, time) {
-        (SubagentStatus::Running | SubagentStatus::NeedsYou, _) => format!("running, {calls}"),
-        (SubagentStatus::Failed, _) => format!("failed, {calls}"),
-        (SubagentStatus::Stopped, _) => format!("stopped, {calls}"),
-        (SubagentStatus::Done, Some(time)) => format!("{calls}, {time}"),
-        (SubagentStatus::Done, None) => calls,
-    };
+    let meta = agent_map_rows::call_words(&child, now());
     rsx! {
         div { class: "compact-tool {subagent_line_class(child.status)}",
             span { class: "tool-dot", aria_hidden: true }
@@ -1099,22 +820,9 @@ fn SubagentRef(child: Subagent) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::SubagentToolCall;
+    use cockpit_protocol::Timestamp;
 
     use super::*;
-
-    /// A narrow dock shows a row's numbers under its name, with their units, as the columns'
-    /// headers would name them.
-    #[test]
-    fn a_rows_numbers_read_as_one_line_without_the_missing_ones() {
-        assert_eq!(
-            row_numbers(Some(5), "6 min", "54.1k"),
-            "5 calls · 6 min · 54.1k tokens"
-        );
-        assert_eq!(row_numbers(Some(1), "", ""), "1 call");
-        assert_eq!(row_numbers(None, "3 min", "180k"), "3 min · 180k tokens");
-        assert_eq!(row_numbers(None, "", ""), "");
-    }
 
     fn subagent(item: u32, status: SubagentStatus) -> Subagent {
         Subagent {
@@ -1133,77 +841,6 @@ mod tests {
             turn: 1,
             task: None,
         }
-    }
-
-    #[test]
-    fn a_running_subagent_shows_its_call_or_the_subagent_it_waits_for() {
-        let child = subagent(5, SubagentStatus::Running);
-        let mut parent = subagent(4, SubagentStatus::Running);
-        parent.last_tool = Some(SubagentToolCall {
-            item: Some(ItemId::new(5)),
-            tool: "Agent".to_owned(),
-            summary: "Subagent 5".to_owned(),
-        });
-        let by_item = BTreeMap::from([(child.item, &child)]);
-        let none = BTreeMap::new();
-
-        assert_eq!(
-            second_line(&parent, &by_item, &none),
-            Some(SecondLine::WaitsFor {
-                item: ItemId::new(5),
-                description: "Subagent 5".to_owned()
-            })
-        );
-        assert_eq!(
-            second_line(&parent, &BTreeMap::new(), &none),
-            Some(SecondLine::Tool {
-                tool: "Agent".to_owned(),
-                summary: "Subagent 5".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn an_ended_subagent_says_how_it_ended() {
-        let mut failed = subagent(1, SubagentStatus::Failed);
-        failed.error = Some("API error 529: overloaded".to_owned());
-        let waiting = BTreeMap::from([(ItemId::new(2), "approve Bash".to_owned())]);
-        let none: BTreeMap<ItemId, &Subagent> = BTreeMap::new();
-        let nothing: BTreeMap<ItemId, String> = BTreeMap::new();
-
-        assert_eq!(
-            second_line(&failed, &none, &nothing),
-            Some(SecondLine::Failed("API error 529: overloaded".to_owned()))
-        );
-        assert_eq!(
-            second_line(&subagent(2, SubagentStatus::NeedsYou), &none, &waiting),
-            Some(SecondLine::WaitsForYou(
-                "Waits for you to approve Bash".to_owned()
-            ))
-        );
-        assert_eq!(
-            second_line(&subagent(3, SubagentStatus::Stopped), &none, &nothing),
-            Some(SecondLine::Stopped)
-        );
-        assert_eq!(
-            second_line(&subagent(4, SubagentStatus::Done), &none, &nothing),
-            None
-        );
-    }
-
-    #[test]
-    fn a_stopped_subagent_without_an_end_shows_no_time() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_042);
-        let running = subagent(1, SubagentStatus::Running);
-        let mut done = subagent(2, SubagentStatus::Done);
-        done.ended_at = Some(Timestamp::from_unix_millis(1_012_500));
-
-        assert_eq!(subagent_time(&running, now), Some(Duration::from_secs(42)));
-        assert_eq!(subagent_time(&done, now), Some(Duration::from_secs(12)));
-        assert_eq!(
-            subagent_time(&subagent(3, SubagentStatus::Stopped), now),
-            None
-        );
     }
 
     #[test]

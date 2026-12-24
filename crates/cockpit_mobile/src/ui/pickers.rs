@@ -23,6 +23,7 @@ use super::new_agent_sheets::{self, FormChoices};
 use super::parts::{Button, ButtonKind};
 use super::presence::{use_last, use_presence};
 use super::relocate_sheets::{self, RelocateChoices};
+use super::subagent_page::SubagentMenu;
 use super::working_folder::{self, WorkingFolder};
 use super::{attachments, composer};
 use crate::agents_view;
@@ -59,6 +60,7 @@ pub fn PickerSheet() -> Element {
         Picker::WorkingFolder(_) => working_folder::TITLE,
         Picker::Relocate(_, menu) => relocate_sheets::title(menu),
         Picker::McpServer(_) => "Server",
+        Picker::Subagent(..) => "Subagent",
     };
     rsx! {
         div {
@@ -95,6 +97,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                 Picker::Rename(agent) => rsx! { RenameForm { agent } },
                 Picker::WorkingFolder(agent) => rsx! { WorkingFolder { agent } },
                 Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
+                Picker::Subagent(agent, item) => rsx! { SubagentMenu { agent, item } },
                 Picker::Terminal(shown) => rsx! { TerminalMenu { shown } },
                 Picker::TerminalName(shown) => rsx! { TerminalName { shown } },
                 picker => rsx! {
@@ -118,6 +121,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             | Picker::Rename(_)
                             | Picker::WorkingFolder(_)
                             | Picker::McpServer(_)
+                            | Picker::Subagent(..)
                             | Picker::Terminal(_)
                             | Picker::TerminalName(_) => rsx! {},
                         }

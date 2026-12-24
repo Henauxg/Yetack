@@ -13,6 +13,7 @@ use cockpit_protocol::{
 use dioxus::prelude::*;
 use serde::Serialize;
 
+use super::agent_map;
 use super::agent_menu::{MenuButton, UsageLine, block_icon};
 use super::growing::use_growing;
 use super::icons::{Icon, IconKind};
@@ -21,6 +22,7 @@ use super::presence::use_presence;
 use super::rows::use_rows;
 use super::task_stop::use_task_stop;
 use crate::blocks_view::{self, BlockHead, PromptKey, PromptRow};
+use crate::map_view;
 use crate::phone::{Clock, Phone};
 
 /// Puts the card a menu's row names into view.
@@ -275,6 +277,7 @@ fn RunningBody(agent: AgentId) -> Element {
         let state = phone.state.read();
         state.ui.finished_tasks_unfolded.contains(&agent)
     });
+    let has_map = use_memo(move || map_view::has_map(&phone.state.read(), agent));
     let unfolded = unfolded();
     let drawn_unfolded = use_hook(|| unfolded);
     let rows = BackgroundRows::new(tasks());
@@ -284,12 +287,24 @@ fn RunningBody(agent: AgentId) -> Element {
         Fold { open: unfolded, instant: drawn_unfolded,
             WorkRows { agent, tasks: rows.finished }
         }
-        if let Some(label) = label {
+        if label.is_some() || has_map() {
             div { class: "block-foot",
-                Button {
-                    kind: ButtonKind::Quiet,
-                    onclick: move |()| phone.update(|state, _| state.ui.toggle_finished_tasks(agent)),
-                    "{label}"
+                if let Some(label) = label {
+                    Button {
+                        kind: ButtonKind::Quiet,
+                        onclick: move |()| phone.update(|state, _| state.ui.toggle_finished_tasks(agent)),
+                        "{label}"
+                    }
+                }
+                if has_map() {
+                    span { class: "open-map appear",
+                        Button {
+                            kind: ButtonKind::Quiet,
+                            onclick: move |()| phone.update(|state, own| own.open_map(state, agent)),
+                            Icon { kind: IconKind::Map, size: 17 }
+                            "{agent_map::TITLE}"
+                        }
+                    }
                 }
             }
         }

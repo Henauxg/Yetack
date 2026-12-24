@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod agent_badge;
 pub mod agent_map;
+pub mod agent_map_rows;
 pub mod agent_options;
 pub mod agent_schedules;
 mod app_state;

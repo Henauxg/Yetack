@@ -30,6 +30,7 @@ pub enum IconKind {
     Key,
     List,
     Lock,
+    Map,
     Message,
     Minus,
     More,
@@ -114,6 +115,9 @@ impl IconKind {
             }
             Self::Lock => {
                 r#"<rect x="5" y="11" width="14" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>"#
+            }
+            Self::Map => {
+                r#"<rect x="9" y="3" width="6" height="5" rx="1"></rect><rect x="3" y="16" width="6" height="5" rx="1"></rect><rect x="15" y="16" width="6" height="5" rx="1"></rect><path d="M12 8v4"></path><path d="M6 16v-2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"></path>"#
             }
             Self::Message => {
                 r#"<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"></path>"#

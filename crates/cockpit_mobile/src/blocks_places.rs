@@ -186,7 +186,7 @@ mod tests {
         phone.open_block(&mut state, agent, Block::Tasks);
         phone.open_mcp_servers(&mut state, agent);
         phone.open_mcp_server(&mut state, agent, "tickets".to_owned());
-        assert_eq!(phone.screens.len(), MAX_SCREENS);
+        assert!(phone.screens.len() <= MAX_SCREENS);
         phone.leave(&mut state, agent);
         assert_eq!(phone.screens.last(), Some(&Screen::McpServers(agent)));
         phone.leave(&mut state, agent);

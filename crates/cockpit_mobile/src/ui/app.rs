@@ -2,6 +2,7 @@ use cockpit_app::state::folder_field::FieldOwner;
 use dioxus::prelude::*;
 
 use super::add_server::AddServer;
+use super::agent_map::AgentMapPage;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
 use super::blocks::BlocksPage;
@@ -18,6 +19,7 @@ use super::presence::use_presence;
 use super::relocate::RelocatePage;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
+use super::subagent_page::SubagentPage;
 use super::tabs::TabsPage;
 use super::terminal::TerminalPage;
 use crate::phone::{Phone, use_clock, use_phone};
@@ -119,6 +121,8 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Blocks(agent) => rsx! { BlocksPage { agent } },
                 Screen::McpServers(agent) => rsx! { McpServersPage { agent } },
                 Screen::McpServer(agent) => rsx! { McpServerPage { agent } },
+                Screen::AgentMap(agent) => rsx! { AgentMapPage { agent } },
+                Screen::Subagent(agent, item) => rsx! { SubagentPage { agent, item } },
                 Screen::Relocate(agent) => rsx! { RelocatePage { agent } },
                 Screen::RelocateFolder(agent) => rsx! {
                     FolderPage { owner: FieldOwner::Relocate(agent) }

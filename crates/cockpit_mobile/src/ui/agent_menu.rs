@@ -14,8 +14,9 @@ use dioxus::prelude::*;
 use super::icons::{Icon, IconKind};
 use super::parts::{self, Button, ButtonKind, TapButton};
 use super::presence::{use_last, use_presence};
-use super::{agent_project, composer, working_folder};
+use super::{agent_map, agent_project, composer, working_folder};
 use crate::blocks_view::{self, BlockHead};
+use crate::map_view;
 use crate::phone::{Clock, Phone};
 use crate::phone_state::Picker;
 
@@ -75,6 +76,7 @@ pub fn AgentMenu(agent: AgentId) -> Element {
                     head: heads.iter().find(|head| head.block == block).cloned(),
                 }
             }
+            MapRow { agent }
             div { class: "sheet-divider" }
             AgentActions { agent }
         }
@@ -249,6 +251,30 @@ fn BlockRow(agent: AgentId, head: Option<BlockHead>) -> Element {
     }
 }
 
+/// The row that opens the agent map. It unfolds once the agent started a subagent.
+#[component]
+fn MapRow(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let has_map = use_memo(move || map_view::has_map(&phone.state.read(), agent));
+    let has_map = has_map();
+    let drawn = use_hook(|| has_map);
+    let Some(shown) = use_presence(has_map.then_some(())) else {
+        return rsx! {};
+    };
+    let class = parts::fold_class(&shown, drawn);
+    rsx! {
+        div { class, inert: shown.leaving.then_some(true),
+            div { class: "fold-clip",
+                MenuRow {
+                    icon: IconKind::Map,
+                    label: agent_map::TITLE,
+                    onclick: move |()| phone.update(|state, own| own.open_map(state, agent)),
+                }
+            }
+        }
+    }
+}
+
 /// A row of a menu: what it opens or does, and what there is of it.
 #[component]
 pub fn MenuRow(
@@ -258,6 +284,9 @@ pub fn MenuRow(
     /// Why it cannot run now.
     #[props(default)]
     blocked: Option<&'static str>,
+    /// What it does, for a label that does not say it all.
+    #[props(default)]
+    note: Option<&'static str>,
     /// It ends or removes something.
     #[props(default)]
     danger: bool,
@@ -270,10 +299,10 @@ pub fn MenuRow(
             disabled: blocked.is_some(),
             onclick: move |_| onclick.call(()),
             span { class: "choice-mark", Icon { kind: icon, size: 19 } }
-            if let Some(blocked) = blocked {
+            if let Some(note) = blocked.or(note) {
                 span { class: "choice-text",
                     span { class: "choice-name", "{label}" }
-                    span { class: "choice-sub", "{blocked}" }
+                    span { class: "choice-sub", "{note}" }
                 }
             } else {
                 span { class: "choice-name", "{label}" }

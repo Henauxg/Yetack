@@ -1,6 +1,7 @@
 //! The screens.
 
 mod add_server;
+mod agent_map;
 mod agent_menu;
 mod agent_page;
 mod agent_project;
@@ -39,6 +40,7 @@ mod rows;
 mod slash_list;
 mod ssh_key;
 mod stopped;
+mod subagent_page;
 mod tabs;
 mod task_stop;
 mod terminal;

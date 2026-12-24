@@ -22,7 +22,7 @@ use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval, ClaudeRoute, Cores,
-    CostUsd, CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody,
+    CostUsd, CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, ItemId,
     LoadHistory, LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode,
     Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository,
     ResourceUse, ServerLoad, SessionId, SessionUse, SignIn, SignInWait, TaskProgress, TerminalId,
@@ -93,6 +93,9 @@ pub enum Scene {
     McpServer,
     McpSignInPage,
     McpSignIn,
+    AgentMap,
+    Subagent,
+    SubagentWaits,
     Terminal,
     NewAgent,
     NewAgentFolder,
@@ -294,6 +297,17 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
                 phone.open_mcp_server(&mut state, agent, server);
             }
         }
+        Scene::AgentMap | Scene::Subagent | Scene::SubagentWaits => {
+            if let Some(agent) = open_map_agent(&mut state, &mut phone) {
+                match scene {
+                    Scene::Subagent => phone.open_subagent(&mut state, agent, parent_subagent()),
+                    Scene::SubagentWaits => {
+                        phone.open_subagent(&mut state, agent, waiting_subagent())
+                    }
+                    _ => {}
+                }
+            }
+        }
         Scene::Terminal => {
             let agent = open_first(&mut state, &mut phone);
             let terminal = MachineId::of(agent).app_terminal(TerminalId::new(1));
@@ -389,6 +403,38 @@ fn open_first(state: &mut AppState, phone: &mut PhoneState) -> AgentId {
     let agent = first_agent();
     phone.open_agent(state, agent);
     agent
+}
+
+/// The subagent of the map's sample that runs in the background, and started others.
+pub fn parent_subagent() -> ItemId {
+    ItemId::new(106)
+}
+
+/// The one of those that runs.
+#[cfg(test)]
+pub fn child_subagent() -> ItemId {
+    ItemId::new(154)
+}
+
+/// The subagent of the map's sample that waits for you.
+pub fn waiting_subagent() -> ItemId {
+    ItemId::new(108)
+}
+
+/// Opens the page of the agent whose sample has subagents, then its map.
+fn open_map_agent(state: &mut AppState, phone: &mut PhoneState) -> Option<AgentId> {
+    let (agent, sample) = paired(state).into_iter().find(|(_, sample)| {
+        let mut subagents = sample.details.subagents.iter();
+        subagents.any(|subagent| subagent.item == waiting_subagent())
+    })?;
+    // The subagents run in the turn that the sample's agent is in.
+    let entry = state.agents.get_mut(&agent)?;
+    entry.summary.title = sample.summary.title;
+    entry.summary.status = sample.summary.status;
+    entry.summary.turns = sample.summary.turns;
+    phone.open_agent(state, agent);
+    phone.open_map(state, agent);
+    Some(agent)
 }
 
 /// Opens what atlas waits with.
@@ -854,6 +900,15 @@ pub fn opened() -> (AppState, PhoneState, AgentId) {
     (state, phone, agent)
 }
 
+/// As `opened`, on the map of the agent whose sample has subagents.
+#[cfg(test)]
+pub fn opened_map() -> (AppState, PhoneState, AgentId) {
+    let (mut state, mut phone) = agents();
+    let agent = open_map_agent(&mut state, &mut phone).unwrap();
+    settle(&mut state);
+    (state, phone, agent)
+}
+
 /// `state` once the samples answered what it asks for.
 #[cfg(test)]
 pub fn settled(mut state: AppState) -> AppState {
@@ -1015,6 +1070,9 @@ mod tests {
                 "mcp-server",
                 "mcp-sign-in-page",
                 "mcp-sign-in",
+                "agent-map",
+                "subagent",
+                "subagent-waits",
                 "terminal",
                 "new-agent",
                 "new-agent-folder",

@@ -345,6 +345,14 @@ b {
   --status-ring: #5e5e5e;
   --status-ring-style: dashed;
 }
+.status-done {
+  --status-fill: var(--green);
+  --status-ring: var(--green);
+}
+.status-failed {
+  --status-fill: var(--red);
+  --status-ring: var(--red);
+}
 .status-idle.background-work {
   --status-ring: var(--teal);
 }
@@ -4692,6 +4700,10 @@ button.option-row:enabled:active {
 .block-foot {
   display: flex;
 }
+.open-map {
+  display: flex;
+  margin-left: auto;
+}
 
 .tasks-bar {
   height: 4px;
@@ -4884,9 +4896,10 @@ button.message-row:active {
   font-variant-numeric: tabular-nums;
 }
 
-/* A message the blocks went to. */
+/* A message the blocks went to, or a subagent's call. */
 .user-message.revealed > .user-bubble,
-.user-message.revealed > .thumbnail {
+.user-message.revealed > .thumbnail,
+.step-call.revealed > .call-row {
   animation: revealed 2s var(--ease) both;
 }
 @keyframes revealed {
@@ -5197,6 +5210,213 @@ button.message-row:active {
   .tool-row:enabled:not(:active):hover,
   .top-tab:not(:active):hover,
   .task-stop:not(:active, :disabled):hover {
+    background: var(--hover);
+  }
+}
+
+/* The agent map, and a subagent's page. */
+.map-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px 9px 16px;
+  border-bottom: 1px solid var(--line-divider);
+}
+.map-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 11px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.map-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.map-count > .status-dot {
+  width: 8px;
+  height: 8px;
+}
+.map-row {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-height: 48px;
+  padding-left: calc(4px + var(--indent));
+  border-bottom: 1px solid var(--line-divider);
+  text-align: left;
+}
+.map-row.map-group {
+  align-items: center;
+  gap: 9px;
+  padding-right: 12px;
+  transition: background var(--motion-hover) var(--ease);
+}
+.map-fold {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: 28px;
+  padding-top: 12px;
+  color: var(--muted);
+}
+.map-row.map-group > .map-fold {
+  padding-top: 0;
+}
+button.map-fold {
+  transition: background var(--motion-hover) var(--ease);
+}
+/* It reaches over the indent, which takes no other tap. */
+button.map-fold::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -8px;
+}
+.map-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px 10px 2px;
+  text-align: left;
+  transition: background var(--motion-hover) var(--ease);
+}
+.map-line > .status-dot {
+  margin-top: 6px;
+}
+.map-fold > .chev.open {
+  transform: rotate(90deg);
+}
+.map-line > .chev {
+  align-self: center;
+}
+button.map-line:active,
+button.map-fold:active,
+button.map-row:active {
+  background: var(--pressed);
+}
+.map-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.map-title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14.5px;
+  font-weight: 600;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.map-row.map-group > .map-title {
+  color: var(--muted);
+  font-weight: 400;
+}
+.map-second {
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-second.waits {
+  color: var(--waiting-text);
+}
+.map-second.failed {
+  color: var(--red-text);
+}
+.map-numbers {
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.map-note {
+  margin: 0;
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+.page-scroll > .map-note {
+  padding: 14px 16px;
+}
+.map-facts {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 9px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.map-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+.map-card {
+  padding: 4px 12px 10px;
+}
+.map-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 20px;
+}
+.map-from {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.map-from > .link-button {
+  display: inline;
+  text-align: left;
+}
+.map-child {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+.map-result > h2 {
+  margin: 6px 0 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.map-error {
+  margin: 0;
+  color: var(--red-text);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+.map-stop > .stop-square {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.map-stop.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+@media (hover: hover) {
+  button.map-line:not(:active):hover,
+  button.map-fold:not(:active):hover,
+  button.map-row:not(:active):hover {
     background: var(--hover);
   }
 }

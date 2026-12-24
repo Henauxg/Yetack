@@ -22,6 +22,8 @@ mod files_view;
 mod key;
 mod left_keys;
 mod machines_view;
+mod map_places;
+mod map_view;
 mod mcp_view;
 mod message_images;
 mod needs_user;

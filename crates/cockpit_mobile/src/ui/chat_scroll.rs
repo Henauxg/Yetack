@@ -30,12 +30,12 @@ struct Settings {
 /// Where the page's script takes the chat. Field names are serde's names for the script.
 #[derive(Serialize)]
 struct Move {
-    /// The id of the message it goes to. `None` for the chat's end.
-    message: Option<String>,
+    /// The id of the entry it goes to. `None` for the chat's end.
+    entry: Option<String>,
 }
 
-/// The id of a sent message's element, which the chat can go to.
-pub fn message_id(agent: AgentId, item: ItemId) -> String {
+/// The id of the element of a sent message or of a call, which the chat can go to.
+pub fn entry_id(agent: AgentId, item: ItemId) -> String {
     format!("message-{}-{}", agent.get(), item.get())
 }
 
@@ -81,9 +81,9 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
             }
         });
     });
-    let go = use_callback(move |message: Option<String>| {
+    let go = use_callback(move |entry: Option<String>| {
         if let Some(eval) = script.get()
-            && let Err(error) = eval.send(Some(Move { message }))
+            && let Err(error) = eval.send(Some(Move { entry }))
         {
             tracing::warn!("cannot scroll the chat: {error}");
         }
@@ -98,7 +98,7 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
             go.call(None);
         }
     });
-    // A message tapped among the blocks.
+    // A message tapped among the blocks, or a subagent's call.
     let reveals = use_memo(move || {
         let reveal = phone.state.read().ui.chat_reveal;
         reveal.filter(|reveal| reveal.agent == agent)
@@ -109,7 +109,7 @@ pub fn ChatScroll(agent: AgentId, new: Option<usize>, children: Element) -> Elem
         if *last_reveal.peek() != asked {
             last_reveal.set(asked);
             if let Some(reveal) = asked {
-                go.call(Some(message_id(agent, reveal.item)));
+                go.call(Some(entry_id(agent, reveal.item)));
             }
         }
     });

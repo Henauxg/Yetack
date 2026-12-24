@@ -32,7 +32,7 @@ use crate::{message_images, quotes_view};
 
 /// Which parts of the chat are open.
 #[derive(Clone, Copy, PartialEq)]
-struct Folds {
+pub struct Folds {
     /// The parts the user opened or folded, against what each shows by itself.
     decided: Signal<BTreeMap<FoldKey, bool>>,
     /// The entry with the passage being commented: the page marks a passage only while its entry
@@ -52,16 +52,22 @@ impl Folds {
     }
 }
 
+/// The folds of a page that shows `agent`'s messages.
+pub fn use_folds(agent: AgentId) -> Folds {
+    let phone: Phone = use_context();
+    Folds {
+        decided: use_signal(BTreeMap::new),
+        commented: use_memo(move || quotes_view::commented_item(&phone.drafts.read(), agent)),
+    }
+}
+
 /// `leaving`: the page plays its exit. One that leaves with its agent, which the user closed, goes on
 /// showing its chat.
 #[component]
 pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
     let phone: Phone = use_context();
     let Clock(now) = use_context();
-    let folds = Folds {
-        decided: use_signal(BTreeMap::new),
-        commented: use_memo(move || quotes_view::commented_item(&phone.drafts.read(), agent)),
-    };
+    let folds = use_folds(agent);
     use_cards_leave(phone, agent);
     let mut counted = use_hook(|| CopyValue::new(CountedEdits::new()));
     // The chat is built again only when what it shows from changes: other agents' events and the
@@ -165,7 +171,7 @@ fn WorkingLine(agent: AgentId) -> Element {
 }
 
 #[component]
-fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
+pub fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
     let phone: Phone = use_context();
     let older = move |_| phone.change(|state, _| actions::load_older(state, agent));
     match history {
@@ -202,14 +208,14 @@ fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
 }
 
 #[component]
-fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
+pub fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
     let Step {
         id,
         shape,
         linked_below,
         new_above,
     } = step;
-    let linked = if linked_below { " linked-below" } else { "" };
+    let linked = linked_class(linked_below);
     let shape = match shape {
         StepShape::User {
             text,
@@ -217,7 +223,7 @@ fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             images,
             time,
         } => rsx! {
-            div { id: chat_scroll::message_id(agent, id), class: "user-message",
+            div { id: chat_scroll::entry_id(agent, id), class: "user-message",
                 if images > 0 {
                     MessageImages { agent, item: id }
                 }
@@ -416,7 +422,7 @@ fn CallView(
         None => name.clone(),
     };
     rsx! {
-        div { class: "step {class} step-call{linked}",
+        div { id: chat_scroll::entry_id(agent, item), class: "step {class} step-call{linked}",
             span { class: "step-dot", aria_hidden: true }
             div { class: "call-row",
                 div { class: "tool-head",
@@ -524,7 +530,11 @@ fn card_step_class(waiting: bool) -> &'static str {
     }
 }
 
-fn step_class(state: StepState) -> &'static str {
+pub fn linked_class(linked_below: bool) -> &'static str {
+    if linked_below { " linked-below" } else { "" }
+}
+
+pub fn step_class(state: StepState) -> &'static str {
     match state {
         StepState::Plain => "step-plain",
         StepState::Running => "step-running",

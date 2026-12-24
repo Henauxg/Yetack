@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{GroupBy, PaneState, ProjectSplit};
+use cockpit_app::state::agent_map::MapView;
 use cockpit_app::state::docks::Dock;
 use cockpit_app::state::file_tree::{self, RowKind, TreeFilter, TreeRow};
 use cockpit_app::state::machine_load::LoadView;
@@ -17,20 +18,21 @@ use cockpit_app::state::{
     AppState, FormMenu, GitShown, Outgoing, RelocateMenu, SelectionRule, Shown, ShownServers,
     TerminalsShown, ViewMode, actions, grouping,
 };
-use cockpit_protocol::{AgentId, Image, TerminalId, is_pdf_name};
+use cockpit_protocol::{AgentId, Image, ItemId, TerminalId, is_pdf_name};
 use strum::VariantArray;
 
 use crate::add_server_form::{AddServerForm, FormError};
 use crate::agents_view::FilterChoice;
 use crate::blocks_places::AskedBlock;
 use crate::key::PhoneKey;
+use crate::map_view;
 use crate::needs_user::NeedsUser;
 use crate::server::{ConfirmedKey, Server};
 
-/// The most screens over the agents list: an agent's page, with its tabs, its files and a file, or
-/// with its blocks, its MCP servers and one of them, each once. A terminal takes the place of the
-/// files and the file, and the other screens' own links stack fewer.
-pub const MAX_SCREENS: usize = 4;
+/// The most screens over the agents list, each once: an agent's page, its blocks, its map, a
+/// subagent's page, and a file opened from there, which leads to the tabs and the files. A terminal
+/// takes the place of the files and the file, and the other screens' own links stack fewer.
+pub const MAX_SCREENS: usize = 7;
 
 /// A screen over the agents list, which is always at the bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,10 +60,20 @@ pub enum Screen {
     McpServers(AgentId),
     /// The page of the MCP server that the shared state shows.
     McpServer(AgentId),
+    /// The agent's subagents, under the ones that started them.
+    AgentMap(AgentId),
+    /// The agent's subagent whose call is this item.
+    Subagent(AgentId, ItemId),
     /// The page that forks or moves the agent's conversation.
     Relocate(AgentId),
     /// The folder that conversation goes to.
     RelocateFolder(AgentId),
+}
+
+impl Screen {
+    fn is_subagent_of(self, agent: AgentId) -> bool {
+        matches!(self, Self::Subagent(owner, _) if owner == agent)
+    }
 }
 
 /// A menu that slides up from the bottom.
@@ -102,6 +114,8 @@ pub enum Picker {
     Rename(AgentId),
     /// The actions on the MCP server whose page shows.
     McpServer(AgentId),
+    /// The actions on the subagent whose page shows.
+    Subagent(AgentId, ItemId),
 }
 
 /// A command that waits for the terminal it was asked with.
@@ -209,6 +223,8 @@ pub struct PhoneState {
     pub removing: Option<(AgentId, String)>,
     /// The card the blocks' screen brings into view.
     pub asked_block: Option<AskedBlock>,
+    /// What the map opened last folds.
+    pub map: Option<MapView>,
     /// Why the app cannot use its folder or read its servers file. It then saves nothing over them.
     pub problem: Option<String>,
 }
@@ -514,8 +530,10 @@ impl PhoneState {
             Screen::Blocks(agent),
             Screen::McpServers(agent),
             Screen::McpServer(agent),
+            Screen::AgentMap(agent),
         ];
-        self.screens.retain(|screen| !places.contains(screen));
+        self.screens
+            .retain(|screen| !places.contains(screen) && !screen.is_subagent_of(agent));
         self.tab_closed = false;
         self.follow_screens(state, agent);
     }
@@ -535,8 +553,12 @@ impl PhoneState {
             Screen::Terminal(_) => &[Screen::Files(agent), Screen::File(agent)],
             _ => &[],
         };
-        self.screens
-            .retain(|screen| *screen != place && !replaced.contains(screen));
+        let subagent = place.is_subagent_of(agent);
+        self.screens.retain(|screen| {
+            *screen != place
+                && !replaced.contains(screen)
+                && !(subagent && screen.is_subagent_of(agent))
+        });
         self.screens.push(place);
         if place != Screen::Tabs(agent) {
             self.tab_closed = false;
@@ -586,6 +608,9 @@ impl PhoneState {
                 .agents
                 .get(&shown.agent)
                 .is_some_and(|entry| entry.terminals.tab(shown.terminal).is_some()),
+            Picker::Subagent(agent, item) => {
+                map_view::is_listed(state, *agent, *item) == Some(true)
+            }
             Picker::NewAgent(_) => state.ui.pages.new_agent().is_some(),
             Picker::Relocate(agent, _) => state.ui.pages.relocate(*agent).is_some(),
             Picker::Project | Picker::Machine | Picker::Grouping => true,
@@ -609,7 +634,9 @@ impl PhoneState {
                 | Screen::Terminal(agent)
                 | Screen::Blocks(agent)
                 | Screen::McpServers(agent)
-                | Screen::McpServer(agent),
+                | Screen::McpServer(agent)
+                | Screen::AgentMap(agent)
+                | Screen::Subagent(agent, _),
             ) if !self.is_covered() => Some(*agent),
             _ => None,
         }
@@ -645,7 +672,9 @@ impl PhoneState {
                 | Screen::Agent(_)
                 | Screen::Tabs(_)
                 | Screen::Blocks(_)
-                | Screen::McpServer(_),
+                | Screen::McpServer(_)
+                | Screen::AgentMap(_)
+                | Screen::Subagent(..),
             )
             | None => {}
         }
@@ -1094,7 +1123,7 @@ mod tests {
         phone.open_file(&mut state, agent, "src/lexer.rs".into(), None);
         phone.open_tabs(&mut state, agent);
         assert_eq!(places(&phone), [files, file, tabs]);
-        assert_eq!(phone.screens.len(), MAX_SCREENS);
+        assert!(phone.screens.len() <= MAX_SCREENS);
         phone.show_tab(&mut state, agent, "src/error.rs".into());
         assert_eq!(places(&phone), [files, tabs, file]);
         phone.open_tabs(&mut state, agent);

@@ -9,14 +9,14 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::render::{DiffRow, Language};
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
-use cockpit_app::state::chat_rows::{self, CardLeaves, Row};
+use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::product::Product;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    AgentEntry, AppState, HistoryState, Revision, SentAnswer, actions, cards, file_edits, profiles,
-    turn_end,
+    AgentEntry, AppState, HistoryState, Revision, SentAnswer, actions, awaiting_approval, cards,
+    file_edits, profiles, turn_end,
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
@@ -368,13 +368,41 @@ pub fn view(
     })
 }
 
+/// The steps of `items`, which a subagent of `entry`'s agent did, drawn as the chat draws its own.
+/// None of them folds into a run.
+pub fn steps_of(
+    state: &AppState,
+    entry: &AgentEntry,
+    items: &[&TranscriptItem],
+    now: SystemTime,
+    counted: &mut CountedEdits,
+) -> Vec<Step> {
+    let held: Vec<&TranscriptItem> = entry.transcript.items().collect();
+    let nothing = BTreeSet::new();
+    // No parent is said to be loaded, so that each item counts as one of the top level.
+    let top = TopItems::of(items, &nothing, None, &nothing);
+    let mut chat = Chat {
+        entry,
+        program: Product::of_summary(state, &entry.summary),
+        sign_in_end: None,
+        awaiting: &awaiting_approval(&held),
+        allowed: &top.allowed,
+        leaving: &top.leaving,
+        now,
+        shows_cost: false,
+        counted,
+    };
+    let steps = top.items.iter().filter_map(|item| chat.item_step(item));
+    linked(steps.collect())
+}
+
 /// Whether `item` shows in `unit`.
 fn holds(rows: &[Row<'_>], unit: &Unit, item: ItemId) -> bool {
     let mut items = unit.rows(rows).iter().flat_map(Row::items);
     items.any(|held| held.id == item)
 }
 
-fn history_line(history: &HistoryState) -> HistoryLine {
+pub fn history_line(history: &HistoryState) -> HistoryLine {
     match history {
         HistoryState::NotLoaded | HistoryState::Loading | HistoryState::LoadingOlder => {
             HistoryLine::Loading
