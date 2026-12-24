@@ -220,7 +220,8 @@ fn digest(bytes: &mut impl Read, ticket: &CopyTicket) -> Result<String, ThreadFi
         let read =
             session_copy::fill(bytes, &mut chunk).map_err(thread_files::failed(READ_THREAD))?;
         if read == 0 {
-            return Ok(format!("{:x}", digest.finalize()));
+            let digest = digest.finalize();
+            return Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect());
         }
         digest.update(chunk.get(..read).unwrap_or_default());
     }
