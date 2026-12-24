@@ -11,9 +11,10 @@ use cockpit_protocol::{
 
 use super::app_state::AppState;
 use super::machine_load::IDLE_CORES;
+use super::product::Product;
 use super::requests::Outgoing;
 use super::ui_state::Dialog;
-use super::{accounts, actions};
+use super::{actions, profiles};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -29,13 +30,37 @@ pub const BUSY_IDLE_CORES: f64 = 0.5;
 /// agent's whole CPU counts. An agent that went idle a moment ago is not busy yet: one that works
 /// in bursts would show in amber between them.
 pub(crate) fn busy_while_idle(measured: &AgentLoad, idle_for: Option<Duration>) -> bool {
-    let cpu = measured.claude.map_or(measured.cpu, |claude| claude.cpu);
+    let cpu = measured.harness.map_or(measured.cpu, |claude| claude.cpu);
     idle_for.is_some_and(|idle| idle >= LONG_IDLE) && cpu.get() >= BUSY_IDLE_CORES
 }
+
+/// The menu row that stops a session, and the question it may ask first.
+pub const STOP: &str = "Stop the session";
 
 /// Whether the agent has a `claude` to stop.
 pub fn can_stop(summary: &AgentSummary) -> bool {
     summary.status != AgentStatus::Exited
+}
+
+/// Why the session cannot stop: it ended.
+pub fn blocked(summary: &AgentSummary) -> Option<&'static str> {
+    (!can_stop(summary)).then_some("Its session has ended: Resume starts it again")
+}
+
+/// What the stop of the agent's session ends, as the question before it says it. The turn may end
+/// while the question is open.
+pub fn question(state: &AppState, agent: AgentId) -> Option<String> {
+    let summary = &state.agents.get(&agent)?.summary;
+    let doing = match profiles::turn_status(summary) {
+        AgentStatus::Working => "is working. The stop ends its turn,",
+        AgentStatus::NeedsYou => "waits for you. The stop ends its turn,",
+        AgentStatus::Idle | AgentStatus::Exited => "finished its turn. The stop ends",
+    };
+    let process = Product::of_summary(state, summary).process();
+    Some(format!(
+        "\u{201c}{}\u{201d} {doing} its {process} and its commands.",
+        summary.title
+    ))
 }
 
 /// Stops the session at once when the agent has no turn. A working agent, or one waiting for you,
@@ -71,7 +96,7 @@ fn stop_request(agent: AgentId) -> Outgoing {
 /// How long the agent has waited since its turn ended. `None` for an agent with a turn, or when
 /// the daemon does not say.
 pub fn idle_for(summary: &AgentSummary, now: SystemTime) -> Option<Duration> {
-    if accounts::turn_status(summary) != AgentStatus::Idle {
+    if profiles::turn_status(summary) != AgentStatus::Idle {
         return None;
     }
     summary
@@ -114,7 +139,7 @@ pub fn idle_sessions(load: &MachineLoad, state: &AppState, now: SystemTime) -> V
         .iter()
         .filter_map(|measured| {
             let summary = &state.agents.get(&measured.agent)?.summary;
-            if accounts::turn_status(summary) != AgentStatus::Idle {
+            if profiles::turn_status(summary) != AgentStatus::Idle {
                 return None;
             }
             let idle_for = idle_for(summary, now);
@@ -231,7 +256,7 @@ pub fn stop_ticked(state: &mut AppState, load: &MachineLoad, now: SystemTime) ->
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentLoad, ClaudeLoad, Timestamp};
+    use cockpit_protocol::{AgentLoad, HarnessLoad, Timestamp};
 
     use super::*;
     use crate::state::fixtures::MACHINE;
@@ -279,6 +304,33 @@ mod tests {
         assert_eq!(confirmed, [stop_request(AgentId::new(2))]);
         assert_eq!(state.ui.dialog, None, "the Stop closes the dialog");
         assert!(exited.is_empty(), "an exited agent has nothing to stop");
+    }
+
+    #[test]
+    fn the_question_follows_the_turn() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
+        let agent = AgentId::new(1);
+        state.agents.get_mut(&agent).unwrap().summary.title = "Fix the offset".to_owned();
+
+        let working = question(&state, agent);
+        state.agents.get_mut(&agent).unwrap().summary.status = AgentStatus::Idle;
+        let ended = question(&state, agent);
+
+        assert_eq!(
+            working.as_deref(),
+            Some(
+                "\u{201c}Fix the offset\u{201d} is working. The stop ends its turn, its claude \
+                 and its commands."
+            )
+        );
+        assert_eq!(
+            ended.as_deref(),
+            Some(
+                "\u{201c}Fix the offset\u{201d} finished its turn. The stop ends its claude and \
+                 its commands."
+            )
+        );
+        assert_eq!(question(&state, AgentId::new(9)), None);
     }
 
     #[test]
@@ -334,7 +386,7 @@ mod tests {
     fn a_session_is_busy_by_its_claude_alone_as_in_the_card() {
         let state = state_with(vec![idle_since(1, 90), idle_since(2, 90)]);
         let with_claude = |id: u32, claude_cpu: f64| AgentLoad {
-            claude: Some(ClaudeLoad {
+            harness: Some(HarnessLoad {
                 cpu: Cores::new(claude_cpu),
                 memory_bytes: 1,
                 running_seconds: 3600,
@@ -362,7 +414,7 @@ mod tests {
             summary(3, AgentStatus::Idle),
         ]);
         let busy_claude = |id: u32| AgentLoad {
-            claude: Some(ClaudeLoad {
+            harness: Some(HarnessLoad {
                 cpu: Cores::new(2.0),
                 memory_bytes: 1,
                 running_seconds: 7200,

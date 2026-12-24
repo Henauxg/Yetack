@@ -6,86 +6,18 @@ use std::time::Instant;
 
 use cockpit_app::format;
 use cockpit_app::state::mcp_reconnect::{self, Reconnect};
-use cockpit_app::state::{McpTab, McpView, ToolFilter, actions, mcp_auth_check, mcp_sign_in};
-use cockpit_daemon::MCP_SERVER_NAME;
-use cockpit_protocol::{
-    AgentId, McpScope, McpServer, McpServerStatus, McpToggleAction, McpTool, McpTransport,
+use cockpit_app::state::mcp_servers::{
+    self, NoteOutcome, ReconnectNote, Removal, ShownStatus, ShownTool, ShownTools, Source, ToolChip,
 };
+use cockpit_app::state::{McpTab, McpView, ToolFilter, actions};
+use cockpit_protocol::{AgentId, McpServer, McpServerStatus, McpTool};
 use dioxus::prelude::*;
 
-use crate::APP_NAME;
 use crate::connection::{Clock, Cockpit};
 use crate::ui::blocks::KEPT_ROWS;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::mcp_sign_in::SignInBox;
-use crate::ui::presence::use_presence;
-
-/// Where the daemon's own server comes from, in place of a scope.
-const YETACK_SOURCE_LINE: &str =
-    "From Yetack, with every agent. It reads the terminals you let the agent read.";
-
-/// The most tools a server's page lists without the chips that filter them.
-const TOOLS_WITHOUT_FILTERS: usize = 6;
-
-/// The red dot on the folded block or the badge, and the block's one-line summary. A hidden
-/// server counts for neither.
-pub fn mcp_summary(
-    alive: bool,
-    servers: &[McpServer],
-    hidden: &BTreeSet<String>,
-) -> (bool, String) {
-    if !alive {
-        return (false, "not running".to_owned());
-    }
-    let visible = || {
-        servers
-            .iter()
-            .filter(|server| !hidden.contains(&server.name))
-    };
-    let failed = visible()
-        .filter(|server| server.status == McpServerStatus::Failed)
-        .count();
-    if failed > 0 {
-        return (true, format!("{failed} failed"));
-    }
-    let connected = visible()
-        .filter(|server| server.status == McpServerStatus::Connected)
-        .count();
-    (false, format!("{connected} connected"))
-}
-
-pub fn filter_tools(tools: &[McpTool], filter: ToolFilter) -> Vec<&McpTool> {
-    tools
-        .iter()
-        .filter(|tool| match filter {
-            ToolFilter::All => true,
-            ToolFilter::ReadOnly => tool.read_only,
-            ToolFilter::Destructive => tool.destructive,
-            ToolFilter::Used => tool.calls > 0,
-        })
-        .collect()
-}
-
-/// Whether the tools tab shows the chips that filter the tools: a short list needs none.
-fn shows_tool_filters(tools: &[McpTool]) -> bool {
-    tools.len() > TOOLS_WITHOUT_FILTERS
-}
-
-/// The filter the tools tab applies: the chosen one while it shows the chips, else none.
-fn applied_filter(tools: &[McpTool], chosen: ToolFilter) -> ToolFilter {
-    if shows_tool_filters(tools) {
-        chosen
-    } else {
-        ToolFilter::All
-    }
-}
-
-const FILTERS: [(ToolFilter, &str); 4] = [
-    (ToolFilter::All, "All"),
-    (ToolFilter::ReadOnly, "Read-only"),
-    (ToolFilter::Destructive, "Destructive"),
-    (ToolFilter::Used, "Used here"),
-];
+use crate::ui::presence::{use_presence, use_screen_presence};
 
 #[component]
 pub fn McpPanel(
@@ -98,7 +30,7 @@ pub fn McpPanel(
 ) -> Element {
     if !alive {
         return rsx! {
-            span { class: "block-note", "The agent is not running." }
+            span { class: "block-note", "{mcp_servers::NOT_RUNNING}" }
         };
     }
     let selected = view
@@ -129,25 +61,17 @@ fn McpList(servers: Vec<McpServer>, hidden: BTreeSet<String>, show_hidden: bool)
         .into_iter()
         .filter(|server| show_hidden || !hidden.contains(&server.name))
         .collect();
-    let hidden_text = if hidden_count > 0 {
-        format!("{hidden_count} hidden from this view")
-    } else {
-        "No server hidden".to_owned()
-    };
+    let hidden_text = mcp_servers::hidden_text(hidden_count);
     rsx! {
         div { class: "mcp-list", "data-kept-rows": KEPT_ROWS,
             if shown.is_empty() {
-                span { class: "block-note", "Claude Code reports no MCP server." }
+                span { class: "block-note", "{mcp_servers::NO_SERVER}" }
             }
             for server in shown {
                 {
                     let is_hidden = hidden.contains(&server.name);
                     let status_class = format::mcp_status_class(server.status);
-                    let detail = if server.status == McpServerStatus::Connected {
-                        format::count(server.tools.len(), "tool", "tools")
-                    } else {
-                        format::mcp_status_label(server.status).to_owned()
-                    };
+                    let detail = mcp_servers::row_detail(&server);
                     let name = server.name.clone();
                     rsx! {
                         button {
@@ -155,10 +79,7 @@ fn McpList(servers: Vec<McpServer>, hidden: BTreeSet<String>, show_hidden: bool)
                             class: if is_hidden { "mcp-row hidden-server {status_class}" } else { "mcp-row {status_class}" },
                             onclick: move |_| {
                                 let name = name.clone();
-                                cockpit.update(|state| {
-                                    state.ui.mcp.detail = Some(name);
-                                    state.ui.mcp.filter = ToolFilter::All;
-                                });
+                                cockpit.update(|state| mcp_servers::open_page(state, name));
                             },
                             span { class: "mcp-dot", aria_hidden: true }
                             span { class: "mono mcp-row-name", title: "{server.name}", "{server.name}" }
@@ -180,164 +101,17 @@ fn McpList(servers: Vec<McpServer>, hidden: BTreeSet<String>, show_hidden: bool)
                 button {
                     class: "link-button",
                     onclick: move |_| cockpit.update(|state| state.ui.mcp.show_hidden = !state.ui.mcp.show_hidden),
-                    if show_hidden { "Hide them" } else { "Show them" }
+                    "{mcp_servers::show_hidden_label(show_hidden)}"
                 }
             }
         }
     }
 }
 
-/// The line under a server's name that says how its last reconnect went.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ReconnectNote {
-    outcome: NoteOutcome,
-    text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoteOutcome {
-    Done,
-    Failed,
-}
-
-impl ReconnectNote {
-    /// The note of an ended reconnect. A running one shows its spinner instead.
-    fn of(reconnect: &Reconnect) -> Option<Self> {
-        let failed = |text| {
-            Some(Self {
-                outcome: NoteOutcome::Failed,
-                text,
-            })
-        };
-        match reconnect {
-            Reconnect::Running | Reconnect::Checking { .. } => None,
-            Reconnect::Reconnected { .. } => Some(Self {
-                outcome: NoteOutcome::Done,
-                text: "Reconnected.".to_owned(),
-            }),
-            Reconnect::Refused(reason) => failed(format!("Reconnect failed: {reason}")),
-            Reconnect::CheckFailed(reason) => {
-                failed(format!("Could not read the server's status: {reason}"))
-            }
-            Reconnect::Unlisted => failed("Claude Code no longer lists this server.".to_owned()),
-            Reconnect::NotConnected { status, error } => {
-                let state = format::mcp_status_label(*status);
-                failed(match error {
-                    Some(error) => format!("Not connected: {state}. {error}"),
-                    None => format!("Not connected: {state}."),
-                })
-            }
-        }
-    }
-
-    fn class(&self) -> &'static str {
-        match self.outcome {
-            NoteOutcome::Done => "mcp-reconnect-note done",
-            NoteOutcome::Failed => "mcp-reconnect-note failed",
-        }
-    }
-}
-
-/// Whether the server is the daemon's own, which it gives each agent's `claude` on the command
-/// line.
-fn from_yetack(server: &McpServer) -> bool {
-    server.scope.is_none() && server.name == MCP_SERVER_NAME
-}
-
-/// The line under a server's name that says where it comes from.
-fn source_line(server: &McpServer) -> Option<String> {
-    match server.scope {
-        Some(McpScope::ClaudeAi) => Some("Comes from your claude.ai account.".to_owned()),
-        Some(scope) => Some(format!(
-            "Configured in the {} scope.",
-            format::scope_word(scope)
-        )),
-        None if from_yetack(server) => Some(YETACK_SOURCE_LINE.to_owned()),
-        None => None,
-    }
-}
-
-/// Where it comes from in a word, after its status: "user", "claude.ai", "Yetack". The full
-/// sentence of `source_line` is its tooltip.
-fn source_word(server: &McpServer) -> Option<&'static str> {
-    match server.scope {
-        Some(scope) => Some(format::scope_word(scope)),
-        None if from_yetack(server) => Some(APP_NAME),
-        None => None,
-    }
-}
-
-/// The tooltip of a hidden server's chip.
-const HIDDEN_NOTE: &str = "Hidden in every agent. It still runs, but the list and the red dot ignore it, even when it fails.";
-
-/// A labelled fact of a server's Details tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Fact {
-    label: &'static str,
-    value: String,
-    mono: bool,
-}
-
-/// The Details tab's facts, in order: the version while connected, the command or the URL, and
-/// the scope.
-fn detail_facts(server: &McpServer) -> Vec<Fact> {
-    let fact = |label, value, mono| Fact { label, value, mono };
-    let version = server
-        .version
-        .clone()
-        .filter(|_| server.status == McpServerStatus::Connected)
-        .map(|version| fact("Version", version, false));
-    let transport = server.transport.as_ref().map(|transport| match transport {
-        McpTransport::Stdio { command } => fact("Runs", command.clone(), true),
-        McpTransport::Http { url } | McpTransport::Sse { url } => fact("URL", url.clone(), true),
-    });
-    let scope = match server.scope {
-        Some(scope) => scope_label(scope),
-        None if from_yetack(server) => "Yetack",
-        None => "Unknown",
-    };
-    version
-        .into_iter()
-        .chain(transport)
-        .chain([fact("Scope", scope.to_owned(), false)])
-        .collect()
-}
-
-fn scope_label(scope: McpScope) -> &'static str {
-    match scope {
-        McpScope::User => "User",
-        McpScope::Project => "Project",
-        McpScope::Local => "Local",
-        McpScope::Dynamic => "Dynamic",
-        McpScope::Enterprise => "Enterprise",
-        McpScope::Managed => "Managed",
-        McpScope::ClaudeAi => "claude.ai account",
-    }
-}
-
-/// What the Details tab offers to remove the server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Removal {
-    /// `claude mcp remove` removes it from this scope's config.
-    Command(McpScope),
-    /// Why it cannot be removed here.
-    Refused(String),
-}
-
-fn removal(server: &McpServer) -> Removal {
-    match server.scope {
-        Some(scope) if format::removable_scope(scope) => Removal::Command(scope),
-        Some(McpScope::ClaudeAi) => Removal::Refused(
-            "It comes from your claude.ai account, so it cannot be removed here.".to_owned(),
-        ),
-        Some(scope) => Removal::Refused(format!(
-            "It comes from the {} configuration, so it cannot be removed here.",
-            format::scope_word(scope)
-        )),
-        None if from_yetack(server) => Removal::Refused(
-            "Yetack starts it with every agent. It cannot be removed here.".to_owned(),
-        ),
-        None => Removal::Refused("Its scope is unknown, so it cannot be removed here.".to_owned()),
+fn note_class(outcome: NoteOutcome) -> &'static str {
+    match outcome {
+        NoteOutcome::Done => "mcp-reconnect-note done",
+        NoteOutcome::Failed => "mcp-reconnect-note failed",
     }
 }
 
@@ -359,38 +133,19 @@ fn McpDetail(
     if matches!(reconnect, Some(Reconnect::Reconnected { .. })) {
         let _ = (clock.0)();
     }
-    let busy = reconnect.as_ref().is_some_and(Reconnect::is_busy);
     // The note folds shut as it leaves.
     let note = use_presence(reconnect.as_ref().and_then(ReconnectNote::of));
     let disabled = status == McpServerStatus::Disabled;
-    let source = source_line(&server).zip(source_word(&server));
-    let signing_in = mcp_sign_in::shown(&cockpit.state.read(), agent, &name, Instant::now())
-        .is_some_and(|sign_in| sign_in.is_running());
-    let checking = status == McpServerStatus::NeedsAuth
-        && !mcp_auth_check::checked_already(&cockpit.state.read(), agent, &name);
-    let pending = format::mcp_status_class(McpServerStatus::Pending);
-    // The automatic check reconnects too, unless a sign-in that runs holds it off.
-    let reconnecting = busy || (checking && !signing_in);
-    let (status_class, status_label) = if reconnecting {
-        (pending, "Reconnecting…")
-    } else if signing_in {
-        (pending, "Signing in…")
-    } else {
-        (
-            format::mcp_status_class(status),
-            format::mcp_status_label(status),
-        )
-    };
-    let (toggle, toggle_label) = if disabled {
-        (McpToggleAction::Enable, "Enable for this agent")
-    } else {
-        (McpToggleAction::Disable, "Disable for this agent")
-    };
-    let hide_label = if hidden {
-        "Show in my view"
-    } else {
-        "Hide from my view"
-    };
+    let source = mcp_servers::source(&server);
+    let ShownStatus {
+        class: status_class,
+        label: status_label,
+        reconnecting,
+        can_reconnect,
+    } = ShownStatus::of(&cockpit.state.read(), agent, &server, Instant::now());
+    let can_toggle = mcp_servers::can_toggle(&cockpit.state.read(), agent);
+    let (toggle, toggle_label) = mcp_servers::toggle(status);
+    let hide_label = mcp_servers::hide_label(hidden);
     let tab_class = |button_tab: McpTab| {
         if tab == button_tab {
             "dialog-tab mcp-tab selected"
@@ -399,22 +154,13 @@ fn McpDetail(
         }
     };
     let tools_tab = format!("Tools {}", server.tools.len());
-    let (reconnect_name, toggle_name, hide_name, tools_name, details_name) = (
-        name.clone(),
-        name.clone(),
-        name.clone(),
-        name.clone(),
-        name.clone(),
-    );
+    let (toggle_name, hide_name, tools_name, details_name) =
+        (name.clone(), name.clone(), name.clone(), name.clone());
     rsx! {
         div { class: "mcp-detail-view",
             button {
                 class: "back-button",
-                onclick: move |_| cockpit.update(|state| {
-                    state.ui.mcp.detail = None;
-                    mcp_reconnect::forget_ended(state, agent);
-                    mcp_sign_in::forget_ended(state, agent);
-                }),
+                onclick: move |_| cockpit.update(|state| mcp_servers::close_page(state, agent)),
                 Icon { kind: IconKind::ChevronLeft, size: 12 }
                 "All servers"
             }
@@ -422,42 +168,24 @@ fn McpDetail(
                 span { class: "mcp-name mono", title: "{name}", "{name}" }
                 span { class: "mcp-chip {status_class}", "{status_label}" }
                 if hidden {
-                    span { class: "mcp-chip mcp-hidden", title: HIDDEN_NOTE, "Hidden" }
+                    span { class: "mcp-chip mcp-hidden", title: mcp_servers::HIDDEN_NOTE, "Hidden" }
                 }
-                if let Some((line, word)) = &source {
+                if let Some(Source { word, line }) = &source {
                     span { class: "mcp-scope", title: "{line}", "\u{b7} {word}" }
                 }
                 span { class: "spacer" }
-                span { class: "tooltip-anchor",
-                    button {
-                        class: "icon-button framed",
-                        aria_label: if reconnecting { "Reconnecting" } else { "Reconnect" },
-                        aria_busy: reconnecting,
-                        // Not `disabled`, which would take the focus away: a press while busy
-                        // does nothing.
-                        aria_disabled: reconnecting,
-                        onclick: move |_| {
-                            if !reconnecting {
-                                cockpit.change(|state| mcp_reconnect::start(state, agent, &reconnect_name));
-                            }
-                        },
-                        if reconnecting {
-                            span { class: "spinner", aria_hidden: true }
-                        } else {
-                            Icon { kind: IconKind::Reconnect, size: 14 }
+                ReconnectButton { agent, server: name.clone(), offered: can_reconnect, reconnecting }
+                if can_toggle {
+                    span { class: "tooltip-anchor",
+                        button {
+                            class: if disabled { "icon-button framed toggled-warning" } else { "icon-button framed" },
+                            aria_label: "{toggle_label}",
+                            aria_pressed: disabled,
+                            onclick: move |_| cockpit.change(|_| actions::mcp_toggle(agent, toggle_name.clone(), toggle)),
+                            Icon { kind: IconKind::Power, size: 14 }
                         }
+                        span { class: "tooltip", role: "tooltip", "{toggle_label}" }
                     }
-                    span { class: "tooltip", role: "tooltip", if reconnecting { "Reconnecting…" } else { "Reconnect" } }
-                }
-                span { class: "tooltip-anchor",
-                    button {
-                        class: if disabled { "icon-button framed toggled-warning" } else { "icon-button framed" },
-                        aria_label: "{toggle_label}",
-                        aria_pressed: disabled,
-                        onclick: move |_| cockpit.change(|_| actions::mcp_toggle(agent, toggle_name.clone(), toggle)),
-                        Icon { kind: IconKind::Power, size: 14 }
-                    }
-                    span { class: "tooltip", role: "tooltip", "{toggle_label}" }
                 }
                 span { class: "tooltip-anchor",
                     button {
@@ -476,7 +204,7 @@ fn McpDetail(
             }
             if let Some(shown) = note {
                 div {
-                    class: if shown.leaving { "{shown.value.class()} leaving" } else { "{shown.value.class()}" },
+                    class: if shown.leaving { "{note_class(shown.value.outcome)} leaving" } else { "{note_class(shown.value.outcome)}" },
                     role: "status",
                     inert: shown.leaving.then_some(true),
                     p { class: "mcp-reconnect-text", "{shown.value.text}" }
@@ -487,7 +215,7 @@ fn McpDetail(
                     div { class: "error-box", "{error}" }
                 }
             }
-            SignInBox { agent, server: name.clone(), status, machine }
+            SignInBox { agent, server: server.clone(), machine }
             div { class: "dialog-tabs mcp-tabs", role: "tablist", aria_label: "Server",
                 button {
                     class: tab_class(McpTab::Tools),
@@ -526,6 +254,45 @@ fn McpDetail(
     }
 }
 
+/// Makes room for itself as a Codex server goes down, and gives it back once the server runs.
+#[component]
+fn ReconnectButton(agent: AgentId, server: String, offered: bool, reconnecting: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_screen_presence(Some(agent), offered.then_some(())) else {
+        return rsx! {};
+    };
+    let class = if shown.leaving {
+        "tooltip-anchor mcp-reconnect leaving"
+    } else if shown.instant {
+        "tooltip-anchor mcp-reconnect instant"
+    } else {
+        "tooltip-anchor mcp-reconnect"
+    };
+    rsx! {
+        span { class, inert: shown.leaving.then_some(true),
+            button {
+                class: "icon-button framed",
+                aria_label: if reconnecting { "Reconnecting" } else { "Reconnect" },
+                aria_busy: reconnecting,
+                // Not `disabled`, which would take the focus away: a press while busy does
+                // nothing.
+                aria_disabled: reconnecting,
+                onclick: move |_| {
+                    if !reconnecting {
+                        cockpit.change(|state| mcp_reconnect::start(state, agent, &server));
+                    }
+                },
+                if reconnecting {
+                    span { class: "spinner", aria_hidden: true }
+                } else {
+                    Icon { kind: IconKind::Reconnect, size: 14 }
+                }
+            }
+            span { class: "tooltip", role: "tooltip", if reconnecting { "Reconnecting…" } else { "Reconnect" } }
+        }
+    }
+}
+
 /// A tab's panel. Both panels stay on the page, and the hidden one is folded shut and inert, so
 /// the card's height moves from one tab's to the other's.
 #[component]
@@ -547,28 +314,18 @@ fn McpTabPanel(shown: bool, label: &'static str, children: Element) -> Element {
 fn McpTools(tools: Vec<McpTool>, connected: bool, filter: ToolFilter) -> Element {
     let cockpit: Cockpit = use_context();
     if tools.is_empty() {
-        let note = if connected {
-            "This server offers no tools."
-        } else {
-            "Claude Code lists the tools once the server connects."
-        };
+        let note = mcp_servers::no_tools_note(connected);
         return rsx! {
             span { class: "block-note", "{note}" }
         };
     }
-    let filters: Option<Vec<(ToolFilter, String)>> = shows_tool_filters(&tools).then(|| {
-        FILTERS
-            .iter()
-            .map(|(kind, label)| {
-                let count = filter_tools(&tools, *kind).len();
-                (*kind, format!("{label} {count}"))
-            })
-            .collect()
-    });
-    let filter = applied_filter(&tools, filter);
-    let shown_tools: Vec<McpTool> = filter_tools(&tools, filter).into_iter().cloned().collect();
+    let ShownTools {
+        filters,
+        filter,
+        tools: shown_tools,
+    } = ShownTools::of(&tools, filter);
     rsx! {
-        if let Some(filters) = filters {
+        if !filters.is_empty() {
             div { class: "tool-filters", role: "group", aria_label: "Filter tools",
                 for (kind, label) in filters {
                     button {
@@ -582,8 +339,8 @@ fn McpTools(tools: Vec<McpTool>, connected: bool, filter: ToolFilter) -> Element
             }
         }
         div { class: "tool-list scroll",
-            for tool in shown_tools {
-                ToolRow { key: "{tool.name}", tool }
+            for ShownTool { key, tool } in shown_tools {
+                ToolRow { key: "{key}", tool }
             }
         }
     }
@@ -593,14 +350,22 @@ fn McpTools(tools: Vec<McpTool>, connected: bool, filter: ToolFilter) -> Element
 fn McpDetails(agent: AgentId, server: McpServer) -> Element {
     let cockpit: Cockpit = use_context();
     let mut confirming = use_signal(|| false);
-    let facts = detail_facts(&server);
+    let state = cockpit.state.read();
+    let facts = mcp_servers::detail_facts(&state, agent, &server);
     let last = facts.len().saturating_sub(1);
     let name = server.name.clone();
     // The scope, the last fact, carries the Remove link, or why there is none.
-    let (link, refused) = match removal(&server) {
-        Removal::Command(scope) => (Some((scope, format::scope_word(scope))), None),
-        Removal::Refused(reason) => (None, Some(reason)),
+    let (link, refused) = match mcp_servers::removal(&state, agent, &server) {
+        Some(Removal::Command(scope)) => (Some((scope, format::scope_word(scope))), None),
+        Some(Removal::Refused(reason)) => (None, Some(reason)),
+        None => (None, None),
     };
+    drop(state);
+    if facts.is_empty() {
+        return rsx! {
+            span { class: "block-note", "{mcp_servers::NO_DETAILS}" }
+        };
+    }
     let remove_name = name.clone();
     rsx! {
         dl { class: "mcp-facts",
@@ -623,9 +388,9 @@ fn McpDetails(agent: AgentId, server: McpServer) -> Element {
                 }
             }
         }
-        if let Some((scope, word)) = link.filter(|_| confirming()) {
+        if let Some((scope, _)) = link.filter(|_| confirming()) {
             div { class: "mcp-remove",
-                span { class: "block-note", "Remove {name} from the {word} config? Every agent that reads this config loses the server." }
+                span { class: "block-note", "{mcp_servers::removal_question(&name, scope)}" }
                 div { class: "card-actions",
                     button {
                         class: "button danger small",
@@ -644,202 +409,20 @@ fn McpDetails(agent: AgentId, server: McpServer) -> Element {
 
 #[component]
 fn ToolRow(tool: McpTool) -> Element {
-    let used = (tool.calls > 0).then(|| {
-        let calls = format::count(tool.calls as usize, "time", "times");
-        (
-            format!("used {}×", tool.calls),
-            format!("This agent called it {calls}"),
-        )
-    });
-    let chip = if tool.destructive {
-        Some(("tool-chip destructive", "destructive"))
-    } else if tool.read_only {
-        Some(("tool-chip read-only", "read-only"))
-    } else {
-        None
-    };
+    let used = mcp_servers::tool_use(&tool);
+    let chip = ToolChip::of(&tool);
     rsx! {
         div { class: "tool-row",
             span { class: "mono tool-row-name", title: "{tool.name}", "{tool.name}" }
             span { class: "tool-description", title: tool.description.clone(),
                 {tool.description.as_deref().unwrap_or_default()}
             }
-            if let Some((class, label)) = chip {
+            if let Some(ToolChip { class, label }) = chip {
                 span { class, "{label}" }
             }
             if let Some((used, title)) = used {
                 span { class: "tool-used", title, "{used}" }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn server(name: &str, status: McpServerStatus) -> McpServer {
-        McpServer {
-            name: name.to_owned(),
-            status,
-            error: None,
-            version: None,
-            transport: None,
-            scope: None,
-            tools: Vec::new(),
-        }
-    }
-
-    fn tool(name: &str, read_only: bool, destructive: bool, calls: u32) -> McpTool {
-        McpTool {
-            name: name.to_owned(),
-            description: None,
-            read_only,
-            destructive,
-            open_world: false,
-            calls,
-        }
-    }
-
-    #[test]
-    fn a_hidden_failing_server_raises_no_alert() {
-        let servers = [
-            server("search", McpServerStatus::Connected),
-            server("tickets", McpServerStatus::Failed),
-        ];
-        let mut hidden = BTreeSet::new();
-
-        assert_eq!(
-            mcp_summary(true, &servers, &hidden),
-            (true, "1 failed".to_owned())
-        );
-        hidden.insert("tickets".to_owned());
-        assert_eq!(
-            mcp_summary(true, &servers, &hidden),
-            (false, "1 connected".to_owned())
-        );
-        assert_eq!(
-            mcp_summary(false, &servers, &hidden),
-            (false, "not running".to_owned())
-        );
-    }
-
-    #[test]
-    fn tool_filters_pick_by_annotation_and_use() {
-        let tools = [
-            tool("read_page", true, false, 2),
-            tool("delete_page", false, true, 0),
-            tool("ping", false, false, 0),
-        ];
-        let names = |filter| -> Vec<&str> {
-            filter_tools(&tools, filter)
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect()
-        };
-
-        assert_eq!(names(ToolFilter::All).len(), 3);
-        assert_eq!(names(ToolFilter::ReadOnly), ["read_page"]);
-        assert_eq!(names(ToolFilter::Destructive), ["delete_page"]);
-        assert_eq!(names(ToolFilter::Used), ["read_page"]);
-    }
-
-    #[test]
-    fn the_filter_chips_show_past_six_tools() {
-        let mut tools: Vec<McpTool> = (0..6)
-            .map(|index| tool(&format!("tool_{index}"), index == 0, false, 0))
-            .collect();
-
-        assert!(!shows_tool_filters(&tools));
-        assert_eq!(
-            applied_filter(&tools, ToolFilter::ReadOnly),
-            ToolFilter::All,
-            "without its chip, a filter chosen on another server hides no tool"
-        );
-
-        tools.push(tool("tool_6", false, false, 0));
-
-        assert!(shows_tool_filters(&tools));
-        assert_eq!(
-            applied_filter(&tools, ToolFilter::ReadOnly),
-            ToolFilter::ReadOnly
-        );
-    }
-
-    #[test]
-    fn the_details_tab_holds_version_command_scope_and_removal() {
-        let search = McpServer {
-            version: Some("1.4.0".to_owned()),
-            transport: Some(McpTransport::Stdio {
-                command: "search-server --index ./docs".to_owned(),
-            }),
-            scope: Some(McpScope::User),
-            ..server("search", McpServerStatus::Connected)
-        };
-        let facts = |server: &McpServer| -> Vec<(&'static str, String)> {
-            detail_facts(server)
-                .into_iter()
-                .map(|fact| (fact.label, fact.value))
-                .collect()
-        };
-
-        assert_eq!(
-            facts(&search),
-            [
-                ("Version", "1.4.0".to_owned()),
-                ("Runs", "search-server --index ./docs".to_owned()),
-                ("Scope", "User".to_owned()),
-            ]
-        );
-        assert_eq!(removal(&search), Removal::Command(McpScope::User));
-
-        let failed = McpServer {
-            status: McpServerStatus::Failed,
-            ..search
-        };
-        assert_eq!(
-            facts(&failed)[0],
-            ("Runs", "search-server --index ./docs".to_owned()),
-            "a version shows only while the server is connected"
-        );
-
-        let tickets = McpServer {
-            transport: Some(McpTransport::Http {
-                url: "https://tickets.example.com/mcp".to_owned(),
-            }),
-            scope: Some(McpScope::ClaudeAi),
-            ..server("tickets", McpServerStatus::NeedsAuth)
-        };
-        assert_eq!(
-            facts(&tickets),
-            [
-                ("URL", "https://tickets.example.com/mcp".to_owned()),
-                ("Scope", "claude.ai account".to_owned()),
-            ]
-        );
-        assert!(matches!(removal(&tickets), Removal::Refused(_)));
-    }
-
-    #[test]
-    fn yetack_s_own_server_says_where_it_comes_from() {
-        let own = server(MCP_SERVER_NAME, McpServerStatus::Connected);
-        let unknown = server("notes", McpServerStatus::Connected);
-
-        assert_eq!(source_line(&own).as_deref(), Some(YETACK_SOURCE_LINE));
-        assert_eq!(
-            removal(&own),
-            Removal::Refused(
-                "Yetack starts it with every agent. It cannot be removed here.".to_owned()
-            )
-        );
-        assert_eq!(source_line(&unknown), None);
-        assert_eq!(
-            detail_facts(&unknown),
-            [Fact {
-                label: "Scope",
-                value: "Unknown".to_owned(),
-                mono: false
-            }]
-        );
     }
 }

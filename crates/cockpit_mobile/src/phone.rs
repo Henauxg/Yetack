@@ -1,27 +1,42 @@
 //! What the screens hold: the state, and the task that keeps the servers' connections.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::sample::{self, SampleAgent};
-use cockpit_app::state::{self, AppState, ConnectionState, Drafts, Outgoing, actions};
+use cockpit_app::sample::terminals::{Answered, SampleTerminals};
+use cockpit_app::sample::{self, SampleAgent, agent_changes};
+use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::product::Product;
+use cockpit_app::state::terminals::{self, DockedTerminal};
+use cockpit_app::state::{
+    self, AppState, ConnectionState, Drafts, Outgoing, Purpose, move_progress,
+};
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
-use cockpit_protocol::{AgentId, Timestamp};
+use cockpit_protocol::{AgentId, Image, Request, TerminalChange, TerminalUpdate, Timestamp};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
+use crate::new_agent::FormScreen;
 use crate::phone_state::{KeyState, PhoneState, Screen};
 use crate::platform::Platform;
+use crate::saved_agent::SavedAgent;
 use crate::server::{ConfirmedKey, Server};
 use crate::server_link::{Command, Listener, ServerLink};
 use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
 use crate::storage::Storage;
+use crate::terminal_feed::{Output, TerminalFeed};
+use crate::unsent::{self, Unsent};
+use crate::{demo, demo_close, demo_move, demo_new_agent};
+
+/// What the reason of a sign-in that cannot come back calls the device the app runs on.
+const THIS_DEVICE: &str = "this phone";
 
 /// What the screens ask of the connections' task.
 enum ToLinks {
@@ -43,17 +58,34 @@ pub struct Phone {
     pub phone: Signal<PhoneState>,
     /// A signal of its own: typing changes it alone, so the chat does not draw again.
     pub drafts: Signal<Drafts>,
+    /// The terminals' output, which goes to the page apart from the state.
+    pub feed: CopyValue<TerminalFeed>,
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
+    /// The messages not sent yet, as the file has them.
+    kept_unsent: CopyValue<Vec<Unsent>>,
     link: Coroutine<ToLinks>,
+    /// Whether the app is in front of the others.
+    pub is_in_front: Signal<bool>,
 }
 
 impl Phone {
+    /// The program `agent` runs in, without following the state: an agent keeps its program.
+    pub fn product(&self, agent: AgentId) -> Product {
+        Product::of_agent(&self.state.peek(), agent)
+    }
+
     /// Changes the state, then sends the requests the change returns and the ones the open views
     /// now need.
     pub fn change(&self, change: impl FnOnce(&mut AppState, &mut PhoneState) -> Vec<Outgoing>) {
         let mut phone = self.phone;
-        let changed = |state: &mut AppState| change(state, &mut phone.write());
+        let changed = |state: &mut AppState| {
+            let mut phone = phone.write();
+            let before = phone.loads_shown();
+            let requests = change(state, &mut phone);
+            phone.forget_old_loads(before);
+            requests
+        };
         cockpit_link::change(self.state, changed, |outgoing| {
             self.link.send(ToLinks::Send(Box::new(outgoing)));
         });
@@ -71,6 +103,13 @@ impl Phone {
         });
     }
 
+    /// Sends a terminal's keys or size, or the end of its screen, without a change of the state,
+    /// which would draw the app again for each key.
+    pub fn send_terminal_keys(&self, outgoing: Outgoing) {
+        debug_assert!(matches!(outgoing.purpose, Purpose::TerminalKeys));
+        self.link.send(ToLinks::Send(Box::new(outgoing)));
+    }
+
     /// Changes the state as `change` does, for a change that asks for nothing itself.
     pub fn update(&self, update: impl FnOnce(&mut AppState, &mut PhoneState)) {
         self.change(|state, phone| {
@@ -79,26 +118,54 @@ impl Phone {
         });
     }
 
+    /// Changes a form, which is in the state and in the drafts.
+    pub fn update_form(&self, update: impl FnOnce(&mut PhoneState, &mut AppState, &mut Drafts)) {
+        let mut drafts = self.drafts;
+        self.update(|state, phone| update(phone, state, &mut drafts.write()));
+    }
+
     /// Changes the phone's own state alone: the views that read the shared one do not render.
     pub fn change_phone(&self, change: impl FnOnce(&mut PhoneState)) {
         let mut phone = self.phone;
-        change(&mut phone.write());
+        let mut phone = phone.write();
+        let before = phone.loads_shown();
+        change(&mut phone);
+        phone.forget_old_loads(before);
     }
 
     pub fn open(&self, screen: Screen) {
         self.change_phone(|phone| phone.open(screen));
     }
 
-    /// Closes the menu, else the top screen. Leaving an agent's page selects no agent.
+    /// Shows `image` over the whole screen.
+    pub fn view_image(&self, image: Arc<Image>) {
+        self.change_phone(|phone| phone.viewed_image = Some(image));
+    }
+
+    /// Closes the image or the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
-        if !self.phone.peek().leaves_agent() {
-            self.change_phone(PhoneState::back);
-            return;
+        let (leaves, form) = {
+            let phone = self.phone.peek();
+            (phone.leaves_agent(), phone.leaves_form())
+        };
+        match (leaves, form) {
+            (Some(agent), _) => self.update(|state, phone| phone.leave(state, agent)),
+            (None, Some(FormScreen::Form)) => {
+                self.update_form(|phone, state, drafts| phone.leave_new_agent(state, drafts));
+            }
+            (None, Some(FormScreen::Folder)) => {
+                self.update_form(PhoneState::leave_new_agent_folder);
+            }
+            (None, Some(FormScreen::Relocate(agent))) => {
+                self.update(|state, phone| phone.leave_relocate(state, agent));
+            }
+            (None, Some(FormScreen::RelocateFolder(agent))) => {
+                self.update_form(|phone, state, drafts| {
+                    phone.leave_relocate_folder(state, drafts, agent);
+                });
+            }
+            (None, None) => self.change_phone(PhoneState::back),
         }
-        self.update(|state, phone| {
-            phone.back();
-            actions::select_none(state);
-        });
     }
 
     /// Adds the server the form names, and connects to it.
@@ -138,8 +205,52 @@ impl Phone {
         self.link.send(ToLinks::ForgetAllHostKeys(machine));
     }
 
+    /// Moves the MCP sign-ins on until none runs. `open_url` opens a sign-in page in the browser.
+    pub fn drive_sign_ins(&self, open_url: impl Fn(String) + 'static) {
+        let link = self.link;
+        let send = move |outgoing| link.send(ToLinks::Send(Box::new(outgoing)));
+        cockpit_link::drive_sign_ins(self.state, send, THIS_DEVICE, open_url);
+    }
+
     pub fn in_front(&self) {
+        let mut is_in_front = self.is_in_front;
+        is_in_front.set(true);
         self.link.send(ToLinks::InFront);
+    }
+
+    /// The app went behind, where Android may end it at any time.
+    pub fn behind(&self) {
+        let mut is_in_front = self.is_in_front;
+        is_in_front.set(false);
+        self.keep_unsent();
+    }
+
+    fn keep_open_page(&self, agent: Option<AgentId>) {
+        let storage = self.storage.peek();
+        let Some(storage) = storage.as_ref() else {
+            return;
+        };
+        let agent = agent.and_then(|agent| SavedAgent::of(agent, &self.phone.peek().servers));
+        if let Err(error) = storage.save_open_page(agent) {
+            tracing::warn!("{}", state::error_chain(&error));
+        }
+    }
+
+    /// Saves the messages not sent yet, when they changed since the last time.
+    fn keep_unsent(&self) {
+        let storage = self.storage.peek();
+        let Some(storage) = storage.as_ref() else {
+            return;
+        };
+        let messages = unsent::collect(&self.drafts.peek(), &self.phone.peek().servers);
+        let mut kept = self.kept_unsent;
+        if *kept.peek() == messages {
+            return;
+        }
+        match storage.save_unsent(messages.clone()) {
+            Ok(()) => kept.set(messages),
+            Err(error) => tracing::warn!("{}", state::error_chain(&error)),
+        }
     }
 }
 
@@ -159,49 +270,197 @@ pub fn use_phone(startup: Startup) -> Phone {
         state: initial,
         phone: initial_phone,
         run,
+        images,
     } = startup;
     let stored = match &run {
         Run::Live(storage) => Some(storage.clone()),
         Run::Demo(_) | Run::Still => None,
     };
+    let kept = use_hook(|| {
+        let kept = stored.as_ref().map(Storage::unsent).transpose();
+        let kept = kept.unwrap_or_else(|error| {
+            tracing::warn!("{}", state::error_chain(&error));
+            None
+        });
+        kept.unwrap_or_default()
+    });
+    let kept_unsent = use_hook(|| CopyValue::new(kept.clone()));
+    let drafts = use_signal(|| unsent::restore(kept, &initial_phone.servers));
     let state = use_signal(move || initial);
     let phone = use_signal(move || initial_phone);
-    let drafts = use_signal(Drafts::default);
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
+    use_context_provider(|| images);
+    let feed = use_hook(TerminalFeed::default);
+    let provided_feed = use_hook(|| CopyValue::new(feed.clone()));
     let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
         let run = run.clone();
         let platform = platform.clone();
+        let feed = feed.clone();
         async move {
             match run {
                 Run::Live(storage) => {
-                    let links = Links::new(state, phone, drafts, storage, platform);
+                    let links = Links::new(state, phone, drafts, feed, storage, platform);
                     links.run(requests).await;
                 }
-                Run::Demo(samples) => answer_still(state, drafts, Some(&samples), requests).await,
+                Run::Demo(samples) => {
+                    let demo = Demo::new(samples, feed);
+                    let answering = answer_still(state, drafts, Some(demo), requests);
+                    tokio::join!(answering, measure_still(phone));
+                }
                 Run::Still => answer_still(state, drafts, None, requests).await,
             }
         }
     });
+    let is_in_front = use_signal(|| true);
     let provided = use_context_provider(|| Phone {
         state,
         phone,
         drafts,
+        feed: provided_feed,
         storage: stored,
+        kept_unsent,
         link,
+        is_in_front,
     });
+    use_unsent_kept(provided);
+    use_page_kept(provided);
+    use_started_shown(provided);
+    use_moved_shown(provided);
+    use_git_shown(provided);
     // The state the app starts with may already need requests, such as an agent the demo opens.
     use_hook(|| provided.update(|_, _| {}));
     provided
 }
 
-/// Answers the requests of an app that reaches no server: from `samples` where they hold an
-/// answer, else with a failure. The requests that follow an answer are answered the same way.
-/// Those that follow a failure are not sent: the state would ask again at once.
+/// Saves whose page is open, for an app that starts again because its web view ended, and opens that
+/// page again in one that did.
+fn use_page_kept(phone: Phone) {
+    let open = use_memo(move || phone.phone.read().open_page());
+    use_effect(move || phone.keep_open_page(open()));
+    let can_reopen = use_memo(move || phone.phone.read().can_reopen(&phone.state.read()));
+    use_effect(move || {
+        if can_reopen() {
+            phone.update(|state, phone| phone.reopen(state));
+        }
+    });
+}
+
+/// Opens the page of the agent that the new agent form started.
+fn use_started_shown(phone: Phone) {
+    let started = use_memo(move || phone.phone.read().has_started(&phone.state.read()));
+    use_effect(move || {
+        if started() {
+            phone.update(|state, phone| phone.follow_started(state));
+        }
+    });
+}
+
+/// Shows where a conversation is once its fork or its move ended.
+fn use_moved_shown(phone: Phone) {
+    let moved = use_memo(move || phone.phone.read().has_moved(&phone.state.read()));
+    use_effect(move || {
+        if moved() {
+            phone.update(|state, phone| phone.follow_moved(state));
+        }
+    });
+}
+
+/// Has the daemons asked about git only while something shows it.
+fn use_git_shown(phone: Phone) {
+    let shown = use_memo(move || phone.phone.read().shown_git());
+    use_effect(move || {
+        let shown = shown();
+        if phone.state.peek().ui.shown.git != shown {
+            phone.update(|state, _| state.ui.shown.git = shown);
+        }
+    });
+}
+
+/// How long the typing pauses before the message is saved.
+const KEPT_AFTER: Duration = Duration::from_secs(1);
+
+/// Keeps the messages not sent yet, for an app that ends without a word.
+fn use_unsent_kept(phone: Phone) {
+    let mut change = use_hook(|| CopyValue::new(0_u32));
+    use_effect(move || {
+        phone.drafts.read();
+        let this = change.peek().wrapping_add(1);
+        change.set(this);
+        spawn(async move {
+            tokio::time::sleep(KEPT_AFTER).await;
+            if *change.peek() == this {
+                phone.keep_unsent();
+            }
+        });
+    });
+}
+
+/// What the demo's daemons hold.
+struct Demo {
+    samples: BTreeMap<AgentId, SampleAgent>,
+    terminals: SampleTerminals,
+    feed: TerminalFeed,
+}
+
+impl Demo {
+    fn new(samples: BTreeMap<AgentId, SampleAgent>, feed: TerminalFeed) -> Self {
+        Self {
+            samples,
+            terminals: SampleTerminals::of(demo::first_agent()),
+            feed,
+        }
+    }
+
+    /// What `request` gets, and what the daemon says to every client after it.
+    fn answer(
+        &mut self,
+        state: &mut AppState,
+        machine: MachineId,
+        request: &Request,
+    ) -> Option<Answered> {
+        self.terminals.answer(request).or_else(|| {
+            let answer = sample::answer(&self.samples, request)
+                .or_else(|| demo_close::answer(&mut self.samples, state, machine, request))
+                .or_else(|| demo_new_agent::answer(&mut self.samples, state, machine, request))
+                .or_else(|| demo_move::answer(&mut self.samples, state, machine, request))
+                .or_else(|| agent_changes::act(state, request))?;
+            Some(Answered {
+                answer,
+                updates: Vec::new(),
+            })
+        })
+    }
+
+    /// Takes the terminals' updates to the page or to the state, as a server's connection does.
+    fn say(&self, state: &mut AppState, updates: Vec<TerminalUpdate>) {
+        for update in updates {
+            match (update.agent, update.change) {
+                (Some(agent), TerminalChange::Output { offset, data }) => {
+                    let terminal = update.terminal;
+                    let output = Output { offset, data };
+                    self.feed.send(DockedTerminal { agent, terminal }, output);
+                }
+                (agent, change) => terminals::apply_update(
+                    state,
+                    TerminalUpdate {
+                        agent,
+                        change,
+                        ..update
+                    },
+                ),
+            }
+        }
+    }
+}
+
+/// Answers the requests of an app that reaches no server: from `demo` where it holds an answer,
+/// else with a failure. The requests that follow an answer are answered the same way. Those that
+/// follow a failure are not sent: the state would ask again at once.
 async fn answer_still(
     mut state: Signal<AppState>,
     mut drafts: Signal<Drafts>,
-    samples: Option<&BTreeMap<AgentId, SampleAgent>>,
+    mut demo: Option<Demo>,
     mut requests: UnboundedReceiver<ToLinks>,
 ) {
     use futures_util::StreamExt;
@@ -213,13 +472,30 @@ async fn answer_still(
         let mut queue = VecDeque::from([*outgoing]);
         while let Some(mut outgoing) = queue.pop_front() {
             let machine = outgoing.machine();
-            let Some(answer) =
-                samples.and_then(|samples| sample::answer(samples, &outgoing.request))
-            else {
+            if demo.is_some() {
+                let time = match outgoing.request {
+                    Request::AgentMcpReconnect(_) => agent_changes::RECONNECT_TIME,
+                    _ => demo_move::answer_time(&outgoing.request)
+                        .unwrap_or_else(|| demo_new_agent::answer_time(&outgoing.request)),
+                };
+                tokio::time::sleep(time).await;
+                let reports = demo_move::reports(&state.peek(), &outgoing.request);
+                for report in reports {
+                    move_progress::arrived(&mut state.write(), report.progress);
+                    tokio::time::sleep(report.lasts).await;
+                }
+            }
+            let answered = demo
+                .as_mut()
+                .and_then(|demo| demo.answer(&mut state.write(), machine, &outgoing.request));
+            let Some(Answered { answer, updates }) = answered else {
                 cockpit_link::refuse(state, drafts, machine, outgoing);
                 continue;
             };
             let mut state = state.write();
+            if let Some(demo) = &demo {
+                demo.say(&mut state, updates);
+            }
             let method = outgoing.request.method();
             state::apply_response(
                 &mut state,
@@ -234,11 +510,34 @@ async fn answer_still(
     }
 }
 
+/// Gives the loads the screens show of the demo's machines, which nobody measures.
+async fn measure_still(mut phone: Signal<PhoneState>) {
+    let samples = phone.peek().loads.clone();
+    let mut ticks = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        ticks.tick().await;
+        let missing: Vec<(MachineId, LoadView)> = {
+            let phone = phone.peek();
+            let shown = phone.loads_shown();
+            let missing = samples.iter().filter(|(machine, _)| {
+                shown.includes(**machine) && !phone.loads.contains_key(machine)
+            });
+            missing
+                .map(|(machine, load)| (*machine, load.clone()))
+                .collect()
+        };
+        if !missing.is_empty() {
+            phone.write().loads.extend(missing);
+        }
+    }
+}
+
 /// The connections, one task per server.
 struct Links {
     state: Signal<AppState>,
     phone: Signal<PhoneState>,
     drafts: Signal<Drafts>,
+    feed: TerminalFeed,
     /// Takes the requests a server's task finds for another server.
     router: Router,
     routed: mpsc::UnboundedReceiver<Outgoing>,
@@ -254,6 +553,7 @@ impl Links {
         state: Signal<AppState>,
         phone: Signal<PhoneState>,
         drafts: Signal<Drafts>,
+        feed: TerminalFeed,
         storage: Storage,
         platform: Platform,
     ) -> Self {
@@ -262,6 +562,7 @@ impl Links {
             state,
             phone,
             drafts,
+            feed,
             router,
             routed,
             storage,
@@ -380,7 +681,7 @@ impl Links {
             drafts: self.drafts,
             router: self.router.clone(),
         };
-        let shell = ServerShell::new(machine, self.state, self.phone);
+        let shell = ServerShell::new(machine, self.state, self.phone, self.feed.clone());
         spawn(link.run(shared, received, listener, shell));
     }
 
@@ -503,13 +804,75 @@ pub fn use_clock() -> Clock {
     use_context_provider(|| Clock(now))
 }
 
+/// Runs a component of the app without a page to draw it on.
+#[cfg(test)]
+pub mod testing {
+    use dioxus::dioxus_core::NoOpMutations;
+
+    use super::*;
+    use crate::page_images::PageImages;
+
+    #[derive(Clone)]
+    struct Page(fn() -> Element);
+
+    #[expect(non_snake_case, reason = "a component")]
+    fn Root(startup: Startup) -> Element {
+        use_phone(startup);
+        use_clock();
+        let Page(Drawn) = use_context();
+        rsx! {
+            Drawn {}
+        }
+    }
+
+    /// An app on `state` and `phone` that shows `page` alone, and whose requests all fail.
+    pub fn dom(state: AppState, phone: PhoneState, page: fn() -> Element) -> VirtualDom {
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            state,
+            phone,
+            run: Run::Still,
+            images: PageImages::default(),
+        };
+        VirtualDom::new_with_props(Root, startup).with_root_context(Page(page))
+    }
+
+    pub fn phone(dom: &VirtualDom) -> Phone {
+        dom.in_scope(ScopeId::APP, consume_context::<Phone>)
+    }
+
+    pub async fn run_until(dom: &mut VirtualDom, done: impl Fn() -> bool) {
+        let running = async {
+            while !done() {
+                run_for(dom, Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("done within 10 seconds");
+    }
+
+    /// Runs the app's tasks and renders for `time`.
+    pub async fn run_for(dom: &mut VirtualDom, time: Duration) {
+        let running = async {
+            loop {
+                dom.wait_for_work().await;
+                dom.render_immediate(&mut NoOpMutations);
+            }
+        };
+        // It only ends at the time given.
+        let _: Result<(), _> = tokio::time::timeout(time, running).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::Loadable;
+    use cockpit_app::state::{Loadable, actions};
     use cockpit_protocol::{AgentDetails, TranscriptItem};
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
+    use crate::page_images::PageImages;
 
     #[expect(non_snake_case, reason = "a component")]
     fn Root(startup: Startup) -> Element {
@@ -531,6 +894,7 @@ mod tests {
             run: run(&state),
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -552,6 +916,119 @@ mod tests {
             .expect("answered within 5 seconds");
         let state = phone.state.peek().clone();
         (agent, asked, state)
+    }
+
+    /// An app on the files of `folder`, whose one server refuses every connection.
+    fn live(folder: &std::path::Path) -> (VirtualDom, Phone) {
+        let storage = Storage::open(folder.to_owned()).unwrap();
+        let mut state = AppState::new();
+        let refusing = Server {
+            name: "atlas".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 1,
+            user: "ops".to_owned(),
+            remote_command: "/opt/yetack/bin/yetack".to_owned(),
+            confirmed: None,
+        };
+        let phone = PhoneState::with_servers(&mut state, vec![refusing]);
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            state,
+            phone,
+            run: Run::Live(storage),
+            images: PageImages::default(),
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+        (dom, phone)
+    }
+
+    #[tokio::test]
+    async fn a_message_not_sent_is_there_when_the_app_starts_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = MachineId::new(1).app_agent(AgentId::new(7));
+        let text = |phone: &Phone| {
+            let drafts = phone.drafts.peek();
+            drafts.draft(agent).map(|draft| draft.text.clone())
+        };
+        let type_text = |dom: &VirtualDom, phone: Phone, text: &str| {
+            dom.in_scope(ScopeId::APP, || {
+                let mut drafts = phone.drafts;
+                drafts.write().draft_mut(agent).text = text.to_owned();
+            });
+        };
+        let file = temp.path().join("unsent.json");
+        let holds = |text: &str| {
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            kept.contains(text)
+        };
+
+        let (mut dom, phone) = live(temp.path());
+        assert_eq!(text(&phone), None);
+        type_text(&dom, phone, "Fix the tide offset.");
+        run_until(&mut dom, || holds("Fix the tide offset.")).await;
+        type_text(&dom, phone, "Fix the tide offset for Brest.");
+        dom.in_scope(ScopeId::APP, || phone.behind());
+        assert!(holds("for Brest"), "saved at once as the app goes behind");
+        drop(dom);
+
+        let (dom, phone) = live(temp.path());
+        assert_eq!(
+            text(&phone).as_deref(),
+            Some("Fix the tide offset for Brest.")
+        );
+        type_text(&dom, phone, "");
+        dom.in_scope(ScopeId::APP, || phone.behind());
+        assert!(!holds("tide"), "a message sent or emptied is not kept");
+    }
+
+    #[tokio::test]
+    async fn the_open_page_is_kept_for_the_next_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = MachineId::new(1).app_agent(AgentId::new(7));
+        let file = temp.path().join("open_page.json");
+        let holds = |text: &str| {
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            kept.contains(text)
+        };
+        let (mut dom, phone) = live(temp.path());
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, phone| phone.open_agent(state, agent));
+        });
+        run_until(&mut dom, || holds("\"agent\": 7")).await;
+
+        dom.in_scope(ScopeId::APP, || phone.back());
+        run_until(&mut dom, || holds("\"agent\": null")).await;
+    }
+
+    #[tokio::test]
+    async fn the_page_to_open_again_opens_once_its_agent_is_listed() {
+        let (listed, mut phone) = crate::demo::agents();
+        let agent = *listed.agents.keys().next().unwrap();
+        phone.reopening = Some(agent);
+        let mut state = listed.clone();
+        state.agents.clear();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Still,
+            state,
+            phone,
+            images: PageImages::default(),
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+        assert!(phone.phone.peek().screens.is_empty(), "the list shows");
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, _| state.agents = listed.agents.clone());
+        });
+        run_until(&mut dom, || !phone.phone.peek().screens.is_empty()).await;
+
+        assert_eq!(phone.phone.peek().screens, [Screen::Agent(agent)]);
+        assert_eq!(phone.state.peek().ui.selected, Some(agent));
     }
 
     #[tokio::test]
@@ -612,6 +1089,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -650,6 +1128,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -685,6 +1164,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -716,6 +1196,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agent_started_from_the_form_opens_with_its_message() {
+        use cockpit_app::state::actions;
+
+        let (state, phone) = crate::demo::agents();
+        let known: Vec<AgentId> = state.agents.keys().copied().collect();
+        let startup = Startup {
+            platform: Platform::new().unwrap(),
+            run: Run::Demo(crate::demo::samples(&state)),
+            state,
+            phone,
+            images: PageImages::default(),
+        };
+        let mut dom = VirtualDom::new_with_props(Root, startup);
+        dom.rebuild_in_place();
+        let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update_form(|own, state, drafts| {
+                own.open_new_agent(state, drafts);
+                drafts.new_agent.prompt.text = "Sort the tide table.".to_owned();
+            });
+            phone.change_with_drafts(|state, drafts| actions::start_agent(state, drafts));
+        });
+        let opened = || phone.phone.peek().open_page();
+        run_until(&mut dom, || opened().is_some()).await;
+        let agent = opened().unwrap();
+        let first = || {
+            let state = phone.state.peek();
+            let first = state.agents[&agent].transcript.items().next().cloned();
+            first.map(|item| item.body)
+        };
+        run_until(&mut dom, || first().is_some()).await;
+
+        assert!(!known.contains(&agent), "a new agent");
+        assert_eq!(phone.phone.peek().screens, [Screen::Agent(agent)]);
+        assert_eq!(first(), Some(sample::user("Sort the tide table.")));
+    }
+
+    #[tokio::test]
     async fn the_slash_menu_loads_the_agents_commands() {
         let (state, phone) = crate::demo::agents();
         let agent = *state.agents.keys().next().unwrap();
@@ -724,6 +1243,7 @@ mod tests {
             run: Run::Demo(crate::demo::samples(&state)),
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
@@ -762,6 +1282,7 @@ mod tests {
             run: Run::Still,
             state,
             phone,
+            images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();

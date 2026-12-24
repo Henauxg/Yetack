@@ -3,19 +3,22 @@
 
 use std::cmp::Ordering;
 
-use cockpit_protocol::AgentSummary;
+use cockpit_protocol::{AgentSummary, HarnessKind};
 
 use crate::version_order;
 
 /// The Claude Code version this release was tested with. Each release checks the current one and
 /// sets it here (docs/releasing.md).
-pub const TESTED_VERSION: &str = "2.1.330";
+pub const TESTED_VERSION: &str = "2.1.332";
 
 /// The note the agent's header shows when its Claude Code is newer than [`TESTED_VERSION`].
 /// `None` for the tested version, an older one, one the app cannot read, and before the agent's
-/// `claude` reports one.
+/// `claude` reports one. `None` too for an agent of another program.
 pub fn untested_note(summary: &AgentSummary) -> Option<String> {
-    let version = summary.claude_code_version.as_ref()?;
+    if summary.harness != HarnessKind::ClaudeCode {
+        return None;
+    }
+    let version = summary.harness_version.as_ref()?;
     let order = version_order::compare(version.as_str(), TESTED_VERSION)?;
     (order == Ordering::Greater).then(|| {
         format!(
@@ -26,14 +29,14 @@ pub fn untested_note(summary: &AgentSummary) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentStatus, ClaudeCodeVersion};
+    use cockpit_protocol::{AgentStatus, HarnessVersion};
 
     use super::*;
     use crate::state::summary;
 
     fn running(version: Option<&str>) -> AgentSummary {
         AgentSummary {
-            claude_code_version: version.map(|text| ClaudeCodeVersion::new(text.to_owned())),
+            harness_version: version.map(|text| HarnessVersion::new(text.to_owned())),
             next_scheduled_at: None,
             ..summary(1, AgentStatus::Idle)
         }
@@ -47,6 +50,16 @@ mod tests {
                 "Claude Code 999.0.0 is newer than this release was tested with ({TESTED_VERSION})."
             ))
         );
+    }
+
+    #[test]
+    fn another_programs_version_is_not_compared() {
+        let codex = AgentSummary {
+            harness: HarnessKind::Codex,
+            ..running(Some("999.0.0"))
+        };
+
+        assert_eq!(untested_note(&codex), None);
     }
 
     #[test]

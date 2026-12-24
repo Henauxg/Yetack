@@ -246,7 +246,7 @@ check_agents() {
         fi
     fi
     [ -z "$even_if_busy" ] || return 0
-    # A resting agent runs no turn: it is idle, or it waits only for its account's sign-in, with
+    # A resting agent runs no turn: it is idle, or it waits only for its profile's sign-in, with
     # nothing to answer. The columns are found by their headers: the listing of an older binary
     # has no TASKS, and without WAIT every agent that needs you counts as busy.
     # shellcheck disable=SC2016

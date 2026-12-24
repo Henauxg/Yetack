@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cockpit_protocol::{
-    AnswerState, HistoryPage, ItemBody, ItemId, OlderItems, PendingId, ToolCall, ToolCallStatus,
-    TranscriptItem, UserMessage,
+    AllowOnce, AnswerState, HistoryPage, ItemBody, ItemId, OlderItems, PendingId, Question,
+    ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
 };
 
 /// The most items the app keeps of an agent you are not looking at: three history pages. Scrolling
@@ -86,20 +86,24 @@ pub struct Waiting {
     pub item: ItemId,
     pub pending: PendingId,
     pub kind: WaitingKind,
+    /// Of an approval: whether its program takes an answer that allows it this once.
+    pub allow_once: AllowOnce,
 }
 
 impl Waiting {
     /// The item, when it is an approval, a question or a plan that waits for an answer.
     fn new(item: &TranscriptItem) -> Option<Self> {
-        let (pending, kind) = match &item.body {
+        let (pending, kind, allow_once) = match &item.body {
             ItemBody::Approval(approval) if approval.answer == AnswerState::Waiting => {
-                (&approval.pending, WaitingKind::Approval)
+                let allow_once = approval.allow_once;
+                (&approval.pending, WaitingKind::Approval, allow_once)
             }
             ItemBody::Question(question) if question.answer == AnswerState::Waiting => {
-                (&question.pending, WaitingKind::Question)
+                let allow_once = AllowOnce::default();
+                (&question.pending, WaitingKind::Question, allow_once)
             }
             ItemBody::Plan(plan) if plan.answer == AnswerState::Waiting => {
-                (&plan.pending, WaitingKind::Plan)
+                (&plan.pending, WaitingKind::Plan, AllowOnce::default())
             }
             _ => return None,
         };
@@ -107,6 +111,7 @@ impl Waiting {
             item: item.id,
             pending: pending.clone(),
             kind,
+            allow_once,
         })
     }
 }
@@ -232,6 +237,23 @@ impl Transcript {
     /// The newest approval, question or plan that waits for an answer.
     pub fn waiting(&self) -> Option<Waiting> {
         self.items.values().rev().find_map(Waiting::new)
+    }
+
+    /// The approval, question or plan `item`, while it waits for an answer.
+    pub fn waiting_at(&self, item: ItemId) -> Option<Waiting> {
+        self.get(item).and_then(Waiting::new)
+    }
+
+    /// The question under `pending`, while it waits for an answer.
+    pub fn waiting_question(&self, pending: &PendingId) -> Option<&Question> {
+        self.items.values().rev().find_map(|item| match &item.body {
+            ItemBody::Question(question)
+                if question.pending == *pending && question.answer == AnswerState::Waiting =>
+            {
+                Some(question)
+            }
+            _ => None,
+        })
     }
 
     /// The newest approval, question or plan that waits for an answer and holds the agent's next
@@ -364,6 +386,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: Value::Null,
             status,
             output: None,
@@ -394,6 +417,8 @@ mod tests {
             reason: None,
             answer,
             tool_call: None,
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 
@@ -666,6 +691,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let items = [
             item(1, None, running()),
@@ -683,6 +709,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let items = [
             item(

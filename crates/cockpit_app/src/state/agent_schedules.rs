@@ -219,7 +219,7 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, AgentDetails, AgentStatus, AgentWorks, KeepRuns, LastRunWorks, MissedRun, RunOf,
+        AgentDetails, AgentStatus, AgentWorks, KeepRuns, LastRunWorks, MissedRun, ProfileId, RunOf,
         Schedule, ScheduledPrompt, Task, TaskId, TaskSpec, TaskTime, TaskZone,
     };
 
@@ -333,7 +333,7 @@ mod tests {
         let new_agent = task(
             4,
             RunsIn::NewAgent {
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 folder: PathBuf::from("/work/shop"),
                 if_last_run_works: LastRunWorks::Skip,
                 keep: KeepRuns::All,

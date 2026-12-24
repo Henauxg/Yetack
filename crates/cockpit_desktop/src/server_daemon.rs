@@ -35,66 +35,13 @@ const CHUNK: usize = 256 * 1024;
 /// and a send cut short leaves a file there, so each send deletes those older than an hour. Like
 /// `PROBE_SCRIPT`, it holds no single quote and no backslash: Windows' ssh breaks the quoting of a
 /// remote command that has one.
-const RECEIVE_SCRIPT: &str = r#"set -eu
-umask 077
-dir=${XDG_CACHE_HOME:-$HOME/.cache}/yetack/sent
-mkdir -p "$dir"
-find "$dir" -type f -mmin +60 -exec rm -f {} + 2>/dev/null || true
-file=$(mktemp "$dir/yetack.XXXXXX")
-if ! cat >"$file"; then
-    rm -f "$file"
-    exit 1
-fi
-echo "$file""#;
+const RECEIVE_SCRIPT: &str = include_str!("server_daemon_receive.sh");
 
 /// Prints the server's system, then where the daemon `$1` names is, who owns it, and its version,
 /// as `key=value` lines that `ServerInstall` parses: `ProbeKey` names the keys, and `OwnerWord`,
 /// `PACKAGE_OWNER` and `PackageFormat` the owners. A command run over SSH loads no shell profile,
 /// so the folders a user's own programs are in join the `PATH`.
-const PROBE_SCRIPT: &str = r#"PATH=$PATH:$HOME/.local/share/yetack/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:/etc/profiles/per-user/$(id -un)/bin
-echo "system=$(uname -sm)"
-binary=$1
-case $binary in
-    /*) ;;
-    *) binary=$(command -v "$binary" 2>/dev/null) ;;
-esac
-path=
-[ -z "$binary" ] || path=$(readlink -f "$binary" 2>/dev/null)
-if [ -z "$path" ] || [ ! -f "$path" ]; then
-    echo owner=missing
-    exit 0
-fi
-echo "path=$path"
-echo "command=$binary"
-folder=${path%/*}
-package=
-format=
-case $path in
-    /nix/store/*) owner=nix ;;
-    *)
-        if command -v dpkg >/dev/null 2>&1; then
-            package=$(dpkg -S "$path" 2>/dev/null | head -n 1 | cut -d : -f 1)
-            format=deb
-        fi
-        if [ -z "$package" ] && command -v rpm >/dev/null 2>&1; then
-            package=$(rpm -qf --queryformat %{NAME} "$path" 2>/dev/null) || package=
-            format=rpm
-        fi
-        if [ -n "$package" ]; then
-            owner="package $format $package"
-        elif [ -w "$folder" ] && {
-            [ "$folder" = "$(readlink -f "$HOME/.local/share/yetack/bin")" ] ||
-                [ "$folder" = "$(readlink -f "$HOME/.local/bin")" ]
-        }; then
-            owner=app
-        else
-            owner=other
-        fi
-        ;;
-esac
-echo "owner=$owner"
-echo "version=$("$path" --version 2>/dev/null | head -n 1)"
-"#;
+const PROBE_SCRIPT: &str = include_str!("server_daemon_probe.sh");
 
 /// Installs `sent` on `host` as the daemon's service, giving the script's lines to `on_lines`.
 /// Returns the script's exit code: `None` when ssh lost the connection or could not start.

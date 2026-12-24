@@ -3,7 +3,8 @@
 //! message, or show it in the files pane.
 
 use cockpit_app::state::docks::{self, PopoutId, TabKey};
-use cockpit_app::state::tab_menu::{self, TabGroup, TabItem, TabTarget};
+use cockpit_app::state::tab_groups::ENDS_SHELLS_TITLE;
+use cockpit_app::state::tab_menu::{self, TabGroup, TabItem, TabRow, TabTarget};
 use cockpit_app::state::{TabMenuOrigin, actions, file_tree, git};
 use dioxus::prelude::*;
 
@@ -52,13 +53,10 @@ pub fn TabMenu(window: Option<PopoutId>) -> Element {
                 .map_or_else(|| row.item.label(target.origin).into(), Into::into),
             key: row.item.key(target.origin),
             enabled: row.enabled,
-            title: row
-                .name
-                .clone()
-                .unwrap_or_else(|| title(row.item, row.enabled)),
+            title: row.name.clone().unwrap_or_else(|| title(row)),
             divided: matches!(row.item, TabItem::Close(TabGroup::This) | TabItem::CopyPath)
                 || Some(row.item) == first_outside,
-            danger: false,
+            danger: row.ends_shells,
         })
         .collect();
     let focus_back = (target.origin == TabMenuOrigin::List).then_some(FILTER_ID);
@@ -88,10 +86,11 @@ pub fn TabMenu(window: Option<PopoutId>) -> Element {
     }
 }
 
-/// Why a row cannot run, where its label does not say it.
-fn title(item: TabItem, enabled: bool) -> String {
-    match item {
-        TabItem::ShowInPane if !enabled => {
+/// What a row does or why it cannot run, where its label does not say it.
+fn title(row: &TabRow) -> String {
+    match row.item {
+        TabItem::Close(_) if row.ends_shells => ENDS_SHELLS_TITLE.to_owned(),
+        TabItem::ShowInPane if !row.enabled => {
             "The files pane shows the agent's folder and the files the agent read or changed"
                 .to_owned()
         }
@@ -119,8 +118,8 @@ fn run(cockpit: Cockpit, target: &TabTarget, item: TabItem) {
             tab_menu::close_menu(state);
             actions::move_file_to_main(state, agent, path);
         }),
-        TabItem::Close(group) => cockpit.update_with_drafts(|state, drafts| {
-            tab_menu::close(state, drafts, agent, path, group, target.origin);
+        TabItem::Close(group) => cockpit.change_with_drafts(|state, drafts| {
+            tab_menu::close(state, drafts, agent, path, group, target.origin)
         }),
         TabItem::CopyPath => {
             bridge::copy_to_clipboard(target.full.clone());

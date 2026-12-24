@@ -3,12 +3,12 @@
 use std::time::Duration;
 
 use cockpit_protocol::{
-    Catchup, EventRecord, MoveProgress, Request, ResponseBody, Seq, SessionSearchProgress, Task,
-    TerminalUpdate,
+    Catchup, EventRecord, MachineHarness, MoveProgress, Request, ResponseBody, Seq,
+    SessionSearchProgress, Task, TerminalUpdate,
 };
 use tokio::sync::mpsc;
 
-use crate::connection::{Connection, EVENT_QUEUE, Unnumbered, Welcome};
+use crate::connection::{Connection, EVENT_QUEUE, LiveOutput, Unnumbered, Welcome};
 use crate::error::{CloseError, ConnectError, RequestError};
 use crate::lossy_channel::{LossyReceiver, LossySender, Received, Sent};
 use crate::requester::{Command, Requester};
@@ -61,6 +61,8 @@ pub enum SessionUpdate {
     MoveProgress(MoveProgress),
     /// Every scheduled task of the machine, after a change. Dropped ones are not told.
     TasksChanged(Vec<Task>),
+    /// The machine's harnesses, as an update of one starts or ends. Dropped ones are not told.
+    HarnessesChanged(Vec<MachineHarness>),
     /// How far this app's search of the sessions is. Dropped ones are not told: the search's
     /// answer holds every match.
     SessionSearch(SessionSearchProgress),
@@ -88,16 +90,37 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts connecting at once.
+    /// Starts connecting at once. The daemon sends the output of every terminal.
     ///
     /// # Panics
     ///
     /// Outside a Tokio runtime, since it spawns the session's task.
     #[must_use]
     pub fn start(transport: Transport, backoff: Backoff) -> Self {
+        Self::start_with_output(transport, backoff, LiveOutput::EveryTerminal)
+    }
+
+    /// Starts as [`Session::start`] does, and gets the output that `live_output` says. A new
+    /// connection is attached to no terminal, so its user attaches again after each `Connected`.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, since it spawns the session's task.
+    #[must_use]
+    pub fn start_with_output(
+        transport: Transport,
+        backoff: Backoff,
+        live_output: LiveOutput,
+    ) -> Self {
         let (commands_sender, commands) = mpsc::unbounded_channel();
         let (updates_sender, updates) = lossy_channel::channel(EVENT_QUEUE);
-        tokio::spawn(run(transport, backoff, commands, updates_sender));
+        tokio::spawn(run(
+            transport,
+            backoff,
+            live_output,
+            commands,
+            updates_sender,
+        ));
         Self {
             requester: Requester::new(commands_sender),
             updates,
@@ -132,6 +155,7 @@ impl Session {
 async fn run(
     transport: Transport,
     backoff: Backoff,
+    live_output: LiveOutput,
     mut commands: mpsc::UnboundedReceiver<Command>,
     updates: LossySender<SessionUpdate>,
 ) {
@@ -147,7 +171,7 @@ async fn run(
         {
             return;
         }
-        let connect = Connection::connect(&transport, last_seq);
+        let connect = Connection::connect_with_output(&transport, last_seq, live_output);
         let Some(connected) = while_disconnected(connect, &mut commands, &updates).await else {
             return;
         };
@@ -237,6 +261,7 @@ impl From<Unnumbered> for SessionUpdate {
             Unnumbered::Terminal(update) => Self::Terminal(update),
             Unnumbered::MoveProgress(progress) => Self::MoveProgress(progress),
             Unnumbered::TasksChanged(tasks) => Self::TasksChanged(tasks),
+            Unnumbered::HarnessesChanged(harnesses) => Self::HarnessesChanged(harnesses),
             Unnumbered::SessionSearch(progress) => Self::SessionSearch(progress),
         }
     }
@@ -556,6 +581,7 @@ mod tests {
                 SessionUpdate::Terminal(_)
                 | SessionUpdate::MoveProgress(_)
                 | SessionUpdate::TasksChanged(_)
+                | SessionUpdate::HarnessesChanged(_)
                 | SessionUpdate::SessionSearch(_) => {}
                 other => panic!("expected the events, got {other:?}"),
             }

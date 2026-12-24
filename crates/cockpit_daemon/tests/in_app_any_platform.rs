@@ -14,7 +14,7 @@ use std::time::Duration;
 use cockpit_client::{Connection, InAppLink, Transport};
 use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon};
 use cockpit_protocol::{
-    AccountId, AgentStatus, Catchup, ClaudeCodeVersion, Event, Prompt, Request, ResponseBody,
+    AgentStatus, Catchup, Event, HarnessVersion, ProfileId, Prompt, Request, ResponseBody,
     StartParams,
 };
 
@@ -52,6 +52,7 @@ async fn an_agent_runs_and_is_still_there_after_the_app_runs_agents_again() {
     let config = DaemonConfig {
         state_dir: temp.path().join("state"),
         claude_program: env!("CARGO_BIN_EXE_fake-claude").into(),
+        codex_program: env!("CARGO_BIN_EXE_fake-codex").into(),
         claude_config_dir: temp.path().join("claude"),
         claude_config_source: ClaudeConfigSource::Home,
     };
@@ -67,7 +68,7 @@ async fn an_agent_runs_and_is_still_there_after_the_app_runs_agents_again() {
             text: "slow".to_owned(),
             images: Vec::new(),
         }),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
     };
     let ResponseBody::AgentStarted { agent } = connection
         .request(Request::AgentStart(start_params))
@@ -87,8 +88,8 @@ async fn an_agent_runs_and_is_still_there_after_the_app_runs_agents_again() {
                 && summary.status == AgentStatus::Working
                 && summary.session.is_some()
             {
-                let version = summary.claude_code_version.as_ref();
-                assert_eq!(version.map(ClaudeCodeVersion::as_str), Some("9.9.9"));
+                let version = summary.harness_version.as_ref();
+                assert_eq!(version.map(HarnessVersion::as_str), Some("9.9.9"));
                 break;
             }
         }

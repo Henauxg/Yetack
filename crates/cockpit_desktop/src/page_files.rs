@@ -23,7 +23,7 @@ const SUPERSCRIPT_DIGITS: [char; 3] = ['\u{b9}', '\u{b2}', '\u{b3}'];
 const FORBIDDEN: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
 /// Writes `copy` to a new folder, then opens its page. The folder stays: the browser reads its
-/// files after this returns. Returns the paths of the files [`write`] leaves out.
+/// files after this returns. Returns the paths of the files [`write()`] leaves out.
 pub async fn open_copy(copy: ReadyCopy) -> Result<Vec<String>, OpenError> {
     let (page, refused) = tokio::task::spawn_blocking(move || {
         let folder = tempfile::Builder::new()

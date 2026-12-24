@@ -1,0 +1,52 @@
+{
+  "sessionId": "session-1",
+  "configOptions": [
+    {
+      "id": "model",
+      "name": "Model",
+      "category": "model",
+      "type": "select",
+      "currentValue": "local/example-coder",
+      "options": [
+        {
+          "value": "local/example-coder",
+          "name": "Local / Example Coder"
+        },
+        {
+          "value": "cloud/example-pro",
+          "name": "Cloud / Example Pro",
+          "description": "Slower"
+        }
+      ]
+    },
+    {
+      "id": "mode",
+      "name": "Session mode",
+      "category": "mode",
+      "type": "select",
+      "currentValue": "build",
+      "options": [
+        {
+          "group": "own",
+          "name": "Own",
+          "options": [
+            {
+              "value": "build",
+              "name": "Build"
+            },
+            {
+              "value": "plan",
+              "name": "Plan"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "web",
+      "name": "Web search",
+      "type": "boolean",
+      "currentValue": true
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::daemon_label::DaemonLabel;
@@ -13,12 +14,14 @@ use cockpit_app::machine_config::{
 };
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
+use cockpit_app::sample::acp::ACP_AGENT;
+use cockpit_app::sample::terminals::{SERVER_OUTPUT, TESTS_OUTPUT};
 use cockpit_app::sample::{
-    self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, COUNT_ANSWER, COUNT_ITEM, ERROR_FILE,
-    FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER, LEXER_LINE_BEFORE, LIVE_AGENT,
-    LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_BENCH_WORKTREE, PARSER_COLUMNS_WORKTREE,
-    PARSER_FOLDER, PLAN_AGENT, POSITION_FILE, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts,
-    TEST_FILE, TEST_TEXT,
+    self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, CODEX_AGENT, CODEX_IDLE_AGENT,
+    COUNT_ANSWER, COUNT_ITEM, ERROR_FILE, FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER,
+    LEXER_LINE_BEFORE, LIVE_AGENT, LOOKUP_ANSWER, LOOKUP_ITEM, MAP_AGENT, PARSER_FOLDER,
+    PLAN_AGENT, QUESTION_AGENT, SIGN_IN_AGENT, SummaryParts, TEST_FILE, agent_changes, files,
+    relocation,
 };
 use cockpit_app::state::daemon_probe::{
     DaemonOwner, DaemonProbe, InstalledDaemon, LinuxCpu, PackageFormat, ServerInstall,
@@ -30,38 +33,39 @@ use cockpit_app::state::daemon_update::{
 use cockpit_app::state::file_tree::{self, TreeFilter};
 use cockpit_app::state::machine_sources::{ListedState, SourceMachine, SourceState};
 use cockpit_app::state::machines::NewServer;
+use cockpit_app::state::profiles::{self, Billing};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::reload::Reload;
 use cockpit_app::state::server_setup::{
     self, InstallReport, InstallStep, ServerSetup, SetupRun, SetupStage,
 };
+use cockpit_app::state::tasks::TaskKey;
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::update_plan::{
     CarriedDaemons, DaemonSource, SendProgress, ServerPlan, ServicePlan, UpdatePlan, UpdateStep,
 };
 use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
-    Utf16Offset, ViewMode, actions, file_edits, machines, quotes, resume, sending, source_stop,
-    terminals,
+    Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop, terminals,
 };
+use cockpit_app::terminal_page::FIT_SETTLE_MS;
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    Account, AccountId, AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus,
-    Answer, AnswerState, Approval, BackgroundTaskStatus, Base64, BlameRun, BranchState,
-    BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeLoad, ClaudeRoute,
-    ClaudeSessionId, CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts,
-    Completeness, ConversationSize, Cores, CredentialSource, DaemonId, DirEntry, DirListing,
+    AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
+    BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeRoute,
+    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
+    ConversationSize, Cores, CostUsd, CredentialSource, DaemonId, Decline, DirEntry, DirListing,
     Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
-    FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HistoryPage, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ItemBody, ItemId, LineCounts as GitLineCounts,
-    LoadAverage, LoadHistory, LogEntry, MachineLoad, MachineTerminalInfo, McpServerStatus,
-    NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage,
-    Position, ProcessId, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote, Repository,
-    Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId, SendTrigger,
-    ServerLoad, ServerPoint, ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile,
-    SubagentRun, SubagentStatus, TaskProgress, TaskStatus, TerminalChange, TerminalId,
+    FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad,
+    HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry,
+    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, NOT_SERVING_HINT, Notes, OlderItems,
+    OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
+    ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
+    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
+    SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
+    SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
     TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage, is_pdf_name,
+    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -73,14 +77,15 @@ use crate::local::LocalDaemon;
 use crate::no_daemon::{self, Absence};
 use crate::reach_label::ReachLabel;
 use crate::self_update::CheckFileError;
-use crate::{command_line, local, ui, voice_hints};
+use crate::{command_line, local, voice_hints};
 
+pub mod harnesses;
+mod moves;
 mod past_sessions;
-mod relocation;
 mod tasks;
 
+pub use moves::play_move;
 pub use past_sessions::play_search;
-pub use relocation::play_move;
 
 /// The command-line flag that starts the demo.
 pub const DEMO_FLAG: &str = "--demo";
@@ -99,8 +104,10 @@ pub enum Scene {
     Main,
     /// The agents by machine, a question waiting, the files pane, the file view and the load.
     Machines,
-    /// The update of a server's daemon under way.
-    Update,
+    /// The Machines page: every machine, its version, its profiles and its agents.
+    MachineList,
+    /// The chat of an agent a scheduled task sends its prompt to, with the scheduled list open.
+    Tasks,
 }
 
 /// The agent whose terminal the demo shows: the one the main picture selects.
@@ -120,15 +127,6 @@ fn machine_terminal() -> TerminalId {
 /// The agent of the devbox that owns [`machine_terminal`], by the devbox's ids.
 const MACHINE_TERMINAL_OWNER: u32 = 2;
 
-/// What [`machine_terminal`] shows.
-const MACHINE_TERMINAL_OUTPUT: &str = concat!(
-    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/shop\x1b[0m $ npm run dev\r\n",
-    "\r\n",
-    "  VITE v5.4.2  ready in 412 ms\r\n",
-    "\r\n",
-    "  \x1b[32m->\x1b[0m  Local:   http://localhost:5173/\r\n",
-);
-
 /// The daemon id of a demo machine.
 fn demo_daemon(host: &str) -> DaemonId {
     DaemonId::new(format!("demo-{host}"))
@@ -147,23 +145,6 @@ fn demo_shells() -> Vec<ShellChoice> {
         shell("fish", false),
     ]
 }
-
-/// What the demo's terminal shows: the agent's tests. It fits the pane's default height.
-const TERMINAL_OUTPUT: &str = concat!(
-    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/calc-parser\x1b[0m \x1b[33m(columns)\x1b[0m $ cargo test -p calc-lexer columns\r\n",
-    "\x1b[1;32m   Compiling\x1b[0m calc-lexer v0.4.0 (/home/dev/projects/calc-parser/crates/calc-lexer)\r\n",
-    "\x1b[1;32m    Finished\x1b[0m `test` profile [unoptimized + debuginfo] target(s) in 2.41s\r\n",
-    "\x1b[1;32m     Running\x1b[0m unittests src/lib.rs (target/debug/deps/calc_lexer-3f9c2e17ab54c90d)\r\n",
-    "\r\n",
-    "running 4 tests\r\n",
-    "test position::tests::columns_count_from_one ... \x1b[32mok\x1b[0m\r\n",
-    "test position::tests::a_tab_counts_as_one_column ... \x1b[32mok\x1b[0m\r\n",
-    "test tests::columns::an_unexpected_token_reports_its_column ... \x1b[32mok\x1b[0m\r\n",
-    "test tests::columns::the_end_of_the_input_has_a_column ... \x1b[32mok\x1b[0m\r\n",
-    "\r\n",
-    "test result: \x1b[32mok\x1b[0m. 4 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 0.00s\r\n",
-    "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/calc-parser\x1b[0m \x1b[33m(columns)\x1b[0m $ ",
-);
 
 /// Wide enough for the showcase's titles to show whole.
 const SHOWCASE_SIDEBAR_WIDTH: u16 = 430;
@@ -186,8 +167,16 @@ const GPU_FOLDER: &str = "/home/dev/ml/ranking";
 /// The folder of the agent on a machine of `MachinesScene::Cloud`.
 const CLOUD_FOLDER: &str = "/home/coder/billing";
 
-/// The agents of this computer the showcase leaves out: the sign-in, the map and the plan.
-const SHOWCASE_LEFT_OUT: [u32; 3] = [SIGN_IN_AGENT, MAP_AGENT, PLAN_AGENT];
+/// The agents of this computer the showcase leaves out: the sign-in, the map, the plan,
+/// Codex's and opencode's.
+const SHOWCASE_LEFT_OUT: [u32; 6] = [
+    SIGN_IN_AGENT,
+    MAP_AGENT,
+    PLAN_AGENT,
+    CODEX_AGENT,
+    CODEX_IDLE_AGENT,
+    ACP_AGENT,
+];
 
 const UPDATE_MACHINE: &str = "build-box";
 /// A made-up commit.
@@ -241,26 +230,28 @@ const NOT_STARTED_LOG: &str = "INFO reading the state folder\nyetack: cannot bin
 /// Where the demo's servers keep their daemon.
 const SERVER_DAEMON: &str = "/opt/yetack/bin/yetack";
 
-/// The files git ignores in the parser's folder, as a full search counts them.
-const DEMO_IGNORED_FILES: u32 = 1_284;
-/// A file in a folder git ignores, which a link by name opens.
-const DEMO_IGNORED_FILE: &str = ".scratch/bench-notes.md";
-const DEMO_IGNORED_TEXT: &str = "Parse times on the large sample, before and after the cache.\n";
 const PLATFORM_FOLDER: &str = "/home/dev/projects/acme-platform";
 
 /// How long the demo's running tool calls have run when the window opens.
 const RUNNING_CALLS_FOR: Duration = Duration::from_secs(48);
-/// A second Claude account, which the service's agents and the platform's past sessions use.
-const WORK_ACCOUNT: u32 = 1;
-/// The agents of the work account.
+/// A second profile, which the service's agents and the platform's past sessions use.
+const WORK_PROFILE: u32 = 1;
+/// The agents of the work profile.
 const WORK_AGENTS: [u32; 2] = [PLAN_AGENT, BENCHMARK_AGENT];
-/// An account that bills the daemon's API key, which the map's agent uses.
-const LAB_ACCOUNT: u32 = 2;
-/// An account no one signed in to yet, whose agent waits for the sign-in.
-const CLIENT_ACCOUNT: u32 = 3;
-
-/// A one-page PDF in the parser's folder, written by hand in plain ASCII.
-const GRAMMAR_PDF: &str = include_str!("../assets/demo-grammar.pdf");
+/// A profile that bills the daemon's API key, which the map's agent uses.
+const LAB_PROFILE: u32 = 2;
+/// A profile no one signed in to yet, whose agent waits for the sign-in.
+const CLIENT_PROFILE: u32 = 3;
+/// A profile signed in to an Anthropic Console login, which bills per token: the question's agent
+/// uses it.
+const CONSOLE_PROFILE: u32 = 4;
+/// A profile signed in to ChatGPT, whose agents run in Codex.
+const CODEX_PROFILE: u32 = 5;
+/// A profile whose agents run in opencode.
+const ACP_PROFILE: u32 = 6;
+/// What the Console account's agents spent on this computer, and since how long ago.
+const CONSOLE_SPENT: f64 = 5.47;
+const CONSOLE_COUNT_AGE: Duration = Duration::from_secs(2 * 24 * 3600 + 3 * 3600);
 
 /// The second machine: a server with agents of its own.
 const SERVER: MachineId = MachineId::new(1);
@@ -307,303 +298,18 @@ const DEMO_FILL_VARIABLE: &str = "YETACK_DEMO_FILL";
 /// The first id of those entries, after every other demo entry.
 const FILL_FIRST_ID: u32 = 10_000;
 
-/// Files of the columns worktree: one the agent changed, one it only read, and a name the parser's
-/// own folder has too.
-const TOKEN_FILE: &str = "crates/calc-lexer/src/tokens/unexpected_token.rs";
-const WORKTREE_LIB_FILE: &str = "crates/calc-lexer/src/lib.rs";
-const LIB_FILE: &str = "src/lib.rs";
-
-const TOKEN_TEXT: &str = "use crate::position::Position;
-
-/// A token the parser did not expect, with where it starts.
-pub struct UnexpectedToken {
-    pub text: String,
-    pub at: Position,
-}
-";
-
-const POSITION_TEXT: &str = "/// Where a token starts, as editors count: lines and columns from 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Position {
-    pub line: u32,
-    pub column: u32,
-}
-
-impl Position {
-    pub fn start() -> Self {
-        Self { line: 1, column: 1 }
-    }
-
-    /// Moves past `character`: a new line starts again at column 1.
-    pub fn advance(&mut self, character: char) {
-        if character == '\\n' {
-            self.line += 1;
-            self.column = 1;
-        } else {
-            self.column += 1;
-        }
-    }
-}
-";
-
-const WORKTREE_LIB_TEXT: &str = "pub mod position;
-pub mod tokens;
-
-pub use position::Position;
-";
-
-const LIB_TEXT: &str = "mod error;
-mod lexer;
-
-pub use error::ParseError;
-";
-
-const CARGO_TEXT: &str = "[package]
-name = \"calc-parser\"
-version = \"0.4.0\"
-edition = \"2024\"
-
-[dependencies]
-
-[dev-dependencies]
-criterion = \"0.5\"
-
-[[bench]]
-name = \"eval\"
-harness = false
-";
-
-const README_TEXT: &str = "# calc-parser
-
-Parses and evaluates arithmetic expressions, and says where an error is: line and column.
-
-    cargo run -- \"1 + 2 * 3\"
-";
-
-const MAIN_TEXT: &str = "use calc_parser::parse;
-
-fn main() {
-    let input = std::env::args().nth(1).unwrap_or_default();
-    match parse(&input) {
-        Ok(value) => println!(\"{value}\"),
-        Err(error) => eprintln!(\"{}:{}: {}\", error.line, error.column, error.message),
-    }
-}
-";
-
-const PARSER_TEXT: &str = "use crate::error::ParseError;
-use crate::lexer::tokens;
-
-/// Parses `input` and evaluates it.
-pub fn parse(input: &str) -> Result<f64, ParseError> {
-    let tokens = tokens(input);
-    evaluate(&tokens)
-}
-";
-
-const TOKEN_KIND_TEXT: &str = "/// What a token is.
-pub enum TokenKind {
-    Number,
-    Operator,
-    Parenthesis,
-}
-";
-
-const BENCH_TEXT: &str = "use criterion::{criterion_group, criterion_main, Criterion};
-
-fn deep_nesting(c: &mut Criterion) {
-    let input = format!(\"{}1{}\", \"(\".repeat(200), \")\".repeat(200));
-    c.bench_function(\"deep_nesting\", |b| b.iter(|| calc_parser::parse(&input)));
-}
-
-criterion_group!(benches, deep_nesting);
-criterion_main!(benches);
-";
-
-const NOTES_FILE: &str = "AGENTS.md";
-
-const ERROR_AFTER: &str = "/// A parse error, with where it happened.
-pub struct ParseError {
-    pub line: u32,
-    /// Counted from 1, as editors show it.
-    pub column: u32,
-    pub message: String,
-}
-";
-
-/// Long lines, to look at the file view's sideways scroll and its wrap toggle.
-const LEXER_TEXT: &str = "//! Splits an expression into tokens, each with the line and the column where it starts, so that the parser can point at the token an error is about.
-
-use crate::token::{Token, TokenKind};
-
-/// The characters that end a number or a name: an operator, a parenthesis, a comma, or white space between two tokens.
-const SEPARATORS: [char; 12] = ['+', '-', '*', '/', '%', '^', '(', ')', ',', ' ', '\\t', '\\n'];
-
-pub fn tokens(input: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let (mut line, mut column) = (1, 1);
-    for (offset, character) in input.char_indices() {
-        if character == '\\n' {
-            line += 1;
-            column = 1;
-            continue;
-        }
-        tokens.push(Token { kind: TokenKind::from_char(character), line, column, offset, text: input[offset..offset + character.len_utf8()].to_owned() });
-        column += 1;
-    }
-    tokens
-}
-";
-
-const NOTES_TEXT: &str = "# calc-parser
-
-Notes for agents working in this repository.
-
-- Lines and columns count from 1, as editors show them.
-- Every error carries the line and the column of the token it is about.
-- Run `cargo test` before saying a change is done.
-
-## Error positions
-
-| Input | Error | Line | Column |
-| --- | --- | --- | --- |
-| `1 +` | unexpected end | 1 | 4 |
-| `2 * (3` | missing `)` | 1 | 7 |
-
-## Before a release
-
-- [x] Count columns from 1
-- [ ] Report the line of an error in a multi-line input
-- [ ] Add a benchmark for deep nesting, in `benches/`
-";
-
-const CHANGELOG_TEXT: &str = "# Changelog
-
-Every change that a user of calc-parser can notice, newest first.
-
-## 0.4.0
-
-The columns release: every error says where it is.
-
-### Features
-
-- Errors carry the line and the column of the token they are about.
-- `calc --repl` keeps the last 100 expressions, and the up arrow brings them back.
-- Two new functions, `pow` and `sqrt`:
-
-```text
-> pow(2, 10)
-1024
-> sqrt(2)
-1.4142135623730951
-```
-
-### Fixes
-
-- A missing `)` at the end of the input reports its column instead of 0.
-- `1e309` gives an overflow error instead of `inf`.
-
-### Performance
-
-| Benchmark | 0.3.0 | 0.4.0 |
-| --- | --- | --- |
-| eval, 1 kB input | 41 µs | 28 µs |
-| eval, 1 MB input | 46 ms | 30 ms |
-| 500 nested parentheses | 3.1 ms | 0.9 ms |
-
-### Before you update
-
-`ParseError::position` is now a `Span`. Replace `error.position` with `error.span.start`.
-
-### Release checklist
-
-- [x] Bump the version in `Cargo.toml`
-- [x] Run the benchmarks on the release build
-- [ ] Tag `v0.4.0`
-- [ ] Publish the crate
-
-## 0.3.0
-
-- Variables: `let x = 2`, then `x * 3`.
-- Integer division with `//`.
-";
-
-const LICENSE_TEXT: &str = "MIT License
-
-Copyright (c) the calc-parser authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software.
-";
-
-const GRAMMAR_TEXT: &str = "# Grammar
-
-    expr   = term (('+' | '-') term)*
-    term   = factor (('*' | '/' | '//') factor)*
-    factor = number | name | call | '(' expr ')'
-";
-
-const ERRORS_DOC_TEXT: &str = "---
-title: Errors
-description: How the parser names a bad token.
-tags: [parser, errors]
----
-
-# Errors
-
-Each error names the line and the column of the token it is about, counted from 1.
-";
-
-const REPL_TEXT: &str = "use calc_parser::eval;
-
-fn main() {
-    for line in std::io::stdin().lines().map_while(Result::ok) {
-        println!(\"{:?}\", eval(&line));
-    }
-}
-";
-
-const EVAL_TEXT: &str = "use crate::parser::Expr;
-
-/// Evaluates a parsed expression.
-pub fn eval(expr: &Expr) -> f64 {
-    expr.value()
-}
-";
-
-const SPAN_TEXT: &str =
-    "/// Where a token starts and ends, as editors count: lines and columns from 1.
-pub struct Span {
-    pub start: (u32, u32),
-    pub end: (u32, u32),
-}
-";
-
-const ERRORS_TEST_TEXT: &str = "use calc_parser::parse;
-
-#[test]
-fn a_missing_parenthesis_reports_its_column() {
-    let error = parse(\"2 * (3\").unwrap_err();
-    assert_eq!(error.span.start, (1, 7));
-}
-";
-
-const EVAL_TEST_TEXT: &str = "use calc_parser::eval_str;
-
-#[test]
-fn pow_raises_to_a_power() {
-    assert_eq!(eval_str(\"pow(2, 10)\"), Ok(1024.0));
-}
-";
-
 /// The sidebar's order, top first, as a user arranged it: neither by id nor by status.
-const SIDEBAR_ORDER: [u32; 9] = [
+const SIDEBAR_ORDER: [u32; 12] = [
     1,
     SIGN_IN_AGENT,
     MAP_AGENT,
+    CODEX_AGENT,
+    ACP_AGENT,
     LIVE_AGENT,
     PLAN_AGENT,
     2,
     BENCHMARK_AGENT,
+    CODEX_IDLE_AGENT,
     APPROVAL_AGENT,
     6,
 ];
@@ -1439,6 +1145,23 @@ pub fn show_machines(state: &mut AppState, desktop: &mut DesktopState, scene: Ma
     }
 }
 
+/// A source of cloud workspaces, which it lists, starts and stops with the `coder` command.
+fn cloud_source() -> MachineSourceConfig {
+    MachineSourceConfig {
+        name: CLOUD_SOURCE.to_owned(),
+        list: "coder list --output json".to_owned(),
+        host: Some("coder.{name}".to_owned()),
+        start: Some("coder start --yes {name}".to_owned()),
+        stop: Some("coder stop --yes {name}".to_owned()),
+        remote_command: None,
+        install: InstallChoice::Auto,
+        update: UpdateChoice::Ask,
+        claude_command: None,
+        default_folder: None,
+        ssh_environment: BTreeMap::new(),
+    }
+}
+
 /// The Machines page, with the setup of the server "lab" at `stage` in the form's place.
 fn setup_at(state: &mut AppState, stage: SetupStage) {
     machines::open_machines(state);
@@ -1462,19 +1185,7 @@ fn show_cloud(state: &mut AppState) {
     state
         .machines
         .sources
-        .push(SourceState::new(MachineSourceConfig {
-            name: CLOUD_SOURCE.to_owned(),
-            list: "coder list --output json".to_owned(),
-            host: Some("coder.{name}".to_owned()),
-            start: Some("coder start --yes {name}".to_owned()),
-            stop: Some("coder stop --yes {name}".to_owned()),
-            remote_command: None,
-            install: InstallChoice::Auto,
-            update: UpdateChoice::Ask,
-            claude_command: None,
-            default_folder: None,
-            ssh_environment: BTreeMap::new(),
-        }));
+        .push(SourceState::new(cloud_source()));
     let machines = [
         ("c3bxu", ListedState::Running),
         ("a7k2m", ListedState::Running),
@@ -1785,7 +1496,12 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     local::this_mut(&mut state).daemon_commit = app_update::app_commit();
     local::this_mut(&mut state).agent_tools = true;
     local::this_mut(&mut state).daemon_id = Some(demo_daemon("laptop"));
-    let agents = sample::agents(now);
+    local::this_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
+    local::this_mut(&mut state).harnesses = sample::harnesses();
+    let agents = sample::agents(now)
+        .into_iter()
+        .chain(sample::codex_agents(now))
+        .chain(sample::acp::acp_agents(now));
     // `YETACK_DEMO_FILL=2000` gives the parser agent and the invoice export agent that many more
     // entries, as a morning of work leaves agents in the app: a check of how the chat copes.
     let fill: u32 = std::env::var(DEMO_FILL_VARIABLE)
@@ -1815,7 +1531,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             });
         }
         entry.details = Loadable::Loaded(sample.details);
-        entry.commands = sample::commands();
+        entry.commands = sample::commands_of(entry.summary.harness);
         state.agents.insert(entry.id(), entry);
     }
     // The bottom agent first: positions grow towards the top.
@@ -1824,19 +1540,28 @@ pub fn state(daemon: &ReachLabel) -> AppState {
             entry.summary.position = Position::new(step * POSITION_STEP);
         }
     }
-    let agent_accounts = WORK_AGENTS
-        .map(|agent| (agent, WORK_ACCOUNT))
+    let agent_profiles = WORK_AGENTS
+        .map(|agent| (agent, WORK_PROFILE))
         .into_iter()
-        .chain([(MAP_AGENT, LAB_ACCOUNT), (SIGN_IN_AGENT, CLIENT_ACCOUNT)]);
-    for (agent, account) in agent_accounts {
+        .chain([
+            (MAP_AGENT, LAB_PROFILE),
+            (SIGN_IN_AGENT, CLIENT_PROFILE),
+            (QUESTION_AGENT, CONSOLE_PROFILE),
+            (CODEX_AGENT, CODEX_PROFILE),
+            (CODEX_IDLE_AGENT, CODEX_PROFILE),
+            (ACP_AGENT, ACP_PROFILE),
+        ]);
+    for (agent, profile) in agent_profiles {
         if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
-            entry.summary.account = AccountId::new(account);
+            entry.summary.profile = ProfileId::new(profile);
         }
     }
-    local::this_mut(&mut state).plan_usage = plan_usage(now);
-    local::this_mut(&mut state).accounts = accounts();
-    local::this_mut(&mut state).other_plan_usage =
-        BTreeMap::from([(AccountId::new(WORK_ACCOUNT), work_plan_usage(now))]);
+    local::this_mut(&mut state).plan_usage = sample::plan_usage(now);
+    local::this_mut(&mut state).profiles = profiles();
+    local::this_mut(&mut state).other_plan_usage = BTreeMap::from([
+        (ProfileId::new(WORK_PROFILE), work_plan_usage(now)),
+        (ProfileId::new(CODEX_PROFILE), codex_plan_usage(now)),
+    ]);
     if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
         let prompt = scheduled_prompt(
             now,
@@ -1903,14 +1628,14 @@ fn add_server(state: &mut AppState, now: SystemTime) {
         (
             parts(
                 3,
-                "Renew the staging certificates",
+                "Watch the invoice errors",
                 AgentStatus::Idle,
                 None,
                 Duration::from_secs(5 * 3600),
             ),
             [
-                sample::user("Renew the staging certificates before Friday."),
-                sample::text("Renewed. They now expire on 9 February."),
+                sample::user(tasks::TRIAGE_ASKED),
+                sample::text(tasks::TRIAGE_ANSWER),
             ],
         ),
     ];
@@ -1941,9 +1666,11 @@ fn insert_server<const N: usize>(
     server.daemon_version = Some(ReleaseVersion::new(APP_VERSION.to_owned()));
     server.daemon_commit = app_update::app_commit();
     server.agent_tools = true;
+    server.harnesses = sample::harnesses();
     server.daemon_id = Some(demo_daemon(host));
-    server.plan_usage = plan_usage(now);
-    server.accounts = accounts().into_iter().take(1).collect();
+    server.home = Some(PathBuf::from("/home/dev"));
+    server.plan_usage = sample::plan_usage(now);
+    server.profiles = profiles().into_iter().take(1).collect();
     server.server = Some(MachineConfig {
         name: host.to_owned(),
         host: format!("dev@{host}"),
@@ -1977,8 +1704,8 @@ fn insert_server<const N: usize>(
 }
 
 /// The Claude session of a server's agent, which no other machine's agent has.
-fn server_session(machine: MachineId, agent: AgentId) -> ClaudeSessionId {
-    ClaudeSessionId::new(format!("demo-session-{}-{}", machine.get(), agent.get()))
+fn server_session(machine: MachineId, agent: AgentId) -> SessionId {
+    SessionId::new(format!("demo-session-{}-{}", machine.get(), agent.get()))
 }
 
 /// The scene the arguments ask for: `--demo --demo-showcase`, then the scene's name, or
@@ -1996,16 +1723,16 @@ pub fn showcase_scene(arguments: &[String]) -> Option<Scene> {
     }
 }
 
-/// Trims the demo for one of the README's pictures: two accounts, one agent waiting on this
+/// Trims the demo for one of the README's pictures: two profiles, one agent waiting on this
 /// computer, no emoji in titles, an approval on the server, and a third machine. `scene` then
 /// arranges the window.
-pub fn showcase(state: &mut AppState, scene: Scene) {
+pub fn showcase(state: &mut AppState, drafts: &mut Drafts, scene: Scene) {
     for agent in SHOWCASE_LEFT_OUT {
         state.agents.remove(&AgentId::new(agent));
     }
-    let shown_account =
-        |account: &Account| account.id.is_default() || account.id == AccountId::new(WORK_ACCOUNT);
-    local::this_mut(state).accounts.retain(shown_account);
+    let shown_profile =
+        |profile: &Profile| profile.id.is_default() || profile.id == ProfileId::new(WORK_PROFILE);
+    local::this_mut(state).profiles.retain(shown_profile);
     for entry in state.agents.values_mut() {
         let title = entry
             .summary
@@ -2021,12 +1748,12 @@ pub fn showcase(state: &mut AppState, scene: Scene) {
         approval.summary.position = Position::new(4 * POSITION_STEP);
         state.agents.insert(approval.id(), approval);
     }
-    let accounts = local::this(state).accounts.clone();
+    let profiles = local::this(state).profiles.clone();
     if let Some(server) = state.machines.get_mut(SERVER) {
-        server.accounts = accounts;
+        server.profiles = profiles;
     }
     if let Some(entry) = state.agents.get_mut(&SERVER.app_agent(AgentId::new(1))) {
-        entry.summary.account = AccountId::new(WORK_ACCOUNT);
+        entry.summary.profile = ProfileId::new(WORK_PROFILE);
     }
     let parts = |id, title, status, activity, since| SummaryParts {
         id,
@@ -2084,7 +1811,8 @@ pub fn showcase(state: &mut AppState, scene: Scene) {
     match scene {
         Scene::Main => show_projects_and_terminal(state),
         Scene::Machines => show_question_files(state),
-        Scene::Update => show_update(state),
+        Scene::MachineList => show_machine_list(state),
+        Scene::Tasks => show_tasks(state, drafts),
     }
 }
 
@@ -2106,8 +1834,8 @@ fn show_projects_and_terminal(state: &mut AppState) {
     }
 }
 
-/// Leaves out the answered requests, which an agent in auto mode does not make, and the messages
-/// still queued, so that one message waits.
+/// Leaves out the answered requests (an agent in auto mode makes none), the queued messages but
+/// one, and the messages to send later.
 fn quiet_chat(entry: &mut AgentEntry) {
     let items: Vec<TranscriptItem> = entry
         .transcript
@@ -2126,36 +1854,103 @@ fn quiet_chat(entry: &mut AgentEntry) {
             .waiting_prompts
             .retain(|prompt| prompt.state == WaitingState::Sent);
     }
+    change_scheduled(entry, Vec::clear);
 }
 
-/// The update of gpu-box's daemon under way: the app sent its daemon, the server checked it, and
-/// the daemon restarts.
-fn show_update(state: &mut AppState) {
-    let machine = GPU_SERVER;
-    if let Some(server) = state.machines.get_mut(machine) {
-        // An older daemon refuses the app, which then sees none of its agents at work.
-        server.connection = ConnectionState::Disconnected {
-            error: format!("the daemon refused the connection: {REFUSED_FOR_OLDER}"),
-            retry_at: Some(Instant::now() + Duration::from_secs(10)),
-        };
-        server.version_gap = Some(older_gap());
-        server.update_plan = Some(sending_plan());
-        server.daemon_probe = owned_probe();
+/// The server's agent that the error triage task sends its prompt to, with the messages the task
+/// sent in its chat, the task's page in the side dock, and the list of the scheduled tasks open.
+fn show_tasks(state: &mut AppState, drafts: &mut Drafts) {
+    state.ui.selected = Some(SERVER.app_agent(AgentId::new(tasks::TRIAGE_AGENT)));
+    let key = TaskKey {
+        machine: SERVER,
+        task: TaskId::new(tasks::TRIAGE_TASK),
+    };
+    cockpit_app::state::tasks::open_task(state, drafts, key, SystemTime::now());
+    // Opening a page closes the popover.
+    state.ui.popover = Some(Popover::Scheduled);
+}
+
+/// The Machines page, with the machines of a cloud source under the servers, and one message to
+/// send later in the selected agent's chat, which has no other.
+fn show_machine_list(state: &mut AppState) {
+    add_workspaces(state, SystemTime::now());
+    if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+        if let Loadable::Loaded(details) = &mut entry.details {
+            details.waiting_prompts.clear();
+        }
+        change_scheduled(entry, |scheduled| {
+            scheduled.retain(|prompt| prompt.failed.is_none());
+        });
     }
-    if daemon_update::start(state, machine).is_some() {
-        daemon_update::sending(state, machine, all_sent());
-        let lines = SENT_OUTPUT
-            .iter()
-            .take(2)
-            .map(|text| OutputLine {
-                stream: OutputStream::Stderr,
-                text: (*text).to_owned(),
-            })
-            .collect();
-        daemon_update::output(state, machine, lines);
-        daemon_update::step_started(state, machine, UpdateStep::Restart);
+    machines::open_machines(state);
+}
+
+/// The cloud source with four workspaces: three run yetack, two of those with an agent, and one is
+/// stopped.
+fn add_workspaces(state: &mut AppState, now: SystemTime) {
+    let mut source = SourceState::new(cloud_source());
+    source.listed_at = Instant::now().checked_sub(Duration::from_secs(2 * 60));
+    state.machines.sources.push(source);
+    let parts = |title, activity, since| SummaryParts {
+        id: 1,
+        title,
+        folder: CLOUD_FOLDER,
+        status: AgentStatus::Working,
+        activity,
+        pending: 0,
+        since,
+    };
+    let export = (
+        parts(
+            "Export the invoices as Parquet",
+            Some("Running the export tests"),
+            Duration::from_secs(6 * 60),
+        ),
+        [
+            sample::user("Add a Parquet export next to the CSV one."),
+            sample::text("The export writes one file per month. Running its tests now."),
+        ],
+    );
+    let layout = (
+        parts(
+            "Lay out the invoice PDF",
+            Some("Rendering the sample invoices"),
+            Duration::from_secs(12 * 60),
+        ),
+        [
+            sample::user("Put the totals at the bottom of the invoice PDF."),
+            sample::text("The totals now close the last page. Rendering the samples."),
+        ],
+    );
+    let running = ["c3bxu", "a7k2m", "q9t4p"];
+    let machine = |index: u16| MachineId::new(FIRST_CLOUD_MACHINE + index);
+    insert_server(state, now, machine(0), running[0], [export]);
+    insert_server(state, now, machine(1), running[1], [layout]);
+    insert_server::<0>(state, now, machine(2), running[2], []);
+    for (index, name) in (0..).zip(running) {
+        if let Some(known) = state.machines.get_mut(machine(index)) {
+            known.server = None;
+            known.source = Some(workspace(name, ListedState::Running));
+        }
     }
-    daemon_update::open(state, machine);
+    let mut stopped = MachineState::new(DaemonLabel::ssh("rrwj6".to_owned()));
+    stopped.source = Some(workspace("rrwj6", ListedState::Stopped));
+    state
+        .machines
+        .insert(MachineId::new(FIRST_CLOUD_MACHINE + 3), stopped);
+}
+
+/// A machine of the cloud source, listed as `listed`.
+fn workspace(name: &str, listed: ListedState) -> SourceMachine {
+    SourceMachine {
+        source: CLOUD_SOURCE.to_owned(),
+        listed: name.to_owned(),
+        state: Some(listed.to_string()),
+        startable: true,
+        stoppable: true,
+        stop: None,
+        setup: None,
+    }
 }
 
 /// Keeps every project under the showcase's names, so that no header offers to keep it.
@@ -2254,11 +2049,11 @@ pub fn drafts() -> Drafts {
             continue;
         };
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(quote.item),
                 start: Utf16Offset::end_of(before),
                 end: Utf16Offset::end_of(&format!("{before}{}", quote.passage)),
-            },
+            }),
             raw: quote.passage.to_owned(),
             text: quote.passage.to_owned(),
             code: false,
@@ -2285,19 +2080,21 @@ pub fn latency(request: &Request) -> Duration {
         // A daemon on a server: the message shows on its way until this echo.
         Request::AgentPrompt(_) => Duration::from_millis(400),
         // Claude Code tries the server for a moment.
-        Request::AgentMcpReconnect(_) => Duration::from_millis(600),
+        Request::AgentMcpReconnect(_) => agent_changes::RECONNECT_TIME,
         // Claude Code reads its folders again.
         Request::AgentReloadSkills(_) | Request::AgentReloadPlugins(_) => {
             Duration::from_millis(400)
         }
         // `claude` starts.
-        Request::AgentResume(_) => Duration::from_millis(500),
+        Request::AgentResume(_) | Request::AgentRestart(_) => Duration::from_millis(500),
         // The daemon starts a `claude` to ask it.
         Request::ClaudeDefaults(_) => Duration::from_millis(1200),
+        // The daemon starts a `claude` to read the plan.
+        Request::ProfilesRefreshUsage(_) => Duration::from_millis(1500),
         // The screen must come after the pane fits the terminal to its box, past its opening. A
         // screen drawn narrower wraps its prompt, and the widening leaves the cursor in the middle
         // of it: the demo has no shell to draw the prompt again.
-        Request::TerminalAttach(_) => Duration::from_millis(5 * u64::from(ui::FIT_SETTLE_MS)),
+        Request::TerminalAttach(_) => Duration::from_millis(5 * u64::from(FIT_SETTLE_MS)),
         _ => Duration::ZERO,
     }
 }
@@ -2305,12 +2102,14 @@ pub fn latency(request: &Request) -> Duration {
 /// What the daemon's events would change after a request it accepts: a rename shows in the
 /// title, a terminal's share and name on its tab, a mark on the row, which a prompt clears
 /// unless it is kept, an answered approval and a stopped task show in the agent map, a
-/// reconnected MCP server connects, and the accounts change.
+/// reconnected MCP server connects, and the profiles change.
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     relocation::apply(state, machine, request);
     tasks::apply(state, machine, request);
+    harnesses::apply(state, machine, request);
     apply_map_request(state, request);
-    apply_account_request(state, machine, request);
+    agent_changes::apply(state, request);
+    apply_profile_request(state, machine, request);
     match request {
         Request::TerminalShare(params) => terminals::apply_update(
             state,
@@ -2338,24 +2137,6 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                     change: TerminalChange::Renamed { name },
                 },
             );
-        }
-        Request::AgentRename(params) => {
-            if let Some(entry) = state.agents.get_mut(&params.agent) {
-                entry.summary.title.clone_from(&params.title);
-            }
-        }
-        Request::AgentMark(params) => {
-            if let Some(entry) = state.agents.get_mut(&params.agent) {
-                entry.summary.mark = params.mark;
-            }
-        }
-        Request::AgentChangeFolder(params) => {
-            if let Some(entry) = state.agents.get_mut(&params.agent) {
-                entry.summary.folder.clone_from(&params.folder);
-                if let Some(account) = params.account {
-                    entry.summary.account = account;
-                }
-            }
         }
         Request::AgentResume(params) => {
             if let Some(entry) = state.agents.get_mut(&params.agent) {
@@ -2387,30 +2168,16 @@ pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
                 (ItemBody::Question(question), Answer::Question { answers }) => {
                     question.answer = AnswerState::Answered(answers.clone());
                 }
+                (ItemBody::Question(question), Answer::Decline) => {
+                    question.answer = AnswerState::Cancelled;
+                    question.decline = Decline::Declined;
+                }
                 (ItemBody::Plan(plan), Answer::Plan(given)) => {
                     plan.answer = AnswerState::Answered(given.clone());
                 }
                 _ => return,
             }
             entry.transcript.change(item);
-        }
-        // The demo's server comes back.
-        Request::AgentMcpReconnect(params) => {
-            let details = state
-                .agents
-                .get_mut(&params.agent)
-                .and_then(|entry| entry.details.loaded_mut());
-            if let Some(server) = details.and_then(|details| {
-                details
-                    .mcp_servers
-                    .iter_mut()
-                    .find(|server| server.name == params.server)
-            }) && server.status != McpServerStatus::NeedsAuth
-            {
-                // As Claude Code does, a reconnect leaves a server that needs a sign-in as it is.
-                server.status = McpServerStatus::Connected;
-                server.error = None;
-            }
         }
         Request::AgentReloadSkills(params) => {
             add_found_command(state, params.agent, Reload::Skills)
@@ -2562,6 +2329,9 @@ pub fn answer_from(
     if let Some(answer) = tasks::answer(state, machine, request) {
         return answer;
     }
+    if let Some(answer) = harnesses::answer(state, machine, request) {
+        return answer;
+    }
     if machine == local::THIS {
         return answer(state, request);
     }
@@ -2585,10 +2355,14 @@ pub fn answer_from(
             load.agents.clear();
             Ok(ResponseBody::MachineLoad(load))
         }
-        Request::AccountsList => Ok(accounts_list(state, machine)),
-        Request::AccountsAdd(_) | Request::AccountsChange(_) | Request::AccountsRemove(_) => {
-            account_answer(state, machine, request)
-        }
+        Request::ProfilesList => Ok(profiles_list(state, machine)),
+        Request::ProfilesAdd(_)
+        | Request::ProfilesChange(_)
+        | Request::ProfilesRemove(_)
+        | Request::ProfilesModels(_)
+        | Request::ProfilesSignIn(_)
+        | Request::ProfilesRefreshUsage(_)
+        | Request::ProfilesResetSpend(_) => profile_answer(state, machine, request),
         Request::AgentListDir(_) | Request::AgentReadFile(_) | Request::AgentFindFiles(_) => Err(
             refused(ErrorCode::NotFound, "The demo has no files on its server."),
         ),
@@ -2638,7 +2412,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
     match request {
         Request::AgentDetails(params) => {
             agent_details(params.agent).map(|details| ResponseBody::Details {
-                details,
+                details: Box::new(details),
                 last_seq: None,
             })
         }
@@ -2647,6 +2421,11 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 servers: details.mcp_servers,
             })
         }
+        Request::AgentMcpSignIn(params) => agent_details(params.agent).map(|_| {
+            ResponseBody::McpSignIn(McpSignIn::InBrowser {
+                url: "https://calendar.example.com/authorize?state=demo".to_owned(),
+            })
+        }),
         Request::AgentCommands(params) => {
             agent_details(params.agent).map(|_| ResponseBody::Commands {
                 commands: sample::commands(),
@@ -2658,11 +2437,20 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             .context
             .map(ResponseBody::ContextUsage)
             .ok_or_else(|| refused(ErrorCode::NotFound, "No context usage in the demo.")),
-        Request::AgentReadFile(params) => read_file(&params.path, params.ignored)
-            .map(|body| with_edits(state, params.agent, body)),
+        Request::AgentReadFile(params) => {
+            files::read_file(&params.path, params.ignored).map(|body| {
+                match state.agents.get(&params.agent) {
+                    // The demo's transcript holds every edit.
+                    Some(entry) => {
+                        files::with_edits(&entry.summary.folder, entry.transcript.items(), body)
+                    }
+                    None => body,
+                }
+            })
+        }
         Request::AgentSpeechHints(params) => Ok(speech_hints(state, params.agent)),
-        Request::AgentListDir(params) => list_dir(&params.path),
-        Request::AgentFindFiles(params) => Ok(find_files(&params.name)),
+        Request::AgentListDir(params) => files::list_dir(&params.path),
+        Request::AgentFindFiles(params) => Ok(files::find_files(&params.name)),
         Request::AgentTerminals(params) => Ok(ResponseBody::Terminals {
             terminals: (params.agent == AgentId::new(TERMINAL_AGENT))
                 .then(|| {
@@ -2707,7 +2495,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 
             Ok(ResponseBody::TerminalScreen {
                 offset: 0,
-                data: BASE64.encode(MACHINE_TERMINAL_OUTPUT),
+                data: BASE64.encode(SERVER_OUTPUT),
                 sizes: Vec::new(),
             })
         }
@@ -2717,7 +2505,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 
             Ok(ResponseBody::TerminalScreen {
                 offset: 0,
-                data: BASE64.encode(TERMINAL_OUTPUT),
+                data: BASE64.encode(TESTS_OUTPUT),
                 // The demo runs no PTY, so its terminal never took a size.
                 sizes: Vec::new(),
             })
@@ -2783,10 +2571,13 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
             ErrorCode::InvalidRequest,
             "The demo does not start agents.",
         )),
-        Request::AccountsList => Ok(accounts_list(state, local::THIS)),
-        Request::AccountsAdd(_) | Request::AccountsChange(_) => {
-            account_answer(state, local::THIS, request)
-        }
+        Request::ProfilesList => Ok(profiles_list(state, local::THIS)),
+        Request::ProfilesAdd(_)
+        | Request::ProfilesChange(_)
+        | Request::ProfilesModels(_)
+        | Request::ProfilesSignIn(_)
+        | Request::ProfilesRefreshUsage(_)
+        | Request::ProfilesResetSpend(_) => profile_answer(state, local::THIS, request),
         Request::AgentGitStatus(params) => Ok(ResponseBody::GitStatus(demo_git_status(
             state,
             params.agent,
@@ -2829,7 +2620,7 @@ fn claude_defaults(model: Option<&str>) -> ClaudeDefaults {
 /// The parser's lexer as its last commit has it: the agent and a formatter changed three lines
 /// since.
 fn lexer_committed() -> String {
-    LEXER_TEXT
+    files::LEXER_TEXT
         .replace(
             ", so that the parser can point at the token an error is about.",
             ".",
@@ -2982,7 +2773,7 @@ fn demo_git_file(path: &Path) -> GitFile {
     if path == sample::in_folder(PARSER_FOLDER, TEST_FILE) {
         return GitFile::New { head: Some(head) };
     }
-    match files().into_iter().find(|(file, _)| file == path) {
+    match files::files().into_iter().find(|(file, _)| file == path) {
         Some((_, text)) => GitFile::Committed {
             head,
             text: text.to_owned(),
@@ -3079,6 +2870,15 @@ const DEMO_MEMORY: u64 = 256 * GIGABYTE;
 /// The daemon's sampling interval and history length.
 const LOAD_INTERVAL_SECONDS: u64 = 3;
 const LOAD_SAMPLES: u64 = 100;
+/// A sample where this computer's CPU is about 65% busy, under the chip's warning.
+const CALM_STEP: u64 = 86;
+/// Set for the showcase: the load stays at `CALM_STEP`, so that a picture shows no warning.
+static CALM_LOAD: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the load at a calm moment, for the showcase's pictures.
+pub fn calm_load() {
+    CALM_LOAD.store(true, Ordering::Relaxed);
+}
 /// The building agent, the testing one, and the waiting and idle ones, which a daemon measures:
 /// the exited agent has no process.
 const BUILDING_AGENT: u32 = 1;
@@ -3170,11 +2970,11 @@ fn demo_heaviest(agent: u32, cores: f64) -> Vec<CommandLoad> {
 }
 
 /// The agent's `claude`: what its commands leave of the agent's figures.
-fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> ClaudeLoad {
+fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> HarnessLoad {
     let commands_cores: f64 = heaviest.iter().map(|command| command.cpu.get()).sum();
     let commands_memory: u64 = heaviest.iter().map(|command| command.memory_bytes).sum();
     let running_seconds = 3600 + u64::from(agent) * 1700;
-    ClaudeLoad {
+    HarnessLoad {
         cpu: rounded_cores((cores - commands_cores).max(0.0)),
         memory_bytes: demo_memory(agent).saturating_sub(commands_memory),
         running_seconds,
@@ -3187,7 +2987,11 @@ fn machine_load(now: SystemTime) -> MachineLoad {
     let seconds = now
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let current = seconds / LOAD_INTERVAL_SECONDS;
+    let current = if CALM_LOAD.load(Ordering::Relaxed) {
+        CALM_STEP
+    } else {
+        seconds / LOAD_INTERVAL_SECONDS
+    };
     let measured: Vec<u32> = [BUILDING_AGENT, TESTING_AGENT]
         .into_iter()
         .chain(QUIET_AGENTS)
@@ -3202,7 +3006,7 @@ fn machine_load(now: SystemTime) -> MachineLoad {
                 cpu: rounded_cores(cores),
                 memory_bytes: demo_memory(agent),
                 processes: u32::try_from(heaviest.len()).unwrap_or(0) + 1,
-                claude: Some(demo_claude(agent, cores, &heaviest)),
+                harness: Some(demo_claude(agent, cores, &heaviest)),
                 heaviest,
             }
         })
@@ -3347,162 +3151,6 @@ fn refused(code: ErrorCode, message: &str) -> RequestError {
     RequestError::Failed(ErrorBody::new(code, message.to_owned()))
 }
 
-/// The sample's files, absolute, with their text.
-fn files() -> [(PathBuf, &'static str); 27] {
-    [
-        (sample::in_folder(PARSER_FOLDER, "Cargo.toml"), CARGO_TEXT),
-        (sample::in_folder(PARSER_FOLDER, "README.md"), README_TEXT),
-        (sample::in_folder(PARSER_FOLDER, ".gitignore"), "/target\n"),
-        (
-            sample::in_folder(PARSER_FOLDER, IGNORED_FILE),
-            "A build output, which the .gitignore leaves out.\n",
-        ),
-        (sample::in_folder(PARSER_FOLDER, "src/main.rs"), MAIN_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, "src/parser.rs"),
-            PARSER_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "src/token.rs"),
-            TOKEN_KIND_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "benches/eval.rs"),
-            BENCH_TEXT,
-        ),
-        (sample::in_folder(PARSER_FOLDER, ERROR_FILE), ERROR_AFTER),
-        (sample::in_folder(PARSER_FOLDER, TEST_FILE), TEST_TEXT),
-        (sample::in_folder(PARSER_FOLDER, LEXER_FILE), LEXER_TEXT),
-        (sample::in_folder(PARSER_FOLDER, NOTES_FILE), NOTES_TEXT),
-        (sample::in_folder(PARSER_FOLDER, LIB_FILE), LIB_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, CHANGELOG_FILE),
-            CHANGELOG_TEXT,
-        ),
-        (sample::in_folder(PARSER_FOLDER, "LICENSE"), LICENSE_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, "docs/grammar.md"),
-            GRAMMAR_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "docs/grammar.pdf"),
-            GRAMMAR_PDF,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "docs/errors.md"),
-            ERRORS_DOC_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "examples/repl.rs"),
-            REPL_TEXT,
-        ),
-        (sample::in_folder(PARSER_FOLDER, "src/eval.rs"), EVAL_TEXT),
-        (sample::in_folder(PARSER_FOLDER, "src/span.rs"), SPAN_TEXT),
-        (
-            sample::in_folder(PARSER_FOLDER, "tests/errors.rs"),
-            ERRORS_TEST_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_FOLDER, "tests/eval.rs"),
-            EVAL_TEST_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_COLUMNS_WORKTREE, TOKEN_FILE),
-            TOKEN_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_COLUMNS_WORKTREE, POSITION_FILE),
-            POSITION_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_COLUMNS_WORKTREE, WORKTREE_LIB_FILE),
-            WORKTREE_LIB_TEXT,
-        ),
-        (
-            sample::in_folder(PARSER_BENCH_WORKTREE, "README.md"),
-            NOTES_TEXT,
-        ),
-    ]
-}
-
-/// The size of a worktree's `.git` file, which names the main checkout's folder for it.
-const GIT_FILE_SIZE: u64 = 68;
-
-/// The parser's folder and the worktrees beside it, which exist even without a sample file.
-const CHECKOUTS: [&str; 3] = [
-    PARSER_FOLDER,
-    PARSER_COLUMNS_WORKTREE,
-    PARSER_BENCH_WORKTREE,
-];
-
-/// As the daemon lists a folder for the parser agent: the sample's files under it, and the folders
-/// that hold them.
-fn list_dir(path: &Path) -> Result<ResponseBody, RequestError> {
-    let folder = sample::in_folder(PARSER_FOLDER, path);
-    let mut entries: Vec<DirEntry> = Vec::new();
-    for (file, text) in files() {
-        let Ok(rest) = file.strip_prefix(&folder) else {
-            continue;
-        };
-        let mut names = rest.iter();
-        let Some(name) = names.next().map(|name| name.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        let inside = names.next().is_some();
-        let name_is_ignored = name == IGNORED_FOLDER;
-        if entries.iter().any(|entry| entry.name == name) {
-            continue;
-        }
-        entries.push(DirEntry {
-            name,
-            kind: if inside {
-                EntryKind::Folder
-            } else {
-                EntryKind::File
-            },
-            size: (!inside).then(|| u64::try_from(text.len()).unwrap_or(0)),
-            link: EntryLink::Direct,
-            ignore: if name_is_ignored {
-                GitIgnore::Ignored
-            } else {
-                GitIgnore::Kept
-            },
-        });
-    }
-    let checkout = CHECKOUTS.iter().any(|root| folder == Path::new(root));
-    if entries.is_empty() && !checkout {
-        return Err(refused(
-            ErrorCode::NotFound,
-            &format!("{} does not exist", folder.display()),
-        ));
-    }
-    if checkout {
-        // A worktree's `.git` is a file.
-        let main = folder == Path::new(PARSER_FOLDER);
-        entries.push(DirEntry {
-            name: ".git".to_owned(),
-            kind: if main {
-                EntryKind::Folder
-            } else {
-                EntryKind::File
-            },
-            size: (!main).then_some(GIT_FILE_SIZE),
-            link: EntryLink::Direct,
-            ignore: GitIgnore::Ignored,
-        });
-    }
-    entries.sort_by_key(|entry| (entry.kind != EntryKind::Folder, entry.name.to_lowercase()));
-    Ok(ResponseBody::Directory(DirListing {
-        path: folder,
-        entries,
-        completeness: Completeness::Complete,
-    }))
-}
-
-/// The folder the demo project's .gitignore leaves out, and a file in it.
-const IGNORED_FOLDER: &str = "target";
-const IGNORED_FILE: &str = "target/debug/calc-parser.d";
-
 /// Folders of the demo server that hold no agent, past session or sample file.
 const OTHER_FOLDERS: [&str; 5] = [
     "/home/dev/.config/yetack",
@@ -3538,7 +3186,7 @@ fn list_folders(
         let past = recent_sessions(SystemTime::now())
             .into_iter()
             .map(|session| session.folder);
-        let holding = files()
+        let holding = files::files()
             .into_iter()
             .filter_map(|(file, _)| file.parent().map(Path::to_owned));
         let others = OTHER_FOLDERS.iter().map(PathBuf::from);
@@ -3580,106 +3228,6 @@ fn list_folders(
     }))
 }
 
-/// As the daemon finds files by name: the sample's files whose name holds `name`.
-fn find_files(name: &str) -> ResponseBody {
-    let needle = name.to_lowercase();
-    let matches = files()
-        .into_iter()
-        .map(|(file, _)| file)
-        .filter(|file| {
-            file.file_name()
-                .is_some_and(|file| file.to_string_lossy().to_lowercase().contains(&needle))
-        })
-        .collect();
-    ResponseBody::FileMatches { matches }
-}
-
-/// A file's answer with the edits `agent` made to it, as the daemon gives them: the demo's
-/// transcript holds them all.
-fn with_edits(state: &AppState, agent: AgentId, body: ResponseBody) -> ResponseBody {
-    let (
-        ResponseBody::File {
-            path: Some(found),
-            text,
-            ignored,
-            ..
-        },
-        Some(entry),
-    ) = (&body, state.agents.get(&agent))
-    else {
-        return body;
-    };
-    let folder = &entry.summary.folder;
-    let relative = file_edits::relative_path(folder, found);
-    let edits = file_edits::edits_for(&entry.transcript, folder, &relative);
-    ResponseBody::File {
-        path: Some(found.clone()),
-        text: text.clone(),
-        edits: Some(edits.into_iter().cloned().collect()),
-        ignored: *ignored,
-    }
-}
-
-/// As the daemon answers for the parser agent: the path itself, else the sample's files whose
-/// path ends with it, one read or several listed. Any PNG is the app's icon, and a PDF comes as
-/// bytes. A name no file has is looked up in [`DEMO_IGNORED_FILE`], the one file git ignores
-/// there, which even the quick lookup finds.
-fn read_file(path: &Path, ignored: IgnoredSearch) -> Result<ResponseBody, RequestError> {
-    if path.extension().is_some_and(|extension| extension == "png") {
-        return Ok(ResponseBody::Image {
-            path: path.to_owned(),
-            image: Image {
-                media_type: ImageMediaType::Png,
-                data: Base64::encode(crate::ICON_PNG),
-            },
-            ignored: false,
-        });
-    }
-    let files = files();
-    let wanted = sample::in_folder(PARSER_FOLDER, path);
-    let matches: Vec<&(PathBuf, &str)> = match files.iter().find(|(file, _)| *file == wanted) {
-        Some(exact) => vec![exact],
-        None => files
-            .iter()
-            .filter(|(file, _)| file.ends_with(path))
-            .collect(),
-    };
-    match matches.as_slice() {
-        [] if PathStyle::Unix.is_absolute(&path.to_string_lossy()) => Err(refused(
-            ErrorCode::NotFound,
-            &format!("{} does not exist", path.display()),
-        )),
-        [] if Path::new(DEMO_IGNORED_FILE).ends_with(path) => Ok(ResponseBody::File {
-            path: Some(sample::in_folder(PARSER_FOLDER, DEMO_IGNORED_FILE)),
-            text: DEMO_IGNORED_TEXT.to_owned(),
-            edits: Some(Vec::new()),
-            ignored: true,
-        }),
-        [] => Ok(ResponseBody::FileNotFound {
-            ignored: match ignored {
-                IgnoredSearch::Quick => IgnoredSearched::Quick,
-                IgnoredSearch::All | IgnoredSearch::Longer => IgnoredSearched::All {
-                    files: DEMO_IGNORED_FILES,
-                },
-            },
-        }),
-        [(path, text)] if is_pdf_name(&path.to_string_lossy()) => Ok(ResponseBody::Pdf {
-            path: path.clone(),
-            data: Base64::encode(text.as_bytes()),
-            ignored: false,
-        }),
-        [(path, text)] => Ok(ResponseBody::File {
-            path: Some(path.clone()),
-            text: (*text).to_owned(),
-            edits: Some(Vec::new()),
-            ignored: false,
-        }),
-        several => Ok(ResponseBody::FileMatches {
-            matches: several.iter().map(|(path, _)| path.clone()).collect(),
-        }),
-    }
-}
-
 /// Brings back an agent the app closed, as a daemon would from its session: on top of the list,
 /// under its old id. Answers `sessions.resume` for a session in `closed`, and nothing else.
 pub fn reopen(
@@ -3707,316 +3255,360 @@ pub fn reopen(
     Some(Ok(ResponseBody::AgentStarted { agent }))
 }
 
-/// What the daemon would change after an answer or a stop in the map's sample: the approval is
-/// answered and its subagent runs again, a stopped task's subagent stops.
+/// What the daemon would change after an answer in the map's sample: the approval is answered and
+/// its subagent runs again.
 fn apply_map_request(state: &mut AppState, request: &Request) {
-    let now = SystemTime::now();
-    match request {
-        Request::AgentAnswer(params) => {
-            let Some(entry) = state.agents.get_mut(&params.agent) else {
-                return;
-            };
-            let waiting = entry.transcript.items().find(|item| {
-                matches!(
-                    &item.body,
-                    ItemBody::Approval(approval) if approval.pending == params.pending
-                )
-            });
-            let (Some(waiting), Answer::Approval(answer)) = (waiting.cloned(), &params.answer)
-            else {
-                return;
-            };
-            let TranscriptItem {
-                id,
-                parent,
-                body: ItemBody::Approval(approval),
-            } = waiting
-            else {
-                return;
-            };
-            let answered = ItemBody::Approval(Approval {
-                answer: AnswerState::Answered(answer.clone()),
-                ..approval
-            });
-            entry.transcript.change(TranscriptItem {
-                id,
-                parent,
-                body: answered,
-            });
-            if let (Some(parent), Some(details)) = (parent, entry.details.loaded_mut())
-                && let Some(subagent) = details
-                    .subagents
-                    .iter_mut()
-                    .find(|subagent| subagent.item == parent)
-            {
-                subagent.status = SubagentStatus::Running;
-            }
-            if entry.transcript.waiting().is_none() {
-                entry.summary.status = AgentStatus::Working;
-                entry.summary.pending_count = 0;
-                entry.summary.activity = None;
-            }
-        }
-        Request::AgentStopTask(params) => {
-            let Some(details) = state
-                .agents
-                .get_mut(&params.agent)
-                .and_then(|entry| entry.details.loaded_mut())
-            else {
-                return;
-            };
-            let ended = Timestamp::from_system_time(now);
-            for task in &mut details.background_tasks {
-                if task.id == params.task && task.status == BackgroundTaskStatus::Running {
-                    task.status = BackgroundTaskStatus::Stopped;
-                    task.ended_at = ended;
-                }
-            }
-            let mut stopped: Vec<ItemId> = Vec::new();
-            for subagent in &mut details.subagents {
-                if subagent.task.as_ref() == Some(&params.task) && subagent.status.is_running() {
-                    subagent.status = SubagentStatus::Stopped;
-                    subagent.ended_at = ended;
-                    stopped.push(subagent.item);
-                }
-            }
-            // A foreground subagent cannot outlive the subagent that started it.
-            while let Some(parent) = stopped.pop() {
-                for subagent in &mut details.subagents {
-                    let under = subagent.parent == Some(parent);
-                    if under
-                        && subagent.run == SubagentRun::Foreground
-                        && subagent.status.is_running()
-                    {
-                        subagent.status = SubagentStatus::Stopped;
-                        subagent.ended_at = ended;
-                        stopped.push(subagent.item);
-                    }
-                }
-            }
-        }
-        _ => {}
+    let Request::AgentAnswer(params) = request else {
+        return;
+    };
+    let Some(entry) = state.agents.get_mut(&params.agent) else {
+        return;
+    };
+    let waiting = entry.transcript.items().find(|item| {
+        matches!(
+            &item.body,
+            ItemBody::Approval(approval) if approval.pending == params.pending
+        )
+    });
+    let (Some(waiting), Answer::Approval(answer)) = (waiting.cloned(), &params.answer) else {
+        return;
+    };
+    let TranscriptItem {
+        id,
+        parent,
+        body: ItemBody::Approval(approval),
+    } = waiting
+    else {
+        return;
+    };
+    let answered = ItemBody::Approval(Approval {
+        answer: AnswerState::Answered(answer.clone()),
+        ..approval
+    });
+    entry.transcript.change(TranscriptItem {
+        id,
+        parent,
+        body: answered,
+    });
+    if let (Some(parent), Some(details)) = (parent, entry.details.loaded_mut())
+        && let Some(subagent) = details
+            .subagents
+            .iter_mut()
+            .find(|subagent| subagent.item == parent)
+    {
+        subagent.status = SubagentStatus::Running;
     }
-}
-
-fn plan_usage(now: SystemTime) -> PlanUsage {
-    let mut usage = PlanUsage::default();
-    usage.windows.insert(
-        UsageWindow::FiveHour,
-        WindowUsage {
-            utilization: Some(0.42),
-            resets_at: Some(sample::in_future(now, 3 * 3600 + 12 * 60)),
-            status: RateLimitStatus::Allowed,
-            updated_at: Some(sample::at(now, 3 * 60)),
-        },
-    );
-    usage.windows.insert(
-        UsageWindow::SevenDay,
-        WindowUsage {
-            utilization: Some(0.86),
-            resets_at: Some(sample::in_future(now, 4 * 24 * 3600)),
-            status: RateLimitStatus::Allowed,
-            updated_at: Some(sample::at(now, 3 * 60)),
-        },
-    );
-    usage
+    if entry.transcript.waiting().is_none() {
+        entry.summary.status = AgentStatus::Working;
+        entry.summary.pending_count = 0;
+        entry.summary.activity = None;
+    }
 }
 
 /// The demo user's home folder on the server.
 const DEMO_HOME: &str = "/home/dev";
 
-fn accounts() -> Vec<Account> {
+fn profiles() -> Vec<Profile> {
     vec![
-        Account {
-            id: AccountId::DEFAULT,
+        Profile {
+            id: ProfileId::DEFAULT,
             name: "Personal".to_owned(),
             folder: PathBuf::from("/home/dev/.claude"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         },
-        Account {
-            id: AccountId::new(WORK_ACCOUNT),
+        Profile {
+            id: ProfileId::new(WORK_PROFILE),
             name: "Work".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-work"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         },
-        Account {
-            id: AccountId::new(LAB_ACCOUNT),
+        Profile {
+            id: ProfileId::new(LAB_PROFILE),
             name: "Lab".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-lab"),
             credentials: CredentialSource::Environment,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         },
-        Account {
-            id: AccountId::new(CLIENT_ACCOUNT),
+        Profile {
+            id: ProfileId::new(CLIENT_PROFILE),
             name: "Client".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-client"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         },
+        Profile {
+            id: ProfileId::new(CONSOLE_PROFILE),
+            name: "Team API".to_owned(),
+            folder: PathBuf::from("/home/dev/.claude-team-api"),
+            credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
+        },
+        Profile {
+            id: ProfileId::new(CODEX_PROFILE),
+            name: "ChatGPT".to_owned(),
+            folder: PathBuf::from("/home/dev/.codex"),
+            credentials: CredentialSource::SignIn,
+            harness: HarnessKind::Codex,
+            program: None,
+        },
+        sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
     ]
 }
 
-/// Whether `machine`'s demo daemon finds a login. On this computer, the client account signs in
-/// once its card asks again, and an added account once it is asked a second time: the demo's
-/// stand-in for the user running the command in a terminal. On a server, an account signs in
+/// Whether `machine`'s demo daemon finds a login. On this computer, the client profile signs in
+/// once its card asks again, and an added profile once it is asked a second time: the demo's
+/// stand-in for the user running the command in a terminal. On a server, a profile signs in
 /// once the server lists it: an added one at the next listing.
-fn account_state(state: &AppState, machine: MachineId, account: Account) -> AccountState {
+fn profile_state(state: &AppState, machine: MachineId, profile: Profile) -> ProfileState {
     let this = machine == local::THIS;
-    let known = local::this(state).sign_ins.sign_in(account.id);
+    let known = local::this(state).sign_ins.sign_in(profile.id);
     let card_asks = state.ui.selected == Some(AgentId::new(SIGN_IN_AGENT))
         && state.ui.dialog.is_none()
         && !local::this(state).sign_ins.states.is_empty();
     let listed = state
         .machines
         .get(machine)
-        .is_some_and(|known| known.accounts.iter().any(|kept| kept.id == account.id));
-    let signed_in = match account.id.get() {
+        .is_some_and(|known| known.profiles.iter().any(|kept| kept.id == profile.id));
+    let signed_in = match profile.id.get() {
         _ if !this => listed,
-        CLIENT_ACCOUNT => known == Some(SignIn::SignedIn) || card_asks,
-        id if id > CLIENT_ACCOUNT => known.is_some(),
+        CONSOLE_PROFILE | CODEX_PROFILE => true,
+        CLIENT_PROFILE => known == Some(SignIn::SignedIn) || card_asks,
+        id if id > CLIENT_PROFILE => known.is_some(),
         _ => true,
     };
-    let sign_in = if signed_in {
+    let sign_in = if profile.harness == HarnessKind::Acp {
+        SignIn::Unknown
+    } else if signed_in {
         SignIn::SignedIn
     } else {
         SignIn::NotSignedIn
     };
-    let folder = account.folder.to_string_lossy().replace('\'', r"'\''");
-    let sign_in_command = if account.id.is_default() {
-        "claude auth login".to_owned()
-    } else {
-        format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
+    let folder = profile.folder.to_string_lossy().replace('\'', r"'\''");
+    let sign_in_command = match profile.harness {
+        HarnessKind::Codex => format!("CODEX_HOME='{folder}' codex login --device-auth"),
+        HarnessKind::Acp => "opencode".to_owned(),
+        HarnessKind::ClaudeCode if profile.id.is_default() => "claude auth login".to_owned(),
+        HarnessKind::ClaudeCode => format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login"),
     };
-    // This computer's work account runs through Amazon Bedrock, which its settings choose.
-    let route = if this && account.id.get() == WORK_ACCOUNT {
+    let console_sign_in_command = (profile.harness == HarnessKind::ClaudeCode)
+        .then(|| format!("{sign_in_command} --console"));
+    let console = this && profile.id.get() == CONSOLE_PROFILE;
+    let login = signed_in.then_some(if console {
+        LoginKind::Console
+    } else {
+        LoginKind::Subscription
+    });
+    // The count goes on from what the demo kept, as after a reset.
+    let spend = console.then(|| {
+        local::this(state)
+            .sign_ins
+            .spend(profile.id)
+            .unwrap_or_else(|| ProfileSpend {
+                spent: CostUsd::new(CONSOLE_SPENT),
+                since: sample::at(SystemTime::now(), CONSOLE_COUNT_AGE.as_secs()),
+            })
+    });
+    // This computer's work profile runs through Amazon Bedrock, which its settings choose.
+    let route = if this && profile.id.get() == WORK_PROFILE {
         ClaudeRoute::Bedrock
     } else {
         ClaudeRoute::Anthropic
     };
-    AccountState {
-        account,
+    ProfileState {
+        profile,
         sign_in,
         sign_in_command,
+        console_sign_in_command,
+        login,
+        spend,
         route,
     }
 }
 
 /// The list `machine`'s demo daemon answers.
-fn accounts_list(state: &AppState, machine: MachineId) -> ResponseBody {
-    let accounts = state
+fn profiles_list(state: &AppState, machine: MachineId) -> ResponseBody {
+    let profiles = state
         .machines
         .get(machine)
-        .map(|known| known.accounts.clone())
+        .map(|known| known.profiles.clone())
         .unwrap_or_default();
-    ResponseBody::Accounts {
-        accounts: accounts
+    ResponseBody::Profiles {
+        profiles: profiles
             .into_iter()
-            .map(|account| account_state(state, machine, account))
+            .map(|profile| profile_state(state, machine, profile))
             .collect(),
         environment_credentials: EnvironmentCredentials::Set,
     }
 }
 
-/// What `machine`'s demo daemon answers to an account's addition or change: the account, made
-/// from that machine's accounts. A removal needs only an answer.
-fn account_answer(
+/// What `machine`'s demo daemon answers to a profile's addition or change: the profile, made
+/// from that machine's profiles. A plan's refresh fails where a daemon's would, and a removal and a
+/// spend's reset need only an answer.
+fn profile_answer(
     state: &AppState,
     machine: MachineId,
     request: &Request,
 ) -> Result<ResponseBody, RequestError> {
-    let accounts = state
+    let profiles = state
         .machines
         .get(machine)
-        .map(|known| known.accounts.as_slice())
+        .map(|known| known.profiles.as_slice())
         .unwrap_or_default();
     match request {
-        Request::AccountsAdd(params) => {
-            let id = accounts
+        Request::ProfilesAdd(params) => {
+            let id = profiles
                 .iter()
-                .map(|account| account.id)
+                .map(|profile| profile.id)
                 .max()
-                .and_then(AccountId::next)
-                .unwrap_or(AccountId::DEFAULT);
+                .and_then(ProfileId::next)
+                .unwrap_or(ProfileId::DEFAULT);
             let folder = params.folder.clone().unwrap_or_else(|| {
                 sample::in_folder(
                     DEMO_HOME,
-                    cockpit_protocol::account_folder_name(&params.name),
+                    cockpit_protocol::profile_folder_name(&params.name, params.harness),
                 )
             });
-            let account = Account {
+            let profile = Profile {
                 id,
                 name: params.name.trim().to_owned(),
                 folder,
                 credentials: params.credentials,
+                harness: params.harness,
+                program: params.program.clone(),
             };
-            Ok(ResponseBody::Account(account_state(
-                state, machine, account,
+            Ok(ResponseBody::Profile(profile_state(
+                state, machine, profile,
             )))
         }
-        Request::AccountsChange(params) => {
-            let Some(mut account) = accounts
+        Request::ProfilesChange(params) => {
+            let Some(mut profile) = profiles
                 .iter()
-                .find(|account| account.id == params.account)
+                .find(|profile| profile.id == params.profile)
                 .cloned()
             else {
                 return Err(refused(
                     ErrorCode::NotFound,
-                    "The demo has no such account.",
+                    "The demo has no such profile.",
                 ));
             };
             if let Some(name) = &params.name {
-                account.name.clone_from(name);
+                profile.name.clone_from(name);
             }
             if let Some(credentials) = params.credentials {
-                account.credentials = credentials;
+                profile.credentials = credentials;
             }
-            Ok(ResponseBody::Account(account_state(
-                state, machine, account,
+            if params.program.is_some() {
+                profile.program.clone_from(&params.program);
+            }
+            Ok(ResponseBody::Profile(profile_state(
+                state, machine, profile,
             )))
+        }
+        Request::ProfilesModels(_) => Ok(ResponseBody::Models(sample::codex_models())),
+        // Checking the sign-ins again then finds the profile signed in.
+        Request::ProfilesSignIn(_) => Ok(ResponseBody::CodeSignIn {
+            url: "https://example.org/device".to_owned(),
+            code: "DEMO-1234".to_owned(),
+        }),
+        // The client profile's `claude` hangs once it signed in, so that its refresh fails.
+        Request::ProfilesRefreshUsage(params)
+            if machine == local::THIS && params.profile.get() == CLIENT_PROFILE =>
+        {
+            Err(refused(
+                ErrorCode::Timeout,
+                "claude did not answer within 15 seconds",
+            ))
+        }
+        Request::ProfilesRefreshUsage(params)
+            if profiles::billing(state, machine, params.profile) != Billing::Plan =>
+        {
+            Err(refused(
+                ErrorCode::Unsupported,
+                "Claude Code reports no plan usage for this login",
+            ))
         }
         _ => Ok(ResponseBody::Done),
     }
 }
 
-/// What `machine`'s daemon would change after an account request: its accounts, and on this
-/// computer the agents whose account signed in.
-fn apply_account_request(state: &mut AppState, machine: MachineId, request: &Request) {
+/// What `machine`'s daemon would change after a profile request: its profiles, and on this
+/// computer the agents whose profile signed in.
+fn apply_profile_request(state: &mut AppState, machine: MachineId, request: &Request) {
     match request {
-        Request::AccountsList if machine == local::THIS => {
-            let signed_in: Vec<AccountId> = local::this(state)
-                .accounts
+        Request::ProfilesList if machine == local::THIS => {
+            let signed_in: Vec<ProfileId> = local::this(state)
+                .profiles
                 .iter()
-                .filter(|account| {
-                    account_state(state, machine, (*account).clone()).sign_in == SignIn::SignedIn
+                .filter(|profile| {
+                    profile_state(state, machine, (*profile).clone()).sign_in == SignIn::SignedIn
                 })
-                .map(|account| account.id)
+                .map(|profile| profile.id)
                 .collect();
             for entry in state.agents.values_mut() {
                 let summary = &mut entry.summary;
                 if summary.sign_in_wait == SignInWait::Waiting
-                    && signed_in.contains(&summary.account)
+                    && signed_in.contains(&summary.profile)
                 {
                     summary.sign_in_wait = SignInWait::NotWaiting;
                     summary.status = AgentStatus::Idle;
                 }
             }
         }
-        Request::AccountsAdd(_) | Request::AccountsChange(_) => {
-            let Ok(ResponseBody::Account(added)) = account_answer(state, machine, request) else {
+        Request::ProfilesAdd(_) | Request::ProfilesChange(_) => {
+            let Ok(ResponseBody::Profile(added)) = profile_answer(state, machine, request) else {
                 return;
             };
-            let account = added.account;
+            let profile = added.profile;
             let Some(known) = state.machines.get_mut(machine) else {
                 return;
             };
-            match known.accounts.iter_mut().find(|kept| kept.id == account.id) {
-                Some(kept) => *kept = account,
-                None => known.accounts.push(account),
+            match known.profiles.iter_mut().find(|kept| kept.id == profile.id) {
+                Some(kept) => *kept = profile,
+                None => known.profiles.push(profile),
             }
         }
-        Request::AccountsRemove(params) => {
+        Request::ProfilesRemove(params) => {
             if let Some(known) = state.machines.get_mut(machine) {
                 known
-                    .accounts
-                    .retain(|account| account.id != params.account);
+                    .profiles
+                    .retain(|profile| profile.id != params.profile);
+            }
+        }
+        // Claude Code reads the plan again: its numbers stay, as just updated.
+        Request::ProfilesRefreshUsage(params) => {
+            let Some(known) = state.machines.get_mut(machine) else {
+                return;
+            };
+            let usage = if params.profile.is_default() {
+                Some(&mut known.plan_usage)
+            } else {
+                known.other_plan_usage.get_mut(&params.profile)
+            };
+            let Some(usage) = usage else {
+                return;
+            };
+            let now = Timestamp::from_system_time(SystemTime::now());
+            for window in usage.windows.values_mut() {
+                window.updated_at = now;
+            }
+        }
+        Request::ProfilesResetSpend(params) => {
+            let kept = state
+                .machines
+                .get_mut(machine)
+                .and_then(|known| known.sign_ins.states.get_mut(&params.profile));
+            if let Some(kept) = kept {
+                kept.spend = Some(ProfileSpend {
+                    spent: CostUsd::new(0.0),
+                    since: sample::at(SystemTime::now(), 0),
+                });
             }
         }
         _ => {}
@@ -4043,6 +3635,16 @@ fn work_plan_usage(now: SystemTime) -> PlanUsage {
             updated_at: Some(sample::at(now, 2 * 3600)),
         },
     );
+    usage
+}
+
+fn codex_plan_usage(now: SystemTime) -> PlanUsage {
+    let mut usage = sample::plan_usage(now);
+    for (window, utilization) in [(UsageWindow::FiveHour, 0.12), (UsageWindow::SevenDay, 0.31)] {
+        if let Some(used) = usage.windows.get_mut(&window) {
+            used.utilization = Some(utilization);
+        }
+    }
     usage
 }
 
@@ -4075,7 +3677,7 @@ fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
     let mut sessions: Vec<PastSession> = Vec::new();
     for (index, (folder, title)) in (1_u64..).zip(long_folders) {
         sessions.push(PastSession {
-            id: ClaudeSessionId::new(format!("demo-past-long-{index}")),
+            id: SessionId::new(format!("demo-past-long-{index}")),
             title: title.to_owned(),
             folder: sample::in_folder(PLATFORM_FOLDER, folder),
             last_activity: sample::at(now, index * 7 * 60),
@@ -4085,16 +3687,16 @@ fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
                 title.to_lowercase()
             )),
             // Every third one ran with the lab's API key.
-            account: AccountId::new(if index % 3 == 0 {
-                LAB_ACCOUNT
+            profile: ProfileId::new(if index % 3 == 0 {
+                LAB_PROFILE
             } else {
-                WORK_ACCOUNT
+                WORK_PROFILE
             }),
         });
     }
     sessions.extend([
         PastSession {
-            id: ClaudeSessionId::new("demo-past-1".to_owned()),
+            id: SessionId::new("demo-past-1".to_owned()),
             title: "Tokenizer speedup".to_owned(),
             folder: PathBuf::from(PARSER_FOLDER),
             last_activity: sample::at(now, 3 * 3600),
@@ -4103,16 +3705,16 @@ fn recent_sessions(now: SystemTime) -> Vec<PastSession> {
                 "Make the tokenizer faster on long expressions, without a new dependency."
                     .to_owned(),
             ),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         },
         PastSession {
-            id: ClaudeSessionId::new("demo-past-2".to_owned()),
+            id: SessionId::new("demo-past-2".to_owned()),
             title: "Error page redesign".to_owned(),
             folder: PathBuf::from("/home/dev/projects/docs-site"),
             last_activity: sample::at(now, 3 * 24 * 3600),
             turns: 22,
             first_prompt: Some("Redesign the error page so it says what to do next.".to_owned()),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         },
     ]);
     sessions
@@ -4125,12 +3727,12 @@ mod tests {
         CHANGELOG_HEADING_AFTER, CHANGELOG_HEADING_BEFORE, LIVE_PAGE_FIRST_ID, LIVE_TICK_FIRST_ID,
     };
     use cockpit_app::state::daemon_update::{DaemonUpdate, FailedUpdate};
-    use cockpit_app::state::{Dialog, HistoryState, WaitingKind};
+    use cockpit_app::state::{Dialog, HistoryState, WaitingKind, file_edits};
     use cockpit_protocol::{
         AgentParams, AnswerParams, ClaudeDefaultsParams, FileEdit, FoldersListParams,
-        HistoryParams, Mark, MarkParams, PendingId, PlanAnswer, PlanDecision, PromptDelivery,
-        PromptParams, ReadFileParams, RenameParams, TerminalOpenParams, TerminalParams,
-        TerminalSize, ToolCallStatus,
+        HistoryParams, IgnoredSearch, Mark, MarkParams, PathOrigin, PendingId, PlanAnswer,
+        PlanDecision, ProfileParams, PromptDelivery, PromptParams, ReadFileParams, RenameParams,
+        TerminalOpenParams, TerminalParams, TerminalSize, ToolCallStatus,
     };
 
     use super::*;
@@ -4141,7 +3743,7 @@ mod tests {
         let state = state(&label());
         let ask = |model: Option<&str>| {
             let request = Request::ClaudeDefaults(ClaudeDefaultsParams {
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 folder: PathBuf::from("/home/dev/projects/shop"),
                 model: model.map(str::to_owned),
             });
@@ -4328,25 +3930,26 @@ mod tests {
     }
 
     #[test]
-    fn this_computers_accounts_copy_to_the_demo_server() {
-        use cockpit_app::state::accounts::{self, AccountsPage, AccountsView};
+    fn this_computers_profiles_copy_to_the_demo_server() {
         use cockpit_app::state::pages::Page;
-        use cockpit_app::state::{Drafts, account_copy, apply_response};
+        use cockpit_app::state::profiles::{self, ProfilesPage, ProfilesView};
+        use cockpit_app::state::{Drafts, apply_response, profile_copy};
 
         let mut state = state(&label());
         let mut drafts = Drafts::default();
         state
             .ui
             .pages
-            .open(Page::Accounts(AccountsPage::List(AccountsView {
+            .open(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: local::THIS,
                 expanded: None,
                 machine_menu: false,
+                login: None,
             })));
-        account_copy::open(&mut state);
+        profile_copy::open(&mut state);
 
         // As the demo's connection runs each request.
-        for outgoing in account_copy::copy(&mut state) {
+        for outgoing in profile_copy::copy(&mut state) {
             let machine = outgoing.to;
             let result = answer_from(&state, machine, &outgoing.request);
             if result.is_ok() {
@@ -4362,7 +3965,7 @@ mod tests {
                 machine,
             );
         }
-        let names: Vec<String> = accounts::labels(&state, SERVER)
+        let names: Vec<String> = profiles::labels(&state, SERVER)
             .into_iter()
             .map(|label| label.name)
             .collect();
@@ -4373,8 +3976,89 @@ mod tests {
             .map(|note| note.text.as_str())
             .collect();
 
-        assert_eq!(names, ["Personal", "Work", "Lab", "Client"]);
+        assert_eq!(
+            names,
+            [
+                "Personal",
+                "Work",
+                "Lab",
+                "Client",
+                "Team API",
+                "ChatGPT",
+                "Local models"
+            ]
+        );
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn the_demos_plans_refresh_and_its_console_count_resets() {
+        use cockpit_app::state::profile_usage::{self, UsageRefresh};
+        use cockpit_app::state::{Outgoing, apply_response};
+
+        let mut state = state(&label());
+        let mut drafts = Drafts::default();
+        // As the demo's connection runs each request.
+        let mut run = |state: &mut AppState, sent: Vec<Outgoing>| {
+            for outgoing in sent {
+                let machine = outgoing.to;
+                let result = answer_from(state, machine, &outgoing.request);
+                if result.is_ok() {
+                    apply(state, machine, &outgoing.request);
+                }
+                let method = outgoing.request.method();
+                apply_response(
+                    state,
+                    &mut drafts,
+                    method,
+                    outgoing.purpose,
+                    result,
+                    machine,
+                );
+            }
+        };
+        let console = ProfileId::new(CONSOLE_PROFILE);
+        let client = ProfileId::new(CLIENT_PROFILE);
+        let list = profiles::list_request(&mut state, local::THIS);
+        run(&mut state, list.into_iter().collect());
+        let updated = |state: &AppState| {
+            profiles::plan_usage(state, local::THIS, ProfileId::DEFAULT)
+                .and_then(profiles::updated_at)
+        };
+        let before = updated(&state);
+        let spent_before = profiles::spend(&state, local::THIS, console).map(|spend| spend.spent);
+
+        let every_plan = profile_usage::refresh_every_plan(&mut state, local::THIS);
+        let refreshed: Vec<Request> = every_plan
+            .iter()
+            .map(|outgoing| outgoing.request.clone())
+            .collect();
+        run(&mut state, every_plan);
+        let client_refresh = profile_usage::refresh(&mut state, local::THIS, client);
+        run(&mut state, client_refresh);
+        run(&mut state, profile_usage::reset_spend(local::THIS, console));
+
+        assert_eq!(
+            refreshed,
+            [ProfileId::DEFAULT, ProfileId::new(CODEX_PROFILE)]
+                .map(|profile| Request::ProfilesRefreshUsage(ProfileParams { profile }))
+        );
+        assert!(updated(&state) > before);
+        assert_eq!(
+            profile_usage::refresh_state(&state, local::THIS, ProfileId::DEFAULT),
+            None
+        );
+        assert_eq!(
+            profile_usage::refresh_state(&state, local::THIS, client),
+            Some(&UsageRefresh::Failed(
+                "claude did not answer within 15 seconds".to_owned()
+            ))
+        );
+        assert_eq!(spent_before, Some(CostUsd::new(CONSOLE_SPENT)));
+        assert_eq!(
+            profiles::spend(&state, local::THIS, console).map(|spend| spend.spent),
+            Some(CostUsd::new(0.0))
+        );
     }
 
     #[test]
@@ -4441,7 +4125,7 @@ mod tests {
             panic!("expected the terminal's screen");
         };
         assert_eq!(offset, 0);
-        assert_eq!(BASE64.decode(data).unwrap(), TERMINAL_OUTPUT.as_bytes());
+        assert_eq!(BASE64.decode(data).unwrap(), TESTS_OUTPUT.as_bytes());
     }
 
     /// The card would keep its buttons disabled, its answer on its way, until the app restarts.
@@ -4595,8 +4279,13 @@ pub struct ParseError {
                 None,
                 None,
                 Some(WaitingKind::Approval),
-                // Its account waits for a sign-in: no answer is asked.
+                // Its profile waits for a sign-in: no answer is asked.
                 None,
+                // The two agents that run in Codex.
+                Some(WaitingKind::Approval),
+                None,
+                // The agent that runs in opencode.
+                Some(WaitingKind::Approval),
                 // The server's agents ask nothing.
                 None,
                 None,
@@ -4608,98 +4297,45 @@ pub struct ParseError {
         );
         let sign_in = state.agents.get(&AgentId::new(SIGN_IN_AGENT)).unwrap();
         assert_eq!(sign_in.summary.sign_in_wait, SignInWait::Waiting);
-        assert!(cockpit_app::state::accounts::sign_in_turn(sign_in).is_some());
+        assert!(cockpit_app::state::profiles::sign_in_turn(sign_in).is_some());
     }
 
     #[test]
-    fn folders_list_as_the_daemon_lists_them() {
-        let names = |path: &str| -> Vec<String> {
-            let Ok(ResponseBody::Directory(listing)) = list_dir(Path::new(path)) else {
-                panic!("{path} lists");
-            };
-            listing
-                .entries
-                .into_iter()
-                .map(|entry| entry.name)
-                .collect()
+    fn the_codex_agents_show_what_codex_has_and_no_more() {
+        use cockpit_app::state::{RelocateAction, blocks_view, model_menu, relocate, turn_end};
+
+        let mut state = state(&label());
+        let codex = AgentId::new(CODEX_AGENT);
+        let claude_code = AgentId::new(1);
+        let ask = |state: &mut AppState| {
+            model_menu::opened(state, local::THIS);
+            let asked = cockpit_app::state::needed_requests(state);
+            asked
+                .iter()
+                .filter(|outgoing| matches!(outgoing.request, Request::ProfilesModels(_)))
+                .count()
+        };
+        let shows = |state: &AppState, agent| {
+            (
+                relocate::offered(state, agent, RelocateAction::Fork),
+                blocks_view::has_block(state, agent, Block::Mcp),
+                turn_end::shows_cost(state, agent),
+                actions::has_commands(state, agent),
+            )
         };
 
+        assert_eq!(shows(&state, claude_code), (true, true, true, true));
+        assert_eq!(shows(&state, codex), (true, true, false, true));
+        state.ui.selected = Some(codex);
+        assert!(ask(&mut state) > 0, "Codex lists its models");
+        let entry = &state.agents[&codex];
         assert_eq!(
-            names(""),
-            [
-                ".git",
-                "benches",
-                "docs",
-                "examples",
-                "src",
-                "target",
-                "tests",
-                ".gitignore",
-                "AGENTS.md",
-                "Cargo.toml",
-                "CHANGELOG.md",
-                "LICENSE",
-                "README.md"
-            ]
+            profiles::harness(&state, local::THIS, entry.summary.profile),
+            HarnessKind::Codex
         );
-        assert_eq!(names(PARSER_COLUMNS_WORKTREE), ["crates", ".git"]);
-        assert_eq!(
-            names("/home/dev/projects"),
-            [
-                "calc-parser",
-                "calc-parser_benchmarks-for-large-inputs",
-                "calc-parser_GH42Q-report-the-column-of-every-unexpected-token",
-            ]
-        );
-        assert!(matches!(
-            list_dir(Path::new("/home/dev/elsewhere")),
-            Err(RequestError::Failed(body)) if body.code == ErrorCode::NotFound
-        ));
-        assert!(matches!(
-            find_files("LEX"),
-            ResponseBody::FileMatches { matches } if matches.len() == 1
-        ));
-    }
-
-    #[test]
-    fn names_are_looked_up_as_the_daemon_does() {
-        let read = |path: &str| read_file(Path::new(path), IgnoredSearch::Quick);
-        let position = sample::in_folder(PARSER_COLUMNS_WORKTREE, POSITION_FILE);
-        let lib = sample::in_folder(PARSER_FOLDER, LIB_FILE);
-
-        assert!(matches!(
-            read("position.rs"),
-            Ok(ResponseBody::File { path, .. }) if path == Some(position)
-        ));
-        assert!(
-            matches!(read("lib.rs"), Ok(ResponseBody::FileMatches { matches }) if matches.len() == 2)
-        );
-        assert!(matches!(
-            read("src/lib.rs"),
-            Ok(ResponseBody::File { path, .. }) if path == Some(lib)
-        ));
-        assert_eq!(
-            read("cache.rs").unwrap(),
-            ResponseBody::FileNotFound {
-                ignored: IgnoredSearched::Quick
-            }
-        );
-        assert_eq!(
-            read_file(Path::new("cache.rs"), IgnoredSearch::All).unwrap(),
-            ResponseBody::FileNotFound {
-                ignored: IgnoredSearched::All {
-                    files: DEMO_IGNORED_FILES
-                }
-            }
-        );
-        assert!(matches!(
-            read("/elsewhere/cache.rs"),
-            Err(RequestError::Failed(body)) if body.code == ErrorCode::NotFound
-        ));
-        assert!(matches!(
-            read("bench-notes.md"),
-            Ok(ResponseBody::File { ignored: true, .. })
-        ));
+        let has = |name: &str| entry.commands.iter().any(|command| command.name == name);
+        assert!(has("compact") && has("review"));
+        assert!(!has("model"), "Claude Code's own");
     }
 
     #[test]
@@ -4751,6 +4387,7 @@ pub struct ParseError {
             agent: entry.id(),
             path: PathBuf::from(ERROR_FILE),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         });
 
         let Ok(ResponseBody::File { text, edits, .. }) = answer(&state, &request) else {
@@ -4771,6 +4408,7 @@ pub struct ParseError {
             agent: AgentId::new(QUESTION_AGENT),
             path: PathBuf::from(CHANGELOG_FILE),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         });
 
         let Ok(ResponseBody::File { text, edits, .. }) = answer(&state, &request) else {
@@ -4781,7 +4419,11 @@ pub struct ParseError {
         assert_eq!(edits.len(), 1);
         assert_eq!(
             file_edits::original_text(&text, &edits),
-            Some(CHANGELOG_TEXT.replacen(CHANGELOG_HEADING_AFTER, CHANGELOG_HEADING_BEFORE, 1))
+            Some(files::CHANGELOG_TEXT.replacen(
+                CHANGELOG_HEADING_AFTER,
+                CHANGELOG_HEADING_BEFORE,
+                1
+            ))
         );
     }
 
@@ -4805,7 +4447,7 @@ pub struct ParseError {
             [
                 "Migrate the invoices",
                 "Find the slow invoice query",
-                "Renew the staging certificates",
+                "Watch the invoice errors",
                 "Deps update",
                 "Deps update",
             ]
@@ -4822,7 +4464,7 @@ pub struct ParseError {
             .iter()
             .zip(DEMO_QUOTES)
             .map(|(quote, demo)| {
-                let anchor = quote.passage.anchor;
+                let anchor = quote.passage.anchor.chat().unwrap();
                 let quoted = demo.answer.get(
                     anchor.start.byte_offset(demo.answer)..anchor.end.byte_offset(demo.answer),
                 );
@@ -4846,7 +4488,7 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_server_answers_with_its_own_sessions_folders_accounts_and_no_files() {
+    fn the_server_answers_with_its_own_sessions_folders_profiles_and_no_files() {
         let state = state(&label());
         let ask = |request: Request| answer_from(&state, SERVER, &request);
         let agent = SERVER.app_agent(AgentId::new(1));
@@ -4855,11 +4497,12 @@ pub struct ParseError {
         let folders = ask(Request::FoldersList(FoldersListParams {
             path: PathBuf::from("/home/dev/"),
         }));
-        let accounts = ask(Request::AccountsList);
+        let profiles = ask(Request::ProfilesList);
         let file = ask(Request::AgentReadFile(ReadFileParams {
             agent,
             path: PathBuf::from(SERVER_FOLDER).join("README.md"),
             ignored: IgnoredSearch::Quick,
+            origin: PathOrigin::Text,
         }));
 
         assert!(
@@ -4874,10 +4517,10 @@ pub struct ParseError {
             .map(|entry| entry.name)
             .collect();
         assert_eq!(names, ["services"]);
-        let Ok(ResponseBody::Accounts { accounts, .. }) = accounts else {
-            panic!("the accounts, not {accounts:?}");
+        let Ok(ResponseBody::Profiles { profiles, .. }) = profiles else {
+            panic!("the profiles, not {profiles:?}");
         };
-        assert_eq!(accounts.len(), 1);
+        assert_eq!(profiles.len(), 1);
         assert!(file.is_err());
     }
 
@@ -4923,7 +4566,7 @@ pub struct ParseError {
     fn no_two_agents_share_a_session() {
         let state = state(&label());
 
-        let sessions: BTreeSet<&ClaudeSessionId> = state
+        let sessions: BTreeSet<&SessionId> = state
             .agents
             .values()
             .filter_map(|entry| entry.summary.session.as_ref())
@@ -5132,7 +4775,7 @@ pub struct ParseError {
         };
         let names: Vec<&str> = Scene::VARIANTS.iter().map(|&scene| scene.into()).collect();
 
-        assert_eq!(names, ["main", "machines", "update"]);
+        assert_eq!(names, ["main", "machines", "machine_list", "tasks"]);
         assert_eq!(scene(&[DEMO_FLAG, SHOWCASE_FLAG]), Some(Scene::Main));
         assert_eq!(
             scene(&[DEMO_FLAG, SHOWCASE_FLAG, "machines"]),
@@ -5151,7 +4794,7 @@ pub struct ParseError {
     fn the_main_scene_groups_by_project_then_machine_and_shows_a_terminal() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Main);
+        showcase(&mut state, &mut Drafts::default(), Scene::Main);
 
         let agent = AgentId::new(TERMINAL_AGENT);
         assert_eq!(state.ui.selected, Some(agent));
@@ -5194,7 +4837,7 @@ pub struct ParseError {
     fn the_machines_scene_shows_the_question_agent_with_its_files_and_the_load() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Machines);
+        showcase(&mut state, &mut Drafts::default(), Scene::Machines);
 
         let agent = AgentId::new(QUESTION_AGENT);
         assert_eq!(state.ui.selected, Some(agent));
@@ -5216,21 +4859,40 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_update_scene_shows_gpu_box_restarting_a_daemon_it_received_and_checked() {
+    fn the_machine_list_scene_opens_the_machines_page_with_a_source_of_four_machines() {
+        use cockpit_app::state::machine_sources;
+        use cockpit_app::state::pages::PageKey;
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Update);
+        showcase(&mut state, &mut Drafts::default(), Scene::MachineList);
 
-        assert_eq!(daemon_update::shown(&state), Some(GPU_SERVER));
-        let Some(DaemonUpdate::Running(progress)) = state
-            .machines
-            .get(GPU_SERVER)
-            .and_then(|server| server.update.as_ref())
-        else {
-            panic!("expected gpu-box's update under way");
+        assert!(state.ui.pages.contains(&PageKey::Machines));
+        let cards = machine_sources::cards(&state);
+        let [card] = cards.as_slice() else {
+            panic!("expected one source, got {cards:?}");
         };
-        assert_eq!(progress.step, UpdateStep::Restart);
-        assert_eq!(progress.sent, Some(all_sent()));
+        assert_eq!(
+            (card.machines.len(), card.connected, card.not_running),
+            (4, 3, 1)
+        );
+        assert!(card.listed_at.is_some(), "the source says when it listed");
+    }
+
+    #[test]
+    fn the_tasks_scene_shows_the_agent_a_task_sends_to_its_page_and_the_scheduled_list() {
+        use cockpit_app::state::pages::{PageKey, TaskTab};
+        let mut state = state(&label());
+
+        showcase(&mut state, &mut Drafts::default(), Scene::Tasks);
+
+        let agent = SERVER.app_agent(AgentId::new(tasks::TRIAGE_AGENT));
+        assert_eq!(state.ui.selected, Some(agent));
+        assert_eq!(state.ui.popover, Some(Popover::Scheduled));
+        let key = TaskKey {
+            machine: SERVER,
+            task: TaskId::new(tasks::TRIAGE_TASK),
+        };
+        assert!(state.ui.pages.contains(&PageKey::Task(TaskTab::Saved(key))));
     }
 
     /// `PathBuf::join` writes a backslash on Windows, and a folder written so matches none of
@@ -5239,7 +4901,7 @@ pub struct ParseError {
     fn the_machines_scene_opens_its_folders_by_their_unix_paths() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Machines);
+        showcase(&mut state, &mut Drafts::default(), Scene::Machines);
 
         let mut expanded: Vec<String> = state.agents[&AgentId::new(QUESTION_AGENT)]
             .tree
@@ -5255,10 +4917,10 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_showcase_waits_on_one_agent_per_machine_with_two_accounts() {
+    fn the_showcase_waits_on_one_agent_per_machine_with_two_profiles() {
         let mut state = state(&label());
 
-        showcase(&mut state, Scene::Machines);
+        showcase(&mut state, &mut Drafts::default(), Scene::Machines);
 
         let waiting_on = |machine: MachineId| {
             state
@@ -5274,7 +4936,7 @@ pub struct ParseError {
                 .title
                 .starts_with(|character: char| character.is_alphanumeric())
         });
-        let no_two_sessions: BTreeSet<&ClaudeSessionId> = state
+        let no_two_sessions: BTreeSet<&SessionId> = state
             .agents
             .values()
             .filter_map(|entry| entry.summary.session.as_ref())
@@ -5282,7 +4944,7 @@ pub struct ParseError {
         assert_eq!(waiting_on(local::THIS), 1);
         assert_eq!(waiting_on(SERVER), 1);
         assert_eq!(state.machines.len(), 3);
-        assert_eq!(local::this(&state).accounts.len(), 2);
+        assert_eq!(local::this(&state).profiles.len(), 2);
         assert!(titles_start_with_a_letter);
         assert_eq!(no_two_sessions.len(), state.agents.len());
         assert!(

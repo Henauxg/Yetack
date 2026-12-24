@@ -17,7 +17,7 @@ mod session;
 mod test_daemon;
 mod transport;
 
-pub use connection::{Connection, Welcome};
+pub use connection::{Connection, LiveOutput, Welcome};
 pub use error::{CloseError, ConnectError, RequestError};
 #[cfg(feature = "russh")]
 pub use in_process_ssh::{

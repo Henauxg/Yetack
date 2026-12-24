@@ -6,17 +6,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_protocol::{
-    Account, AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState,
-    BackgroundTask, BackgroundTaskStatus, BuildCommit, ClaudeSessionId, DaemonId, FileEdit,
-    FoundFile, IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PendingId,
-    PlanUsage, ReleaseVersion, ScheduledPrompt, Seq, SessionSearchId, SessionUse, Settings,
-    SlashCommand, Timestamp, ToolCallStatus, TranscriptItem, WaitingPrompt, list_order,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, BackgroundTask,
+    BackgroundTaskStatus, BuildCommit, DaemonId, FileEdit, FoundFile, HarnessInfo, HarnessKind,
+    IgnoredSearch, IgnoredSearched, Image, ItemBody, ItemId, PastSession, PathOrigin, PendingId,
+    PlanUsage, Profile, ProfileId, ReleaseVersion, ScheduledPrompt, Seq, SessionId,
+    SessionSearchId, SessionUse, Settings, SlashCommand, Timestamp, ToolCallStatus, TranscriptItem,
+    WaitingPrompt, list_order,
 };
 
-use super::accounts::SignIns;
 use super::chat_images::KeptImage;
 use super::claude_command::ClaudeCommandToSend;
 use super::claude_defaults::KnownDefaults;
+use super::code_sign_in::CodeSignIns;
 use super::daemon_probe::DaemonProbe;
 use super::daemon_start::DaemonStart;
 use super::daemon_update::DaemonUpdate;
@@ -24,11 +25,15 @@ use super::details_updates::EarlyUpdate;
 use super::file_tree::FileTree;
 use super::git::AgentGit;
 use super::grouping::GroupKey;
+use super::harnesses::{InstalledHarnesses, PublishedVersions};
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
-use super::move_progress::{FailedRun, LocalRun};
+use super::model_menu::KnownModels;
+use super::move_progress::{FailedRun, LocalRun, WentOn};
 use super::page_copy::PageCopies;
 use super::past_sessions::{ConversationSearch, OlderSessions, SessionCounts};
+use super::profile_usage::UsageRefresh;
+use super::profiles::SignIns;
 use super::relocate::FormId;
 use super::resume::Resume;
 use super::sending::Sending;
@@ -41,13 +46,21 @@ use super::transfer::{RunId, TransferRun};
 use super::ui_state::{Popover, SelectionRule, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
-use super::{file_edits, grouping, machine_status, projects};
+use super::{file_edits, grouping, machine_status, past_sessions, projects, tool_shape};
 use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
 use crate::machine_config::MachineConfig;
 use crate::path_style::PathStyle;
 use crate::prefs::{GroupBy, NotificationLevel, Prefs};
+
+/// What is on its way to the daemon for a card that waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentAnswer {
+    Answer,
+    /// The refusal of a whole question.
+    Decline,
+}
 
 /// Data the app asks the daemon for when it needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -211,8 +224,8 @@ pub enum ConnectionState {
 pub struct RecentFolder {
     pub folder: PathBuf,
     pub used: Timestamp,
-    /// The account of the last agent or past session there.
-    pub account: AccountId,
+    /// The profile of the last agent or past session there.
+    pub profile: ProfileId,
 }
 
 /// When the file view read its shown file, and what reading it again changed. Reading it again
@@ -224,6 +237,9 @@ pub struct FileFreshness {
     pub reread: Reread,
     /// The last read again that changed the text.
     pub update: Option<FileUpdate>,
+    /// How the last read named the file: as a name to look up, or as a file the agent changed,
+    /// which the daemon looks for only where the agent may have moved it.
+    pub origin: PathOrigin,
 }
 
 /// Whether the shown file is to be read again.
@@ -248,9 +264,9 @@ pub struct FileUpdate {
     pub lines: BTreeSet<u32>,
 }
 
-/// How long a request's card stays once answered, shrinking: at least the stylesheet's
-/// `--motion-out`.
-pub const CARD_EXIT: Duration = Duration::from_millis(120);
+/// How long a request's card stays once answered, shrinking: at least the `--motion-out` of both
+/// apps' style sheets.
+pub const CARD_EXIT: Duration = Duration::from_millis(160);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentEntry {
@@ -288,7 +304,9 @@ pub struct AgentEntry {
     pub sent_again: Option<ItemId>,
     /// The cards whose answer the app sent, until the daemon refuses it or its update closes the
     /// card: a second Enter, key or click meanwhile sends nothing, and the card shows that it went.
-    pub answers_sent: BTreeSet<PendingId>,
+    pub answers_sent: BTreeMap<PendingId, SentAnswer>,
+    /// Why the daemon refused the last answer to a question that still waits, for its card to say.
+    pub answers_refused: BTreeMap<PendingId, String>,
     /// The requests answered while the app showed them, and when: their card stays for its exit
     /// animation (`CARD_EXIT`), so the chat does not jump.
     pub cards_leaving: BTreeMap<ItemId, Instant>,
@@ -345,7 +363,7 @@ pub enum Arrival {
     Replayed,
 }
 
-/// What holds a message Claude has: Claude reads it at its next step, once these end.
+/// What holds a message the agent has: it reads the message at its next step, once these end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageHold {
     /// An approval, a question or a plan waits for the user's answer.
@@ -358,8 +376,8 @@ pub enum MessageHold {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockingCall {
     pub item: ItemId,
-    /// Claude Code's tool name, such as `Bash`.
-    pub tool: String,
+    /// Its name as the chat says it, such as `Bash`.
+    pub name: String,
     /// When the app saw it start, `None` for a call already running when the app connected.
     pub since: Option<Instant>,
     /// The step's other running calls.
@@ -368,7 +386,7 @@ pub struct BlockingCall {
 
 /// The agent's own session. `None` for a fork that has not started its own yet: its summary names
 /// the session it copies, which another agent may hold.
-pub fn own_session(summary: &AgentSummary) -> Option<&ClaudeSessionId> {
+pub fn own_session(summary: &AgentSummary) -> Option<&SessionId> {
     match summary.session_use {
         SessionUse::Own => summary.session.as_ref(),
         SessionUse::Fork => None,
@@ -376,8 +394,12 @@ pub fn own_session(summary: &AgentSummary) -> Option<&ClaudeSessionId> {
 }
 
 impl AgentEntry {
-    /// What Claude's next step waits for, `None` when nothing does.
+    /// What the agent's next step waits for, `None` when nothing does. Codex reads a message
+    /// without waiting for its next step, and an ACP agent once its turn ended.
     pub fn message_hold(&self) -> Option<MessageHold> {
+        if self.summary.harness != HarnessKind::ClaudeCode {
+            return None;
+        }
         let running: Vec<_> = self.transcript.running_calls().collect();
         let calls: Vec<ItemId> = running.iter().map(|(item, _)| *item).collect();
         if let Some(waiting) = self.transcript.waiting_in_step(&calls) {
@@ -386,7 +408,7 @@ impl AgentEntry {
         let (others, (item, call)) = (running.len().checked_sub(1)?, running.last()?);
         Some(MessageHold::Calls(BlockingCall {
             item: *item,
-            tool: call.tool.clone(),
+            name: tool_shape::call_name(call),
             since: self.calls_running_since.get(item).copied(),
             others,
         }))
@@ -455,7 +477,8 @@ impl AgentEntry {
             terminals: AgentTerminals::default(),
             turn_started: None,
             sent_again: None,
-            answers_sent: BTreeSet::new(),
+            answers_sent: BTreeMap::new(),
+            answers_refused: BTreeMap::new(),
             cards_leaving: BTreeMap::new(),
             held_finish: None,
             images: VecDeque::new(),
@@ -515,6 +538,13 @@ impl AgentEntry {
         self.cards_leaving.keys().copied().collect()
     }
 
+    /// Drops the cards whose exit animation has ended.
+    pub fn drop_cards_left(&mut self) {
+        let now = Instant::now();
+        self.cards_leaving
+            .retain(|_, answered| now.duration_since(*answered) < CARD_EXIT);
+    }
+
     /// The daemon's start of the running turn, else the app's own record of it.
     pub fn turn_start(&self) -> Option<TurnStart> {
         self.summary
@@ -561,6 +591,9 @@ pub struct MachineState {
     pub agent_tools: bool,
     /// The daemon's id, which its welcome gives. `None` until the first connection.
     pub daemon_id: Option<DaemonId>,
+    /// The harnesses the daemon runs agents in, with what the app may offer for each, as its
+    /// last welcome said. Empty until the first connection.
+    pub harnesses: Vec<HarnessInfo>,
     /// How the daemon runs `claude`, from its welcome and its changes. `None` when unset, and
     /// from a daemon older than the Claude command.
     pub claude_command: Option<String>,
@@ -569,26 +602,31 @@ pub struct MachineState {
     /// The number of the user's last change of the Claude command. A lost request goes again
     /// only when it carries it.
     pub claude_command_change: u32,
+    /// The daemon user's home folder, from its welcome, from which a folder field expands a
+    /// typed `~`. `None` until it connects, and from a daemon that does not say.
+    pub home: Option<PathBuf>,
     /// The terminals of this machine that belong to none of its agents, and its shells.
     pub terminals: MachineTerminals,
-    /// The default account's plan usage.
+    /// The default profile's plan usage.
     pub plan_usage: PlanUsage,
     pub settings: Settings,
-    /// The daemon's Claude accounts, the default one first. Empty from a daemon that predates
-    /// accounts.
-    pub accounts: Vec<Account>,
-    /// The plan usage of each account other than the default one.
-    pub other_plan_usage: BTreeMap<AccountId, PlanUsage>,
-    /// What `accounts.list` last answered: whether each account is signed in, and how.
+    /// The daemon's profiles, the default one first. Empty from a daemon that predates
+    /// profiles.
+    pub profiles: Vec<Profile>,
+    /// The plan usage of each profile other than the default one.
+    pub other_plan_usage: BTreeMap<ProfileId, PlanUsage>,
+    /// What `profiles.list` last answered: whether each profile is signed in, and how.
     pub sign_ins: SignIns,
-    /// Past Claude sessions, for the new agent page: the newest of every account, then the
-    /// older ones "Show older sessions" brought.
+    /// The refreshes of a plan's usage the user asked for, on their way or failed, by profile.
+    pub usage_refreshes: BTreeMap<ProfileId, UsageRefresh>,
+    /// Past sessions, for the new agent page: the newest of every Claude Code profile, then the
+    /// ones "Show older sessions" and the programs that keep their own brought.
     pub sessions: Loadable<Vec<PastSession>>,
-    /// Each account's count of sessions, which `sessions.list` gives. `None` from a daemon older
+    /// Each profile's count of sessions, which `sessions.list` gives. `None` from a daemon older
     /// than the search inside the conversations, the lookup by id and `sessions.older`.
     pub session_counts: Option<SessionCounts>,
-    /// `sessions.older` of each account that is loading a page or failed to: absent is idle.
-    pub older_sessions: BTreeMap<AccountId, OlderSessions>,
+    /// `sessions.older` of each profile that is loading a page or failed to: absent is idle.
+    pub older_sessions: BTreeMap<ProfileId, OlderSessions>,
     /// The last search inside the conversations: one at a time per machine, as the daemon runs one
     /// per connection.
     pub session_search: Option<ConversationSearch>,
@@ -598,6 +636,9 @@ pub struct MachineState {
     pub folders_unknown: bool,
     /// What Claude Code gives a new agent, for the new agent page.
     pub claude_defaults: KnownDefaults,
+    /// The models of the profiles whose program lists them.
+    pub models: KnownModels,
+    pub code_sign_ins: CodeSignIns,
     /// How the daemon stands against this app, when it does not run this app's build: from the
     /// protocol of a refusal, or from the build a connection told.
     pub version_gap: Option<VersionGap>,
@@ -640,6 +681,8 @@ pub struct MachineState {
     pub boot_offer: Option<InstallReport>,
     /// The daemon's scheduled tasks, from `tasks.list` and `TasksChanged` messages.
     pub tasks: TaskListing,
+    /// The programs the machine runs agents in, from `machine.harnesses`.
+    pub installed_harnesses: InstalledHarnesses,
 }
 
 impl MachineState {
@@ -655,15 +698,18 @@ impl MachineState {
             caught_up: false,
             agent_tools: false,
             daemon_id: None,
+            harnesses: Vec::new(),
             claude_command: None,
             claude_command_to_send: None,
             claude_command_change: 0,
+            home: None,
             terminals: MachineTerminals::default(),
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
-            accounts: Vec::new(),
+            profiles: Vec::new(),
             other_plan_usage: BTreeMap::new(),
             sign_ins: SignIns::default(),
+            usage_refreshes: BTreeMap::new(),
             sessions: Loadable::NotRequested,
             session_counts: None,
             older_sessions: BTreeMap::new(),
@@ -671,6 +717,8 @@ impl MachineState {
             next_search: SessionSearchId::new(1),
             folders_unknown: false,
             claude_defaults: KnownDefaults::default(),
+            models: KnownModels::default(),
+            code_sign_ins: CodeSignIns::default(),
             version_gap: None,
             update_plan: None,
             daemon_probe: DaemonProbe::Unknown,
@@ -684,6 +732,7 @@ impl MachineState {
             start: DaemonStart::default(),
             boot_offer: None,
             tasks: TaskListing::NotAsked,
+            installed_harnesses: InstalledHarnesses::default(),
         }
     }
 
@@ -798,6 +847,8 @@ pub struct AppState {
     pub config_notifications: NotificationLevel,
     /// This app's release and commit, which the daemons' builds compare with.
     pub app_build: ProgramBuild,
+    /// The newest version of each program agents run in, which the app looks for once a day.
+    pub published: PublishedVersions,
     /// The copies of server pages whose files the daemons are reading, for "Open in browser".
     pub page_copies: PageCopies,
     /// The conversation on its way to another machine.
@@ -806,6 +857,8 @@ pub struct AppState {
     pub local_moves: Vec<LocalRun>,
     /// The forks and moves that failed once a step had started, until dismissed.
     pub failed_moves: Vec<FailedRun>,
+    /// The last conversation that the app went on showing in another agent.
+    pub went_on: Option<WentOn>,
     /// The next transfer's number.
     pub(super) next_transfer: RunId,
     /// The number of the next page that forks or moves a conversation.
@@ -842,10 +895,12 @@ impl AppState {
             prefs: Prefs::default(),
             config_notifications: NotificationLevel::All,
             app_build: ProgramBuild::this_program(),
+            published: PublishedVersions::default(),
             page_copies: PageCopies::default(),
             transfer: None,
             local_moves: Vec::new(),
             failed_moves: Vec::new(),
+            went_on: None,
             next_transfer: RunId::default(),
             next_relocate: FormId::default(),
         }
@@ -1068,7 +1123,7 @@ impl AppState {
             .map(|entry| &entry.summary)
     }
 
-    /// Folders where agents ran on `machine`, with their last use and the account of that use,
+    /// Folders where agents ran on `machine`, with their last use and the profile of that use,
     /// most recent first, for the new agent page. One folder written two ways, as `C:\Work` and
     /// `c:/work`, shows once.
     pub fn recent_folders(&self, machine: MachineId) -> Vec<RecentFolder> {
@@ -1079,7 +1134,7 @@ impl AppState {
             .filter(|entry| MachineId::of(entry.id()) == machine)
             .map(|entry| {
                 let summary = &entry.summary;
-                (&summary.folder, summary.started_at, summary.account)
+                (&summary.folder, summary.started_at, summary.profile)
             });
         let session_uses = self
             .machines
@@ -1087,8 +1142,11 @@ impl AppState {
             .into_iter()
             .flat_map(|known| known.sessions.loaded())
             .flatten()
-            .map(|session: &PastSession| (&session.folder, session.last_activity, session.account));
-        for (folder, moment, account) in agent_uses.chain(session_uses) {
+            .filter_map(|session: &PastSession| {
+                let used = past_sessions::last_used(session)?;
+                Some((&session.folder, used, session.profile))
+            });
+        for (folder, moment, profile) in agent_uses.chain(session_uses) {
             let raw = folder.to_string_lossy();
             let style = PathStyle::of_text(&raw);
             let text = style.shown(&raw);
@@ -1098,13 +1156,13 @@ impl AppState {
             match seen {
                 Some(seen) if moment > seen.used => {
                     seen.used = moment;
-                    seen.account = account;
+                    seen.profile = profile;
                 }
                 Some(_) => {}
                 None => uses.push(RecentFolder {
                     folder: PathBuf::from(text.as_ref()),
                     used: moment,
-                    account,
+                    profile,
                 }),
             }
         }
@@ -1121,12 +1179,12 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
+        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, BackgroundTaskId,
         BackgroundTaskKind, Mark, PendingId,
     };
 
     use super::*;
-    use crate::state::fixtures::{MACHINE, ids, placed, state_with, summary};
+    use crate::state::fixtures::{MACHINE, ids, placed, state_with, summary, the_machine_mut};
 
     const CALL: u32 = 4;
 
@@ -1137,6 +1195,7 @@ mod tests {
             body: ItemBody::ToolCall(cockpit_protocol::ToolCall {
                 tool: "Bash".to_owned(),
                 summary: "cargo build".to_owned(),
+                kind: None,
                 input: serde_json::Value::Null,
                 status,
                 output: None,
@@ -1159,6 +1218,8 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: Some(ItemId::new(CALL)),
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         }
     }
@@ -1166,7 +1227,7 @@ mod tests {
     #[test]
     fn an_app_without_a_machine_makes_none_up() {
         use crate::state::pages::PageKey;
-        use crate::state::{Drafts, accounts, actions};
+        use crate::state::{Drafts, actions, profiles};
 
         let mut state = AppState::new();
         actions::open_new_agent(&mut state, &mut Drafts::default());
@@ -1174,8 +1235,8 @@ mod tests {
         assert_eq!(state.machines.first(), None);
         assert_eq!(state.selected_machine(), None);
         assert!(state.selected_machine_state().is_none());
-        assert!(!accounts::shows_labels(&state, MachineId::new(0)));
-        assert!(accounts::ordered_ids(&state, MachineId::new(0)).is_empty());
+        assert!(!profiles::shows_labels(&state, MachineId::new(0)));
+        assert!(profiles::ordered_ids(&state, MachineId::new(0)).is_empty());
         assert!(
             state.ui.pages.dock_of(&PageKey::NewAgent).is_none(),
             "no machine can start an agent"
@@ -1213,11 +1274,14 @@ mod tests {
             entry.message_hold(),
             Some(MessageHold::Calls(BlockingCall {
                 item: ItemId::new(CALL),
-                tool: "Bash".to_owned(),
+                name: "Bash".to_owned(),
                 since: Some(start),
                 others: 0,
             }))
         );
+        entry.summary.harness = HarnessKind::Codex;
+        assert_eq!(entry.message_hold(), None, "Codex reads it at once");
+        entry.summary.harness = HarnessKind::ClaudeCode;
         assert_eq!(
             entry.call_task(ItemId::new(CALL)).map(|task| task.status),
             Some(BackgroundTaskStatus::Running)
@@ -1302,6 +1366,7 @@ mod tests {
         let allow = ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         };
         let answer = approval_of_the_call(AnswerState::Answered(allow));
         entry.note_call(&answer, answered);
@@ -1525,6 +1590,38 @@ mod tests {
         assert_eq!(
             folders,
             [PathBuf::from("/work/shared"), PathBuf::from("/work/other")]
+        );
+    }
+
+    /// A program that keeps its own sessions may give no date.
+    #[test]
+    fn a_session_without_a_date_brings_no_recent_folder() {
+        let mut agent = summary(1, AgentStatus::Idle);
+        agent.folder = PathBuf::from("/work/shared");
+        let mut state = state_with(vec![agent]);
+        let session = |folder: &str, last_activity: u64| PastSession {
+            id: SessionId::new(format!("session of {folder}")),
+            title: "Fix the lexer".to_owned(),
+            folder: folder.into(),
+            last_activity: Timestamp::from_unix_millis(last_activity),
+            turns: 0,
+            first_prompt: None,
+            profile: ProfileId::DEFAULT,
+        };
+        the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![
+            session("/work/undated", 0),
+            session("/work/dated", 5_000_000_000_000),
+        ]);
+
+        let folders: Vec<PathBuf> = state
+            .recent_folders(MACHINE)
+            .into_iter()
+            .map(|recent| recent.folder)
+            .collect();
+
+        assert_eq!(
+            folders,
+            [PathBuf::from("/work/dated"), PathBuf::from("/work/shared")]
         );
     }
 

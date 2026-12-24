@@ -6,8 +6,9 @@
 //! that every client shows it in that agent's dock.
 //!
 //! Their output does not go out as events: events are numbered, logged and replayed, and a shell
-//! can write megabytes a second. A [`TerminalUpdate`] goes to every client as it comes, and a
-//! client that missed some asks `terminal.attach` for the output the daemon keeps.
+//! can write megabytes a second. A [`TerminalUpdate`] goes to every client as it comes. A client
+//! may ask to get the output of only the terminals it attached to. One that missed some asks
+//! `terminal.attach` for the output the daemon keeps.
 //!
 //! The user can share a terminal with its agent, whose `claude` then reads its text through the
 //! daemon's MCP server (`yetack mcp`): `terminal.list_shared` and `terminal.read_text`.
@@ -154,6 +155,12 @@ pub struct TerminalInputParams {
     pub terminal: TerminalId,
     /// What the user typed, as the terminal encodes it: text and escape sequences.
     pub data: String,
+    /// Whether the client's terminal wrote `data` by itself, to answer a query of the shell's
+    /// such as where the cursor is. Every client that shows the terminal answers, and the shell
+    /// gets the answers of the one that leads it. An older client does not tell them from what
+    /// the user typed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

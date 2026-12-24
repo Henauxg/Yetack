@@ -4,7 +4,6 @@
 //! `yetack serve`. [`InAppDaemon`] runs it inside the desktop app, for clients in the
 //! same process.
 
-mod accounts;
 mod agent_tools;
 mod blocking;
 mod browse;
@@ -12,12 +11,14 @@ mod daemon;
 mod daemon_config;
 mod error_chain;
 mod git;
+mod harness;
 mod hub;
 mod in_app_daemon;
 mod lock_holder;
 mod machine_load;
 mod mcp_remove;
 mod process;
+mod profiles;
 mod project_memory;
 mod read_file;
 mod repository;
@@ -39,9 +40,8 @@ mod windows_files;
 #[cfg(any(windows, test))]
 mod windows_path;
 
-pub use accounts::{API_KEY_ENV, AUTH_TOKEN_ENV, ENVIRONMENT_CREDENTIALS_ENV};
 pub use agent_tools::{
-    AGENT_ENV, LIST_TERMINALS_TOOL, MCP_SERVER_NAME, MCP_SUBCOMMAND, McpCommand, READ_TERMINAL_TOOL,
+    AGENT_ENV, LIST_TERMINALS_TOOL, MCP_SUBCOMMAND, McpCommand, READ_TERMINAL_TOOL,
 };
 pub use daemon_config::{
     CLAUDE_CONFIG_DIR_ENV, CLAUDE_PROGRAM_ENV, ClaudeConfigSource, DaemonConfig, HOME_ENV,
@@ -54,6 +54,7 @@ pub use lock_holder::{
     stop_lock_holder,
 };
 pub use process::ProcessError;
+pub use profiles::{API_KEY_ENV, AUTH_TOKEN_ENV, ENVIRONMENT_CREDENTIALS_ENV};
 pub use scheduled_jobs::may_hold_scheduled_job;
 pub use serve::{START_TASK, ServeError};
 #[cfg(unix)]

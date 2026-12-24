@@ -13,8 +13,8 @@ use cockpit_client::Transport;
 use cockpit_daemon::MCP_SUBCOMMAND;
 use cockpit_daemon::{HOME_ENV, STATE_DIR_FLAG};
 use cockpit_protocol::{
-    AccountId, AgentId, Effort, PendingId, PermissionMode, PlanDecision, RELEASE_VERSION,
-    build_commit, version_text,
+    AgentId, ClaudeCommandLine, Effort, FolderVariable, HarnessKind, NotAVariable, PendingId,
+    PermissionMode, PlanDecision, ProfileId, RELEASE_VERSION, build_commit, version_text,
 };
 
 pub(crate) use cockpit_protocol::PROGRAM;
@@ -30,7 +30,7 @@ static VERSION: LazyLock<String> =
 #[command(
     name = PROGRAM,
     version = VERSION.as_str(),
-    about = "Run Claude Code agents in a daemon, and steer them"
+    about = "Run Claude Code and Codex agents in a daemon, and steer them"
 )]
 pub(crate) struct Cli {
     #[command(flatten)]
@@ -65,7 +65,7 @@ pub(crate) enum Command {
     #[command(name = BRIDGE_SUBCOMMAND)]
     Bridge,
     /// Serve an agent's MCP server over stdin and stdout, which lets it read the terminals the user
-    /// shares with it. The daemon starts it for each agent's claude, with YETACK_AGENT set
+    /// shares with it. The daemon starts it for each agent, with YETACK_AGENT set
     #[cfg(unix)]
     #[command(name = MCP_SUBCOMMAND)]
     Mcp,
@@ -84,11 +84,12 @@ pub(crate) enum Command {
         mode: Option<ModeArg>,
         #[arg(long, value_enum)]
         effort: Option<EffortArg>,
-        /// The id of the Claude account to run with [default: the default account, 0]
-        #[arg(long, value_parser = account_id)]
-        account: Option<AccountId>,
+        /// The id of the profile to run with [default: the default profile, 0]
+        #[arg(long, alias = "account", value_parser = profile_id)]
+        profile: Option<ProfileId>,
     },
-    /// Send a prompt; `-` reads it from stdin. A working agent reads it at its next step
+    /// Send a prompt; `-` reads it from stdin. A working agent reads it at its next step, or at
+    /// once in Codex
     Prompt {
         #[arg(value_parser = agent_id)]
         agent: AgentId,
@@ -122,18 +123,17 @@ pub(crate) enum Command {
         #[arg(value_parser = agent_id)]
         agent: AgentId,
     },
-    /// End an agent's claude process
+    /// End an agent's process
     Stop {
         #[arg(value_parser = agent_id)]
         agent: AgentId,
     },
-    /// End an agent's claude process and take the agent off the list; its Claude session stays
-    /// for a later resume
+    /// End an agent's process and take the agent off the list; its session stays for a later resume
     Close {
         #[arg(value_parser = agent_id)]
         agent: AgentId,
     },
-    /// Rename an agent, and its Claude session while it runs
+    /// Rename an agent, and its session while it runs
     Rename {
         #[arg(value_parser = agent_id)]
         agent: AgentId,
@@ -152,41 +152,58 @@ pub(crate) enum Command {
         #[arg(value_parser = agent_id)]
         agent: Option<AgentId>,
     },
-    /// List, add, change or remove the Claude accounts agents run with
-    Account {
+    /// List, add, change or remove the profiles agents run with
+    #[command(alias = "account")]
+    Profile {
         #[command(subcommand)]
-        command: AccountCommand,
+        command: ProfileCommand,
     },
 }
 
 #[derive(Debug, Subcommand)]
-pub(crate) enum AccountCommand {
-    /// List the accounts, whether each is signed in, and the command that signs in to it
+pub(crate) enum ProfileCommand {
+    /// List the profiles, the program each runs, whether each is signed in, and the command that
+    /// signs in to it
     List,
-    /// Add an account, and print the command that signs in to it, to run on the daemon's machine
+    /// Add a profile, and print the command that signs in to it, to run on the daemon's machine
     Add {
         name: String,
-        /// Its Claude Code folder, absolute [default: .claude-<name> in the home folder]
+        /// The program its agents run in
+        #[arg(long, value_enum, default_value_t)]
+        harness: HarnessArg,
+        /// Its config folder, absolute. Without it, `.claude-<name>`, `.codex-<name>` or
+        /// `.acp-<name>` in the home folder
         #[arg(long)]
         folder: Option<PathBuf>,
-        /// Give its agents the daemon's own ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN
+        /// With `--harness acp`, the command that runs its program, such as 'opencode acp'
+        #[arg(long, value_parser = command_line, required_if_eq("harness", "acp"))]
+        command: Option<ClaudeCommandLine>,
+        /// With `--harness acp`, a variable that gives the program the folder, such as QWEN_HOME.
+        /// May be repeated
+        #[arg(long, value_parser = folder_variable, requires = "command")]
+        folder_variable: Vec<FolderVariable>,
+        /// Give its agents the credentials in the daemon's own environment: for Claude Code,
+        /// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN; for Codex, OPENAI_API_KEY, CODEX_API_KEY and
+        /// CODEX_ACCESS_TOKEN; for an ACP program, every provider's key
         #[arg(long, alias = "use-environment-api-key")]
         use_environment_credentials: bool,
     },
-    /// Rename an account, or change whether its agents get the daemon's ANTHROPIC_API_KEY and
-    /// ANTHROPIC_AUTH_TOKEN
+    /// Rename a profile, or change where its agents get their credentials
     Change {
-        #[arg(value_parser = account_id)]
-        account: AccountId,
+        #[arg(value_parser = profile_id)]
+        profile: ProfileId,
         #[arg(long)]
         name: Option<String>,
+        /// Whether its agents get the credentials in the daemon's own environment: for Claude Code,
+        /// ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN; for Codex, OPENAI_API_KEY, CODEX_API_KEY and
+        /// CODEX_ACCESS_TOKEN
         #[arg(long, alias = "use-environment-api-key")]
         use_environment_credentials: Option<bool>,
     },
-    /// Remove an account no agent uses; its folder stays
+    /// Remove a profile no agent uses; its folder stays
     Remove {
-        #[arg(value_parser = account_id)]
-        account: AccountId,
+        #[arg(value_parser = profile_id)]
+        profile: ProfileId,
     },
 }
 
@@ -196,15 +213,18 @@ pub(crate) enum AnswerCommand {
     Allow,
     /// Refuse the tool call
     Deny {
-        /// What Claude should do instead
+        /// What the agent should do instead
         #[arg(long)]
         message: Option<String>,
     },
-    /// Answer the questions, one answer each, in order: an option's label or your own text
+    /// Answer the questions, one answer each, in order: an option's label or your own text, or ""
+    /// to leave an optional question empty
     Question {
         #[arg(required = true)]
         answers: Vec<String>,
     },
+    /// Refuse to answer the questions, which only an ACP program takes
+    Decline,
     /// Answer a plan
     Plan {
         #[arg(value_enum)]
@@ -232,6 +252,19 @@ pub(crate) enum EffortArg {
     High,
     Xhigh,
     Max,
+    /// Codex only
+    Ultra,
+    /// Codex only
+    Persistent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub(crate) enum HarnessArg {
+    #[default]
+    ClaudeCode,
+    Codex,
+    /// Any program that speaks the Agent Client Protocol
+    Acp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -284,6 +317,26 @@ impl From<ModeArg> for PermissionMode {
     }
 }
 
+impl From<HarnessArg> for HarnessKind {
+    fn from(harness: HarnessArg) -> Self {
+        match harness {
+            HarnessArg::ClaudeCode => Self::ClaudeCode,
+            HarnessArg::Codex => Self::Codex,
+            HarnessArg::Acp => Self::Acp,
+        }
+    }
+}
+
+impl From<HarnessKind> for HarnessArg {
+    fn from(harness: HarnessKind) -> Self {
+        match harness {
+            HarnessKind::ClaudeCode => Self::ClaudeCode,
+            HarnessKind::Codex => Self::Codex,
+            HarnessKind::Acp => Self::Acp,
+        }
+    }
+}
+
 impl From<EffortArg> for Effort {
     fn from(effort: EffortArg) -> Self {
         match effort {
@@ -292,6 +345,8 @@ impl From<EffortArg> for Effort {
             EffortArg::High => Self::High,
             EffortArg::Xhigh => Self::Xhigh,
             EffortArg::Max => Self::Max,
+            EffortArg::Ultra => Self::Ultra,
+            EffortArg::Persistent => Self::Persistent,
         }
     }
 }
@@ -310,8 +365,19 @@ fn agent_id(text: &str) -> Result<AgentId, ParseIntError> {
     text.parse().map(AgentId::new)
 }
 
-fn account_id(text: &str) -> Result<AccountId, ParseIntError> {
-    text.parse().map(AccountId::new)
+fn profile_id(text: &str) -> Result<ProfileId, ParseIntError> {
+    text.parse().map(ProfileId::new)
+}
+
+/// A command split as the daemon splits it.
+fn command_line(text: &str) -> Result<ClaudeCommandLine, String> {
+    ClaudeCommandLine::parse(text)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the command names no program".to_owned())
+}
+
+fn folder_variable(name: &str) -> Result<FolderVariable, NotAVariable> {
+    name.to_owned().try_into()
 }
 
 fn pending_id(text: &str) -> Result<PendingId, Infallible> {
@@ -379,32 +445,102 @@ mod tests {
         assert_eq!(cli.target.ssh.as_deref(), Some("build-box"));
     }
 
+    /// Scripts written before profiles say `account`.
+    #[test]
+    fn a_profile_parses_under_its_older_word() {
+        let list = Cli::try_parse_from(["yetack", "account", "list"]).unwrap();
+        let start =
+            Cli::try_parse_from(["yetack", "start", "/work/app", "--account", "2"]).unwrap();
+
+        assert!(matches!(
+            list.command,
+            Command::Profile {
+                command: ProfileCommand::List
+            }
+        ));
+        assert!(matches!(
+            start.command,
+            Command::Start { profile: Some(profile), .. } if profile == ProfileId::new(2)
+        ));
+    }
+
+    #[test]
+    fn an_acp_profile_needs_a_command() {
+        let parse = |words: &[&str]| {
+            let start = ["yetack", "profile", "add", "Local"];
+            Cli::try_parse_from(start.iter().chain(words))
+        };
+
+        let added = parse(&[
+            "--harness=acp",
+            "--command=opencode acp",
+            "--folder-variable=XDG_CONFIG_HOME",
+            "--folder-variable=XDG_DATA_HOME",
+        ]);
+
+        let Command::Profile {
+            command:
+                ProfileCommand::Add {
+                    command: Some(command),
+                    folder_variable,
+                    ..
+                },
+        } = added.unwrap().command
+        else {
+            panic!("expected a profile to add");
+        };
+        assert_eq!(command.words(), ["opencode", "acp"]);
+        assert_eq!(folder_variable.len(), 2);
+        assert!(parse(&["--harness=acp"]).is_err());
+        assert!(parse(&["--harness=acp", "--command='open"]).is_err());
+        assert!(parse(&["--folder-variable=XDG_DATA_HOME"]).is_err());
+    }
+
+    #[test]
+    fn the_credentials_flags_help_names_each_programs_variables() {
+        for command in ["add", "change"] {
+            let help = Cli::try_parse_from(["yetack", "profile", command, "--help"])
+                .unwrap_err()
+                .to_string();
+
+            for variable in [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "CODEX_API_KEY",
+                "CODEX_ACCESS_TOKEN",
+            ] {
+                assert!(help.contains(variable), "{command}: {help}");
+            }
+        }
+    }
+
     #[test]
     fn the_credentials_flag_parses_under_its_name_and_its_older_one() {
         let added = |flag: &str| {
-            let cli = Cli::try_parse_from(["yetack", "account", "add", "Work", flag]);
+            let cli = Cli::try_parse_from(["yetack", "profile", "add", "Work", flag]);
             match cli.unwrap().command {
-                Command::Account {
+                Command::Profile {
                     command:
-                        AccountCommand::Add {
+                        ProfileCommand::Add {
                             use_environment_credentials,
                             ..
                         },
                 } => use_environment_credentials,
-                other => panic!("expected an account to add, got {other:?}"),
+                other => panic!("expected a profile to add, got {other:?}"),
             }
         };
         let changed = |flag: &str, value: &str| {
-            let cli = Cli::try_parse_from(["yetack", "account", "change", "2", flag, value]);
+            let cli = Cli::try_parse_from(["yetack", "profile", "change", "2", flag, value]);
             match cli.unwrap().command {
-                Command::Account {
+                Command::Profile {
                     command:
-                        AccountCommand::Change {
+                        ProfileCommand::Change {
                             use_environment_credentials,
                             ..
                         },
                 } => use_environment_credentials,
-                other => panic!("expected an account to change, got {other:?}"),
+                other => panic!("expected a profile to change, got {other:?}"),
             }
         };
 

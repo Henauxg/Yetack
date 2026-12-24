@@ -24,6 +24,7 @@ impl Request {
             Self::AgentInterrupt(params)
             | Self::AgentStop(params)
             | Self::AgentResume(params)
+            | Self::AgentRestart(params)
             | Self::AgentRemove(params)
             | Self::AgentClose(params)
             | Self::AgentDetails(params)
@@ -36,7 +37,9 @@ impl Request {
             | Self::AgentTerminals(params)
             | Self::TerminalListShared(params) => &mut params.agent,
             Self::AgentTerminalOpen(params) => &mut params.agent,
-            Self::TerminalAttach(params) | Self::TerminalClose(params) => {
+            Self::TerminalAttach(params)
+            | Self::TerminalDetach(params)
+            | Self::TerminalClose(params) => {
                 return params.agent.as_mut();
             }
             Self::TerminalInput(params) => return params.agent.as_mut(),
@@ -48,6 +51,7 @@ impl Request {
             Self::AgentSetModel(params) => &mut params.agent,
             Self::AgentSetEffort(params) => &mut params.agent,
             Self::AgentSetMode(params) => &mut params.agent,
+            Self::AgentSetOption(params) => &mut params.agent,
             Self::AgentRename(params) => &mut params.agent,
             Self::AgentMark(params) => &mut params.agent,
             Self::AgentFork(params) | Self::AgentChangeFolder(params) => &mut params.agent,
@@ -63,6 +67,7 @@ impl Request {
             Self::AgentReadFile(params) => &mut params.agent,
             Self::AgentListDir(params) => &mut params.agent,
             Self::AgentFindFiles(params) => &mut params.agent,
+            Self::AgentLocateFiles(params) => &mut params.agent,
             Self::AgentSpeechHints(params) => &mut params.agent,
             Self::AgentGitFile(params)
             | Self::AgentGitBlame(params)
@@ -89,11 +94,18 @@ impl Request {
             // The owner is an agent of another daemon, by that daemon's id.
             | Self::MachineTerminalOpen(_)
             | Self::MachineLoad
+            | Self::MachineHarnesses
+            | Self::MachineUpdateHarness(_)
             | Self::MachineTerminals
-            | Self::AccountsList
-            | Self::AccountsAdd(_)
-            | Self::AccountsChange(_)
-            | Self::AccountsRemove(_)
+            | Self::ProfilesList
+            | Self::ProfilesAdd(_)
+            | Self::ProfilesChange(_)
+            | Self::ProfilesRemove(_)
+            | Self::ProfilesRefreshUsage(_)
+            | Self::ProfilesResetSpend(_)
+            | Self::ProfilesModels(_)
+            | Self::ProfilesSignIn(_)
+            | Self::ProfilesSignInCancel(_)
             // A task names its machine by `to`, and `map_agents` maps its picked agent.
             | Self::TasksList
             | Self::TasksSave(_)
@@ -142,6 +154,8 @@ impl ResponseBody {
             | Self::ContextUsage(_)
             | Self::McpServers { .. }
             | Self::McpSignIn(_)
+            | Self::CodeSignIn { .. }
+            | Self::Models(_)
             | Self::Commands { .. }
             | Self::SkillsReloaded { .. }
             | Self::PluginsReloaded { .. }
@@ -156,6 +170,7 @@ impl ResponseBody {
             | Self::Pdf { .. }
             | Self::FileMatches { .. }
             | Self::IgnoredFileMatches { .. }
+            | Self::FileLocations { .. }
             | Self::FileNotFound { .. }
             | Self::SpeechHints { .. }
             | Self::Directory(_)
@@ -166,9 +181,10 @@ impl ResponseBody {
             | Self::GitStatus(_)
             | Self::Sessions { .. }
             | Self::SessionSearchEnded(_)
+            | Self::Harnesses { .. }
             | Self::ClaudeDefaults(_)
-            | Self::Accounts { .. }
-            | Self::Account(_)
+            | Self::Profiles { .. }
+            | Self::Profile(_)
             | Self::TaskImages { .. } => {}
         }
     }
@@ -203,8 +219,10 @@ impl Event {
             | Self::CommandsChanged { agent, .. } => *agent = map(*agent),
             Self::PlanUsageChanged(_)
             | Self::SettingsChanged(_)
-            | Self::AccountPlanUsageChanged(_)
-            | Self::AccountsChanged { .. }
+            | Self::ProfilePlanUsageChanged(_)
+            | Self::ProfileSpendChanged { .. }
+            | Self::ProfileSignInEnded { .. }
+            | Self::ProfilesChanged { .. }
             | Self::ClaudeCommandChanged { .. } => {}
         }
     }

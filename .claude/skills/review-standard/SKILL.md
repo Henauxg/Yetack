@@ -16,8 +16,8 @@ The standard is a folder that holds `README.md`, `organization.md`,
 `api_design.md`, `implementation.md`, `documentation.md`, `clippy.toml` and
 `rustfmt.toml`. Use the project's copy when it has one: its `AGENTS.md` or
 `CLAUDE.md` names it, or search the repository for `api_design.md`. Otherwise
-use the `standard/` folder that comes with this skill, at `../../standard/`
-from the skill's own folder. Below, `<standard>` is the folder's path.
+use the `standards/rust/` folder that comes with this skill, at
+`../../standards/rust/` from the skill's own folder. Below, `<standard>` is the folder's path.
 
 ## Arguments
 
@@ -56,20 +56,21 @@ recommendations for application code. Report them as such.
 
 ## 2. Collect what to review
 
-- Nothing given: find the default branch (`git remote show origin`, else
-  `main`), take `git merge-base HEAD origin/<default>`, and review
-  `git diff <merge-base>` plus untracked `.rs` files.
-- A pull request: fetch its head (`git fetch origin pull/<n>/head`) and diff
-  against its base, or use the host's pull request tools.
-- A branch or a range: `git diff <range>`.
-- A path: every `.rs` file under it.
+`scope.py`, in the `review` skill's folder beside this one, lists the files under
+review, the command that shows their changes, and the crates they are in. Run it
+with `python3` (`python` where that is the name) and the target, without one for
+the current branch. Only the `.rs` files and the `Cargo.toml` files count here.
 
-List the crates touched: the nearest `Cargo.toml` above each file. A fuzz
-crate (`<crate>/fuzz/`) sits outside the workspace: run the tools below in its
-folder, without `-p`, and check that its `[lints.clippy]` table matches the
-workspace's `[workspace.lints.clippy]`.
+For a fuzz crate (`<crate>/fuzz/`), which sits outside the workspace, check that
+its `[lints.clippy]` table matches the workspace's `[workspace.lints.clippy]`.
 
 ## 3. Run the tools
+
+A project that applies the standard has its lints in `Cargo.toml`, its
+`rustfmt.toml` at the workspace root, and `CLIPPY_CONF_DIR` set. Its own checks
+then cover this step: run them, or take their result when they passed on this
+very code. Check that they do run Clippy and the formatter on the touched crates,
+and run below only what they leave out.
 
 Use quiet flags, so the output stays short. For each touched crate:
 
@@ -100,36 +101,8 @@ For changes, keep only the diagnostics on changed lines.
 
 ## 4. Read the code against the other rules
 
-Tools check little of the standard. Read the code with each rule in mind, at
-least:
-
-- **organization.md:** focused crates; `foo.rs` beside `foo/`; files named
-  after their main item; no code in non-leaf modules; no glob imports beyond
-  the allowed ones; one module per `use`; trait imports where used; top-level
-  functions called through their module; type names unqualified; string
-  literals never split to fit the width.
-- **api_design.md:** borrows over clones, `Rc` and `Arc`; flexible
-  references; iterators or collections; `impl Into`; an `enum` over a `bool`;
-  no panics, including `assert!` and indexing outside tests; typed errors and
-  `anyhow`; strong types (anonymous primitives and tuples, invalid states,
-  signedness and width, sentinels, persisted IDs); reusable strings declared
-  once (an enum derived with strum for a set of words, pinned by a test; a
-  constant otherwise; messages naming the words through them); traits
-  (standard traits, `derive`, generics over `dyn`, a trait only for generics
-  or an extension, the important traits, `From` with a constructor, `Default`
-  on options); naming (standard library style, lifetimes, generic parameters,
-  constructors, abbreviations); accessors; `#[non_exhaustive]` and
-  `#[must_use]` on library APIs; `const` functions; operator overloads.
-- **implementation.md:** pattern matching over check-then-unwrap; `expect`
-  messages; `debug_assert!` for invariants; assertion messages; explicit types
-  where inference hides them; matching every variant of a `#[non_exhaustive]`
-  enum; `for` loops over unclear combinator chains; `format!` and `write!`; no
-  `catch_unwind`; no code before `main()`; poisoned mutexes; macros; unsafe
-  code with `SAFETY:`; stable Rust; test layout; fuzz targets.
-- **documentation.md:** doc comments (every public item of library code, and
-  in application code only where they add something); their quality; comments
-  only for a constraint, a measurement or a trap; present tense, no history;
-  length; plain writing; `TODO(#issue)`.
+Tools check little of the standard. Go through the rules that step 1 read, one
+by one, each `###` heading being one rule, and read the code against each.
 
 ## 5. Report
 

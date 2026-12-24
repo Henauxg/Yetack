@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "content": {
+        "type": "resource",
+        "resource": {
+          "uri": "file:///srv/shop/notes.md",
+          "text": "# Notes"
+        }
+      }
+    }
+  }
+}

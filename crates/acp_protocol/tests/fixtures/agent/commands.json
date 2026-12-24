@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "available_commands_update",
+      "availableCommands": [
+        {
+          "name": "compact",
+          "description": "Compact the session"
+        },
+        {
+          "name": "review",
+          "description": "Review the changes",
+          "input": {
+            "hint": "a branch"
+          }
+        }
+      ]
+    }
+  }
+}

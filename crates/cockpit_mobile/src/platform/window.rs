@@ -10,6 +10,7 @@ use dioxus::{LaunchBuilder, document};
 
 use crate::app::{self, BACKGROUND};
 use crate::key::FileKeyStore;
+use crate::platform::image_requests;
 use crate::startup::Startup;
 use crate::ui;
 
@@ -38,19 +39,10 @@ const DEFAULT_DATA_HOME: &str = ".local/share";
 
 /// The page's script that copies the text it receives. The clipboard API is missing where the
 /// page is not a secure context.
-const COPY_SCRIPT: &str = r#"
-const text = await dioxus.recv();
-try {
-  await navigator.clipboard.writeText(text);
-} catch {
-  const field = document.createElement("textarea");
-  field.value = text;
-  document.body.append(field);
-  field.select();
-  document.execCommand("copy");
-  field.remove();
-}
-"#;
+const COPY_SCRIPT: &str = include_str!("window.js");
+
+/// Sends the text on the clipboard, or an empty one when the page may not read it.
+const CLIPBOARD_SCRIPT: &str = include_str!("window_clipboard.js");
 
 #[derive(Clone)]
 pub struct Platform;
@@ -80,6 +72,17 @@ impl Platform {
         }
     }
 
+    /// The text on the clipboard, when the page may read it.
+    pub async fn clipboard_text(&self) -> Option<String> {
+        match document::eval(CLIPBOARD_SCRIPT).recv::<String>().await {
+            Ok(text) => Some(text).filter(|text| !text.is_empty()),
+            Err(error) => {
+                tracing::warn!("cannot read the clipboard: {error}");
+                None
+            }
+        }
+    }
+
     /// Opens `url` in the browser. Only a web address opens: another can start any program.
     pub fn open_url(&self, url: &str) -> anyhow::Result<()> {
         anyhow::ensure!(render::is_web_url(url), "only web addresses open");
@@ -97,6 +100,11 @@ fn data_folder(data_home: Option<OsString>, home: Option<OsString>) -> Option<Pa
     Some(data_home.join(APP_FOLDER))
 }
 
+/// Only Android ends a web view under its app.
+pub fn reopens_page() -> bool {
+    false
+}
+
 pub fn launch(startup: Startup) {
     let window = WindowBuilder::new()
         .with_title(APP_NAME)
@@ -107,6 +115,7 @@ pub fn launch(startup: Startup) {
         .with_menu(None)
         .with_background_color(BACKGROUND)
         .with_custom_head(app::page_head());
+    let config = image_requests::serve(config, startup.images.clone());
     LaunchBuilder::desktop()
         .with_cfg(config)
         .with_context(startup)

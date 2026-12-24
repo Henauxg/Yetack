@@ -1,10 +1,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use cockpit_protocol::{ClaudeCommandLine, Settings};
+use cockpit_protocol::{ClaudeCommandLine, HarnessVersion, Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::AccountList;
+use crate::profiles::ProfileList;
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
 
@@ -18,12 +18,17 @@ pub(crate) struct DaemonSettings {
     /// How long Claude's prompt cache lives after the last API request. A subscription gets one
     /// hour.
     pub(crate) prompt_cache_ttl_minutes: u32,
-    /// The Claude accounts agents run with.
-    pub(crate) accounts: AccountList,
+    /// The profiles agents run with.
+    #[serde(rename = "accounts")]
+    pub(crate) profiles: ProfileList,
     /// How the daemon runs `claude`, as `daemon.set_claude_command` set it. Outside `shared`, so
     /// that `settings.set` from an app that predates it keeps it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) claude_command: Option<ClaudeCommandLine>,
+    /// The version of Claude Code that `claude update` last left as it was, as on a channel with
+    /// nothing newer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) claude_code_kept: Option<HarnessVersion>,
 }
 
 const DEFAULT_PROMPT_CACHE_TTL_MINUTES: u32 = 60;
@@ -34,8 +39,9 @@ impl Default for DaemonSettings {
         Self {
             shared: Settings::default(),
             prompt_cache_ttl_minutes: DEFAULT_PROMPT_CACHE_TTL_MINUTES,
-            accounts: AccountList::default(),
+            profiles: ProfileList::default(),
             claude_command: None,
+            claude_code_kept: None,
         }
     }
 }
@@ -78,16 +84,18 @@ mod tests {
         "id": 2,
         "name": "Work",
         "folder": "/home/sam/.claude-work",
-        "credentials": "sign_in"
+        "credentials": "sign_in",
+        "harness": "claude_code"
       }
     ],
     "next_account": 4
   },
-  "claude_command": "direnv exec . claude"
+  "claude_command": "direnv exec . claude",
+  "claude_code_kept": "9.9.9"
 }
 "#;
 
-    /// `SETTINGS_JSON` as older daemons write it, with a `bool` for each account's credentials.
+    /// `SETTINGS_JSON` as older daemons write it, with a `bool` for each profile's credentials.
     const BOOL_CREDENTIALS_JSON: &str = r#"{
   "hidden_mcp_servers": [
     "notes",
@@ -107,7 +115,8 @@ mod tests {
     ],
     "next_account": 4
   },
-  "claude_command": "direnv exec . claude"
+  "claude_command": "direnv exec . claude",
+  "claude_code_kept": "9.9.9"
 }
 "#;
 
@@ -117,8 +126,9 @@ mod tests {
                 hidden_mcp_servers: BTreeSet::from(["notes".to_owned(), "tracker".to_owned()]),
             },
             prompt_cache_ttl_minutes: 5,
-            accounts: AccountList::sample(),
+            profiles: ProfileList::sample(),
             claude_command: ClaudeCommandLine::parse("direnv exec . claude").unwrap(),
+            claude_code_kept: Some(HarnessVersion::new("9.9.9".to_owned())),
         }
     }
 
@@ -134,17 +144,17 @@ mod tests {
             BTreeSet::from(["notes".to_owned()])
         );
         assert_eq!(settings.prompt_cache_ttl(), Duration::from_secs(3600));
-        assert_eq!(settings.accounts, AccountList::default());
+        assert_eq!(settings.profiles, ProfileList::default());
 
         settings.prompt_cache_ttl_minutes = 5;
         settings.save(&path).unwrap();
         assert_eq!(DaemonSettings::load(&path).unwrap(), settings);
     }
 
-    /// A settings file from before accounts names the default account "Default"; one where the
+    /// A settings file from before profiles names the default profile "Default"; one where the
     /// user renamed it keeps that name.
     #[test]
-    fn the_default_account_is_named_default_until_the_user_renames_it() {
+    fn the_default_profile_is_named_default_until_the_user_renames_it() {
         let temp = tempfile::tempdir().unwrap();
         let old = temp.path().join("old.json");
         let renamed = temp.path().join("renamed.json");
@@ -152,8 +162,8 @@ mod tests {
         std::fs::write(&renamed, br#"{"accounts":{"default_name":"Personal"}}"#).unwrap();
         let default_name = |path: &Path| {
             let settings = DaemonSettings::load(path).unwrap();
-            let accounts = settings.accounts.accounts(Path::new("/home/sam/.claude"));
-            accounts.first().map(|account| account.name.clone())
+            let profiles = settings.profiles.profiles(Path::new("/home/sam/.claude"));
+            profiles.first().map(|profile| profile.name.clone())
         };
 
         assert_eq!(default_name(&old).as_deref(), Some("Default"));

@@ -17,6 +17,7 @@ use cockpit_app::state::machine_sources::{
     self, ListedState, SourceMachine, SourceState, SourceStep,
 };
 use cockpit_app::state::machines::{self, Adding, MachineChange};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
 use cockpit_app::state::source_stop::{self, StopRun};
 use cockpit_app::state::update_offer::{self, VersionGap};
@@ -77,6 +78,8 @@ pub struct Startup {
     pub demo_local: Option<LocalScene>,
     /// Where the preferences are saved, `None` without a home folder.
     pub prefs_file: Option<PathBuf>,
+    /// The drafts to start from: the demo's reply under way, or none.
+    pub drafts: Drafts,
 }
 
 /// The requests of one machine's connection task.
@@ -153,6 +156,11 @@ impl Cockpit {
     pub fn change(&self, change: impl FnOnce(&mut AppState) -> Vec<Outgoing>) {
         cockpit_link::change(self.state, change, self.sender());
         follow_shared_state(self.state, self.desktop);
+    }
+
+    /// The program `agent` runs in, without following the state: an agent keeps its program.
+    pub fn product(&self, agent: AgentId) -> Product {
+        Product::of_agent(&self.state.peek(), agent)
     }
 
     /// Takes a request to its machine's task, for a task of `cockpit_link` that changes the state
@@ -273,7 +281,7 @@ impl Cockpit {
         }
     }
 
-    /// "Install on <server>", in the setup of a new server.
+    /// "Install on `<server>`", in the setup of a new server.
     pub fn install_server(&self) {
         let mut signal = self.state;
         let run = server_setup::install(&mut signal.write());
@@ -632,16 +640,11 @@ pub fn use_cockpit(startup: Startup) -> Cockpit {
         demo,
         demo_local,
         prefs_file: _,
+        drafts: initial_drafts,
     } = startup;
     let state = use_signal(move || initial);
     let desktop = use_signal(move || initial_desktop);
-    let drafts = use_signal(move || {
-        if demo {
-            demo::drafts()
-        } else {
-            Drafts::default()
-        }
-    });
+    let drafts = use_signal(move || initial_drafts);
     let load = use_signal(ShownLoad::default);
     let (feed, feed_out) = use_hook(terminal_feed::channel);
     use_context_provider(|| feed_out);
@@ -1968,12 +1971,18 @@ async fn run_demo(
                         continue;
                     }
                     // A `claude` starts for it: the requests behind it do not wait.
-                    if matches!(outgoing.request, Request::ClaudeDefaults(_)) {
+                    if matches!(
+                        outgoing.request,
+                        Request::ClaudeDefaults(_) | Request::ProfilesRefreshUsage(_)
+                    ) {
                         spawn(answer_aside(state, drafts, outgoing));
                         continue;
                     }
                     let machine = outgoing.machine();
                     let Outgoing { request, purpose, .. } = outgoing;
+                    if matches!(request, Request::MachineUpdateHarness(_)) {
+                        spawn(demo::harnesses::play_update(state, machine));
+                    }
                     tokio::time::sleep(demo::latency(&request)).await;
                     if let Purpose::Close { entry } = &purpose {
                         closed.push(entry.as_ref().clone());
@@ -2005,8 +2014,8 @@ async fn run_demo(
     }
 }
 
-/// Answers a demo request after its latency, beside the queue of the others. Its answer asks for
-/// nothing more.
+/// Answers a demo request after its latency, beside the queue of the others, and makes the change
+/// the daemon's events would. Its answer asks for nothing more.
 async fn answer_aside(
     mut state: Signal<AppState>,
     mut drafts: Signal<Drafts>,
@@ -2018,8 +2027,12 @@ async fn answer_aside(
     } = outgoing;
     tokio::time::sleep(demo::latency(&request)).await;
     let result = demo::answer_from(&state.read(), machine, &request);
+    let mut state = state.write();
+    if result.is_ok() {
+        demo::apply(&mut state, machine, &request);
+    }
     state::apply_response(
-        &mut state.write(),
+        &mut state,
         &mut drafts.write(),
         request.method(),
         purpose,

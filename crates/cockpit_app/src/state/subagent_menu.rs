@@ -180,7 +180,7 @@ fn target(
     if subagent.status == SubagentStatus::Done {
         rows.push(row(SubagentItem::CopyResult, result.is_some()));
     }
-    if let Some(stop) = agent_map::stop_kind(subagent) {
+    if let Some(stop) = agent_map::stop_kind(state, agent, subagent) {
         rows.push(row(SubagentItem::Stop(stop), true));
     }
     Some(SubagentTarget {
@@ -233,6 +233,7 @@ mod tests {
             body: ItemBody::Subagent(ToolCall {
                 tool: "Agent".to_owned(),
                 summary: format!("Subagent {item}"),
+                kind: None,
                 input: json!({ "prompt": format!("Do task {item}") }),
                 status: ToolCallStatus::Done,
                 output: output.map(str::to_owned),

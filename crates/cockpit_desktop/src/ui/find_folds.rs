@@ -13,14 +13,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use cockpit_app::render::{self, DiffRow, SearchTool};
+use cockpit_app::render::{self, DiffRow};
 use cockpit_app::state::call_stage::CallStage;
 use cockpit_app::state::cards::RequestDetail;
 use cockpit_app::state::chat_rows::{self, Row, top_items, waits_for_answer};
 use cockpit_app::state::find::{FindPane, Needle};
-use cockpit_app::state::tool_shape::ToolShape;
+use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit};
-use cockpit_app::state::{AgentEntry, Revision, accounts, actions, awaiting_approval};
+use cockpit_app::state::{AgentEntry, Revision, actions, awaiting_approval, profiles};
 use cockpit_protocol::{
     AgentId, EditTexts, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
 };
@@ -121,7 +121,7 @@ pub(super) fn use_chat_folds(cockpit: Cockpit) {
             agent,
             revision: entry.transcript.revision(),
             divider: actions::new_divider(&state, agent),
-            sign_in_notice: accounts::sign_in_turn(entry).and_then(|turn| turn.notice),
+            sign_in_notice: profiles::sign_in_turn(entry).and_then(|turn| turn.notice),
         };
         let mut kept = kept.write();
         if let Some(counted) = &kept.matches
@@ -399,9 +399,9 @@ impl Gatherer<'_, '_> {
         self.previews.insert(id, Preview { texts_hash, lines });
     }
 
-    /// A search's line in a subagent or a run of reads opens on what it found.
+    /// A line in a subagent or a run of reads opens on what the call found or read.
     fn found_output(&mut self, call: &ToolCall) {
-        if call.tool.parse::<SearchTool>().is_ok() {
+        if tool_shape::opens_on_output(call) {
             self.add(call.output.as_deref().unwrap_or_default());
         }
     }
@@ -496,8 +496,8 @@ pub(crate) fn FoldChip(fold: FoldKey) -> Element {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit, NoticeKind,
-        PendingId, UserMessage,
+        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit,
+        NoticeKind, PendingId, UserMessage,
     };
     use serde_json::{Value, json};
 
@@ -515,6 +515,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input,
             status: ToolCallStatus::Done,
             output: Some(output.to_owned()),
@@ -788,6 +789,8 @@ mod tests {
             reason: None,
             answer: AnswerState::Answered(answer),
             tool_call: tool_call.map(ItemId::new),
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 
@@ -797,6 +800,7 @@ mod tests {
         let allowed = ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         };
         let items = [
             item(
@@ -859,6 +863,7 @@ mod tests {
         let denied = ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: Some("Keep the build cache.".to_owned()),
+            always: None,
         };
         let items = [item(
             1,

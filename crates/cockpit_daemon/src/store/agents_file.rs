@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    AccountId, AgentId, ClaudeSessionId, Effort, Mark, PermissionMode, Position, ProcessId, Seq,
-    SessionUse, TaskId, Timestamp,
+    AgentId, Effort, HarnessKind, Mark, PermissionMode, Position, ProcessId, ProfileId, Seq,
+    SessionId, SessionUse, TaskId, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::harness::ChosenOption;
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
 
@@ -26,7 +27,7 @@ pub(crate) struct AgentRecord {
     pub(crate) id: AgentId,
     pub(crate) title: String,
     pub(crate) folder: PathBuf,
-    pub(crate) session: Option<ClaudeSessionId>,
+    pub(crate) session: Option<SessionId>,
     /// `None` keeps Claude Code's default, as do `effort` and `mode`.
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<Effort>,
@@ -46,10 +47,14 @@ pub(crate) struct AgentRecord {
     /// its predecessor left. `None` once it exited, and in a file saved before it existed.
     #[serde(default)]
     pub(crate) process: Option<RecordedProcess>,
-    /// The account the agent runs with. The default account in a file saved before accounts
+    /// The profile the agent runs with. The default profile in a file saved before profiles
     /// existed.
+    #[serde(default, rename = "account")]
+    pub(crate) profile: ProfileId,
+    /// The program the agent runs in, its profile's when it started. Claude Code in a file saved
+    /// before harnesses existed.
     #[serde(default)]
-    pub(crate) account: AccountId,
+    pub(crate) harness: HarnessKind,
     /// `Unmarked` in a file saved before marks existed.
     #[serde(default)]
     pub(crate) mark: Mark,
@@ -61,6 +66,18 @@ pub(crate) struct AgentRecord {
     /// saved before tasks existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) task: Option<TaskId>,
+    /// The user gave the title, which the conversation of a Codex or an ACP agent then gets when it
+    /// opens. False in a file saved before Codex agents existed.
+    #[serde(default)]
+    pub(crate) named: bool,
+    /// For an agent made from a past session its program keeps: how far its transcript has it.
+    /// `None` once the agent goes on in a new session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) taken_up: Option<TakenUp>,
+    /// What the user chose of the settings of the agent's program, the last choice last. The model
+    /// is in `model`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) options: Vec<ChosenOption>,
 }
 
 /// What the next start of an agent with a session does with it.
@@ -81,6 +98,16 @@ impl From<ResumeAs> for SessionUse {
             ResumeAs::Fork => Self::Fork,
         }
     }
+}
+
+/// A session that began outside its agent, whose conversation its program repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TakenUp {
+    /// The next start shows the conversation above the agent's own items.
+    ToShow,
+    /// The agent's log has it.
+    Shown,
 }
 
 /// A process, told apart from a later one that reuses its id by when it started.
@@ -115,7 +142,7 @@ impl BootId {
 /// appends to the file, so these bytes do not change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PastFile {
-    pub(crate) session: ClaudeSessionId,
+    pub(crate) session: SessionId,
     pub(crate) bytes: u64,
 }
 
@@ -141,6 +168,7 @@ impl AgentsFile {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_protocol::{AgentOptionId, AgentOptionValue};
     use serde_json::Value;
 
     use super::*;
@@ -172,8 +200,17 @@ mod tests {
         "boot": "6e1f0c2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
       },
       "account": 5,
+      "harness": "claude_code",
       "mark": "to_handle",
-      "resume_as": "fork"
+      "resume_as": "fork",
+      "named": true,
+      "taken_up": "to_show",
+      "options": [
+        {
+          "option": "tone",
+          "value": "dry"
+        }
+      ]
     }
   ]
 }
@@ -187,14 +224,14 @@ mod tests {
                 id: AgentId::new(2),
                 title: "Fix the parser".to_owned(),
                 folder: PathBuf::from("/srv/work/parser"),
-                session: Some(ClaudeSessionId::new("session-a".to_owned())),
+                session: Some(SessionId::new("session-a".to_owned())),
                 model: Some("opus".to_owned()),
                 effort: Some(Effort::High),
                 mode: Some(PermissionMode::AcceptEdits),
                 running: true,
                 started_at: Timestamp::from_unix_millis(1_000),
                 past: Some(PastFile {
-                    session: ClaudeSessionId::new("session-a".to_owned()),
+                    session: SessionId::new("session-a".to_owned()),
                     bytes: 52_000,
                 }),
                 position: Position::new(2048),
@@ -205,10 +242,17 @@ mod tests {
                         "6e1f0c2a-3b4d-4e5f-8a9b-0c1d2e3f4a5b".to_owned(),
                     )),
                 }),
-                account: AccountId::new(5),
+                profile: ProfileId::new(5),
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::ToHandle,
                 resume_as: ResumeAs::Fork,
                 task: None,
+                named: true,
+                taken_up: Some(TakenUp::ToShow),
+                options: vec![ChosenOption {
+                    option: AgentOptionId::new("tone".to_owned()),
+                    value: AgentOptionValue::Choice("dry".to_owned()),
+                }],
             }],
         }
     }
@@ -222,6 +266,14 @@ mod tests {
         let file = AgentsFile::load(&path).unwrap();
 
         assert_eq!(file, sample());
+    }
+
+    #[test]
+    fn the_words_of_a_session_taken_up_are_pinned() {
+        let words = [TakenUp::ToShow, TakenUp::Shown]
+            .map(|taken_up| serde_json::to_value(taken_up).unwrap());
+
+        assert_eq!(words, ["to_show", "shown"]);
     }
 
     #[test]
@@ -298,20 +350,33 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_saved_without_an_account_runs_with_the_default_one() {
+    fn an_agent_saved_without_a_profile_runs_with_the_default_one() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("agents.json");
-        let without_account = AGENTS_JSON.replace(
+        let without_profile = AGENTS_JSON.replace(
             r#",
       "account": 5"#,
             "",
         );
-        assert_ne!(without_account, AGENTS_JSON);
-        std::fs::write(&path, without_account).unwrap();
+        assert_ne!(without_profile, AGENTS_JSON);
+        std::fs::write(&path, without_profile).unwrap();
 
         let file = AgentsFile::load(&path).unwrap();
 
-        assert_eq!(file.agents[0].account, AccountId::DEFAULT);
+        assert_eq!(file.agents[0].profile, ProfileId::DEFAULT);
+    }
+
+    #[test]
+    fn an_agent_saved_before_harnesses_runs_in_claude_code() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agents.json");
+        let without_harness = AGENTS_JSON.replace(",\n      \"harness\": \"claude_code\"", "");
+        assert_ne!(without_harness, AGENTS_JSON);
+        std::fs::write(&path, without_harness).unwrap();
+
+        let file = AgentsFile::load(&path).unwrap();
+
+        assert_eq!(file.agents[0].harness, HarnessKind::ClaudeCode);
     }
 
     #[test]

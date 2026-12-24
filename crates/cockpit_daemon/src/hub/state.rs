@@ -5,39 +5,44 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use claude_protocol::InputLine;
 use cockpit_protocol::{
-    AccountId, AccountPlanUsage, AgentDetails, AgentId, DaemonId, DetailsChange, Event,
-    EventRecord, Frame, PlanUsage, Prompt, PromptId, Seq, ServerMessage, SignIn, Snapshot, TaskId,
-    Timestamp,
+    AgentDetails, AgentId, DaemonId, DetailsChange, Event, EventRecord, Frame, HistoryParams,
+    PastSession, PlanUsage, ProfileId, ProfilePlanUsage, Prompt, PromptId, Seq, ServerMessage,
+    SignIn, Snapshot, TaskId, Timestamp,
 };
 #[cfg(test)]
 use cockpit_protocol::{ErrorBody, Request, ResponseBody, ResponseResult};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::error::TrySendError;
 #[cfg(test)]
 use tokio::sync::oneshot;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Mutex, Semaphore, mpsc};
 use tokio::time::MissedTickBehavior;
 
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
+use crate::harness::{Harness, Line};
+use crate::hub::clients::{Clients, OutputOf};
 use crate::hub::closed_choices::ClosedChoices;
+use crate::hub::code_sign_in::CodeSignIn;
 use crate::hub::folders::{Clearing, ForkCopy, PendingMove};
+use crate::hub::harnesses::ClaudeCodeStatus;
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
-use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration};
-use crate::hub::restore::Restored;
+use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration, Reply};
+use crate::hub::past_sessions::ListWait;
+use crate::hub::restart::Restart;
+use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
-use crate::hub::{claude_defaults, tasks};
+use crate::hub::{claude_probe, spend, tasks};
 use crate::machine_load::LoadSampler;
 use crate::process::ProcessHandle;
+use crate::profiles::KnownLogin;
 use crate::session_copy;
 use crate::store::{
     AgentRecord, AgentsFile, DaemonSettings, DetailsFrame, EventLogs, LogName, ScheduledFile,
-    StateDir, TasksFile,
+    SpendFile, StateDir, TakenUp, TasksFile,
 };
 use crate::transcript::AgentView;
 
@@ -45,8 +50,8 @@ use crate::transcript::AgentView;
 /// it reconnects.
 pub(super) const CLIENT_QUEUE: usize = 4096;
 
-/// How often the hub checks whether each account signed in or out: a file's metadata per
-/// account.
+/// How often the hub checks whether each profile signed in or out: two files' metadata per
+/// profile, and `claude auth status` for a profile whose files changed.
 const SIGN_IN_CHECK: Duration = Duration::from_secs(3);
 /// How often the hub looks for working agents that turned quiet.
 const QUIET_CHECK: Duration = Duration::from_secs(1);
@@ -70,24 +75,35 @@ pub(crate) struct Hub {
     pub(super) next_agent: AgentId,
     pub(super) replay_floor: Option<Seq>,
     pub(super) settings: DaemonSettings,
-    /// Each account's plan usage, once one of its agents reported it.
-    pub(super) plan_usage: BTreeMap<AccountId, PlanUsage>,
+    /// Each profile's plan usage, once one of its agents reported it.
+    pub(super) plan_usage: BTreeMap<ProfileId, PlanUsage>,
+    /// What each profile's agents spent, as `account-spend.json` keeps it.
+    pub(super) spend: SpendFile,
     pub(super) logs: EventLogs,
     pub(super) last_seq: Option<Seq>,
-    pub(super) clients: Vec<mpsc::Sender<Frame>>,
+    pub(super) clients: Clients,
     /// For the process tasks and the helper tasks, which report to the hub.
     pub(super) inputs: mpsc::Sender<HubInput>,
     /// Samples the machine's load while clients ask for it.
     pub(super) load: LoadSampler,
-    /// Whether each account was signed in at the last periodic check.
-    pub(super) sign_ins: BTreeMap<AccountId, SignIn>,
-    /// A periodic check of the accounts' folders runs.
+    /// Whether each profile was signed in at the last periodic check.
+    pub(super) sign_ins: BTreeMap<ProfileId, SignIn>,
+    /// What the last checks found of each profile's login, which the next periodic check asks
+    /// Claude Code about again only once its files changed.
+    pub(super) known_logins: BTreeMap<ProfileId, KnownLogin>,
+    /// A periodic check of the profiles' logins runs.
     pub(super) checking_sign_ins: bool,
+    /// The profiles that signed in since the check that runs began.
+    pub(super) signed_in_now: BTreeSet<ProfileId>,
     pub(super) terminals: Terminals,
     /// Where a terminal of the machine starts when the client names no folder.
     pub(super) home: Option<PathBuf>,
     /// What the agents closed a moment ago were given, for an undo that resumes their session.
     pub(super) closed_choices: ClosedChoices,
+    /// The sessions each ACP profile's program listed last, newest first.
+    pub(super) program_sessions: BTreeMap<ProfileId, Vec<PastSession>>,
+    /// The requests that wait for the program of an ACP profile, which lists its sessions now.
+    pub(super) program_lists: BTreeMap<ProfileId, Vec<ListWait>>,
     /// The agents' folders whose repository a task reads: one task per folder, however many
     /// agents it holds.
     pub(super) repository_reads: BTreeSet<PathBuf>,
@@ -97,9 +113,17 @@ pub(crate) struct Hub {
     pub(super) fork_copies: Vec<ForkCopy>,
     /// The places a task takes a session out of.
     pub(super) clearing: Vec<Clearing>,
+    /// Taken by each copy of a Codex thread.
+    pub(super) thread_copies: Arc<Mutex<()>>,
     pub(super) transfers: Transfers,
-    /// The `claude` processes of `claude.defaults` that may run at once.
-    pub(super) claude_probes: Arc<Semaphore>,
+    /// The places of the `claude` and `codex` processes started for one question each.
+    pub(super) harness_probes: Arc<Semaphore>,
+    /// The sign-ins from the app that wait for the user.
+    pub(super) code_sign_ins: BTreeMap<ProfileId, CodeSignIn>,
+    /// Numbers them, so that the end of an earlier one ends no later one.
+    pub(super) code_sign_ins_started: u64,
+    /// The version of Claude Code on the machine, and its update.
+    pub(super) claude_code: ClaudeCodeStatus,
     /// The scheduled tasks, as `tasks.json` keeps them.
     pub(super) tasks: TasksFile,
     /// The tasks whose run starts a new agent now.
@@ -108,10 +132,13 @@ pub(crate) struct Hub {
 
 pub(super) struct Agent {
     pub(super) record: AgentRecord,
+    pub(super) harness: Harness,
     pub(super) view: AgentView,
     /// `None` while the agent is exited. A stopped agent keeps it, with its stdin closed and
     /// `record.running` false, until the process ends.
     pub(super) process: Option<ProcessHandle<ControlPurpose>>,
+    /// When `process` started, once one did.
+    pub(super) process_since: Option<SystemTime>,
     /// Counts the agent's processes, so that a late event of an old one is ignored.
     pub(super) generation: u32,
     /// A task starts `claude` for the agent, as process `generation`. Prompts wait in `queue`
@@ -121,9 +148,26 @@ pub(super) struct Agent {
     pub(super) queue: VecDeque<QueuedPrompt>,
     /// The move `agent.change_folder` asked for, until the agent runs in its new place.
     pub(super) moving: Option<PendingMove>,
+    /// The restart that waits for the agent's process to end.
+    pub(super) restarting: Option<Restart>,
+    /// The `agent.history` requests that wait for the program to repeat the conversation.
+    pub(super) history_waits: Vec<HistoryWait>,
     pub(super) details_out: DetailsOut,
     /// The prompts the daemon sends at a set time, which outlive `claude`, as its file keeps them.
     pub(super) scheduled: ScheduledFile,
+}
+
+impl Agent {
+    /// The conversation the agent goes on with is still to come from its program.
+    pub(super) fn awaits_past(&self) -> bool {
+        self.record.taken_up == Some(TakenUp::ToShow) && (self.starting || self.process.is_some())
+    }
+}
+
+/// An `agent.history` request that waits for the conversation.
+pub(super) struct HistoryWait {
+    pub(super) params: HistoryParams,
+    pub(super) reply: Reply,
 }
 
 /// How an agent's details go out: whole in the agent's first details event, then as updates of
@@ -234,7 +278,7 @@ impl Agent {
 pub(super) struct QueuedPrompt {
     /// `None` for a prompt the transcript does not show, such as `/effort high`.
     pub(super) id: Option<PromptId>,
-    pub(super) line: InputLine,
+    pub(super) line: Line,
     pub(super) prompt: Prompt,
 }
 
@@ -251,7 +295,12 @@ impl Hub {
         let agents: BTreeMap<AgentId, Agent> = restored
             .agents
             .into_iter()
-            .map(|(record, mut view)| {
+            .map(|restored_agent| {
+                let RestoredAgent {
+                    record,
+                    mut view,
+                    harness,
+                } = restored_agent;
                 let latest = details.remove(&record.id).map(|latest| DetailsFrame {
                     seq: latest.seq,
                     frame: latest.frame,
@@ -260,13 +309,17 @@ impl Hub {
                 view.set_scheduled_prompts(scheduled.summaries());
                 let agent = Agent {
                     record,
+                    harness,
                     view,
                     scheduled,
                     process: None,
+                    process_since: None,
                     generation: 0,
                     starting: false,
                     queue: VecDeque::new(),
                     moving: None,
+                    restarting: None,
+                    history_waits: Vec::new(),
                     details_out: DetailsOut {
                         latest,
                         ..DetailsOut::default()
@@ -279,6 +332,7 @@ impl Hub {
         let runs = agents.values().filter_map(|agent| agent.record.task);
         let mut tasks = tasks::load_tasks(&state.tasks_file(), runs);
         tasks::count_task_images(&state, &mut tasks);
+        let spend = spend::load_spend(&state.spend_file());
         Self {
             state,
             daemon_id: restored.daemon_id,
@@ -289,33 +343,43 @@ impl Hub {
             replay_floor: restored.replay_floor,
             settings: restored.settings,
             plan_usage: restored.plan_usage,
+            spend,
             logs,
             last_seq: restored.last_seq,
-            clients: Vec::new(),
+            clients: Clients::default(),
             inputs,
             load: LoadSampler::default(),
             sign_ins: BTreeMap::new(),
+            known_logins: BTreeMap::new(),
             checking_sign_ins: false,
+            signed_in_now: BTreeSet::new(),
             terminals: Terminals::default(),
             home: terminals::home_folder(),
             closed_choices,
+            program_sessions: BTreeMap::new(),
+            program_lists: BTreeMap::new(),
             repository_reads: BTreeSet::new(),
             new_agents: BTreeMap::new(),
             fork_copies: Vec::new(),
             clearing: Vec::new(),
+            thread_copies: Arc::default(),
             transfers: Transfers::default(),
-            claude_probes: Arc::new(Semaphore::new(claude_defaults::MAX_PROBES)),
+            harness_probes: Arc::new(Semaphore::new(claude_probe::MAX_PROBES)),
+            code_sign_ins: BTreeMap::new(),
+            code_sign_ins_started: 0,
+            claude_code: ClaudeCodeStatus::default(),
             tasks,
             task_runs_starting: BTreeSet::new(),
         }
     }
 
     /// Resumes the agents that were running, then serves inputs until the daemon stops. Every
-    /// [`SIGN_IN_CHECK`], it checks whether each account signed in or out.
+    /// [`SIGN_IN_CHECK`], it checks whether each profile signed in or out.
     pub(crate) async fn run(mut self, mut inputs: mpsc::Receiver<HubInput>) {
         if let Err(error) = self.state.clear_incoming() {
             tracing::warn!(%error, "cannot delete the transfers of an earlier daemon");
         }
+        self.end_unfinished_copies();
         self.start_restored_agents();
         self.send_due_scheduled(now());
         self.run_due_tasks(now());
@@ -369,8 +433,17 @@ impl Hub {
 
     pub(super) fn handle(&mut self, input: HubInput) {
         match input {
-            HubInput::Connect { last_seq, reply } => {
-                let registration = self.register(last_seq);
+            HubInput::Connect {
+                last_seq,
+                attached_output_only,
+                reply,
+            } => {
+                let output_of = if attached_output_only {
+                    OutputOf::Attached(BTreeSet::new())
+                } else {
+                    OutputOf::EveryTerminal
+                };
+                let registration = self.register(last_seq, output_of);
                 // The connection may have closed meanwhile.
                 let _ = reply.send(registration);
             }
@@ -381,6 +454,15 @@ impl Hub {
                 progress,
                 reply,
             } => self.sessions_search(params, cancel, progress, reply),
+            HubInput::ClientRequest {
+                client,
+                request,
+                reply,
+            } => self.client_request(client, request, reply),
+            HubInput::ClientLeft { client } => {
+                self.clients.remove(client);
+                self.terminals.client_left(client);
+            }
             #[cfg(unix)]
             HubInput::AgentOfProcess { process, reply } => {
                 // The connection may have closed meanwhile.
@@ -402,6 +484,9 @@ impl Hub {
                 asked_at,
                 reply,
             } => self.resume_session(*found, folder, asked_at, reply),
+            HubInput::ProgramSessionsListed { asked, listed } => {
+                self.program_sessions_listed(&asked, listed);
+            }
             HubInput::FolderResolved {
                 folder,
                 request,
@@ -449,12 +534,25 @@ impl Hub {
                 landed,
                 reply,
             } => self.import_landed(transfer, landed, reply),
-            HubInput::AccountsChecked {
-                accounts,
+            HubInput::ProfilesChecked {
+                profiles,
                 logins,
                 reply,
-            } => self.accounts_checked(accounts, &logins, reply),
+            } => self.profiles_checked(profiles, &logins, reply),
             HubInput::SignInsChecked(check) => self.sign_ins_checked(check),
+            HubInput::UsageRead {
+                profile,
+                read,
+                reply,
+            } => self.usage_read(profile, read, reply),
+            HubInput::CodeSignInEnded {
+                profile,
+                serial,
+                error,
+            } => self.code_sign_in_ended(profile, serial, error),
+            HubInput::VersionRead { version, then } => self.version_read(version, then),
+            HubInput::HarnessUpdated { ran, version } => self.harness_updated(ran, version),
+            HubInput::RestartChecked { checked, reply } => self.restart_checked(checked, reply),
             HubInput::TaskRunStarted {
                 task,
                 at,
@@ -474,17 +572,18 @@ impl Hub {
                 reply,
             } => self.shells_found(agent, shells, reply),
             HubInput::TerminalSpawned {
+                client,
                 kind,
                 terminal,
                 spawned,
                 reply,
-            } => self.terminal_spawned(kind, terminal, spawned, reply),
+            } => self.terminal_spawned(client, kind, terminal, spawned, reply),
             HubInput::TerminalOutput { terminal, data } => self.terminal_output(terminal, &data),
             HubInput::TerminalExited { terminal, code } => self.terminal_exited(terminal, code),
         }
     }
 
-    fn register(&mut self, last_seq: Option<Seq>) -> Registration {
+    fn register(&mut self, last_seq: Option<Seq>, output_of: OutputOf) -> Registration {
         let (sender, frames) = mpsc::channel(CLIENT_QUEUE);
         let joined = match last_seq {
             Some(after) if self.can_replay(after) => Joined::Replay {
@@ -500,13 +599,14 @@ impl Hub {
             },
             Some(_) | None => Joined::Snapshot(Box::new(self.snapshot())),
         };
-        self.clients.push(sender);
         Registration {
+            client: self.clients.add(sender, output_of),
             joined,
             daemon_id: self.daemon_id.clone(),
             frames,
             agent_tools: self.agent_tools.is_some(),
             claude_command: self.claude_command_text(),
+            home: self.home.clone(),
         }
     }
 
@@ -519,14 +619,14 @@ impl Hub {
     }
 
     pub(super) fn snapshot(&self) -> Snapshot {
-        let accounts = self.accounts();
-        let other_plan_usage: Vec<AccountPlanUsage> = accounts
+        let profiles = self.profiles();
+        let other_plan_usage: Vec<ProfilePlanUsage> = profiles
             .iter()
-            .filter(|account| !account.id.is_default())
-            .filter_map(|account| {
-                let usage = self.plan_usage.get(&account.id)?.clone();
-                Some(AccountPlanUsage {
-                    account: account.id,
+            .filter(|profile| !profile.id.is_default())
+            .filter_map(|profile| {
+                let usage = self.plan_usage.get(&profile.id)?.clone();
+                Some(ProfilePlanUsage {
+                    profile: profile.id,
                     usage,
                 })
             })
@@ -539,12 +639,12 @@ impl Hub {
                 .collect(),
             plan_usage: self
                 .plan_usage
-                .get(&AccountId::DEFAULT)
+                .get(&ProfileId::DEFAULT)
                 .cloned()
                 .unwrap_or_default(),
             settings: self.settings.shared.clone(),
             last_seq: self.last_seq,
-            accounts,
+            profiles,
             other_plan_usage,
         }
     }
@@ -558,7 +658,7 @@ impl Hub {
             tracing::error!(error = %crate::hub::errors::chain(&error), "cannot log an event");
             self.lost_from_logs(seq);
         }
-        self.broadcast(&frame);
+        self.clients.send_event(&frame);
     }
 
     fn emit_all_details(&mut self, agent: AgentId, events: Vec<Event>) {
@@ -578,7 +678,7 @@ impl Hub {
             return;
         };
         self.save_details(agent, seq);
-        self.broadcast(&frame);
+        self.clients.send_event(&frame);
     }
 
     /// Saves an agent's whole details at `seq`, for a replay and for a restart.
@@ -638,38 +738,6 @@ impl Hub {
         self.save_agents();
     }
 
-    fn broadcast(&mut self, frame: &Frame) {
-        self.clients.retain(|client| {
-            let sent = client.try_send(frame.clone());
-            if sent.is_err() {
-                tracing::info!("dropped a client that reads too slowly or left");
-            }
-            sent.is_ok()
-        });
-    }
-
-    /// Sends a message that has no number and no log to every client. A client whose queue is
-    /// full misses it rather than being dropped, and so does one with no more than `spare` places
-    /// left, since an event that finds the queue full drops the client.
-    pub(super) fn send_unnumbered(&mut self, message: &ServerMessage, spare: usize) {
-        let frame = match Frame::encode(message) {
-            Ok(frame) => frame,
-            Err(error) => {
-                tracing::error!(%error, "cannot encode a message: it is lost");
-                return;
-            }
-        };
-        self.clients.retain(|client| {
-            if client.capacity() <= spare {
-                return !client.is_closed();
-            }
-            match client.try_send(frame.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => true,
-                Err(TrySendError::Closed(_)) => false,
-            }
-        });
-    }
-
     /// Emits what changed in an agent's view. A details change waits when the last one went out
     /// less than [`DETAILS_SPACING`] ago.
     pub(super) fn publish(&mut self, agent: AgentId) {
@@ -683,6 +751,7 @@ impl Hub {
                 event => self.emit(LogName::Agent(agent), event),
             }
         }
+        self.answer_history_waits(agent);
     }
 
     /// Sends what changed in the details now, or holds them until [`DETAILS_SPACING`] passed since
@@ -761,6 +830,7 @@ impl Hub {
         let config = DaemonConfig {
             state_dir: folder.to_owned(),
             claude_program: folder.join("no-claude"),
+            codex_program: folder.join("no-codex"),
             claude_config_dir: folder.join("claude"),
             claude_config_source: crate::daemon_config::ClaudeConfigSource::Home,
         };
@@ -799,8 +869,10 @@ impl Hub {
         inputs: &mut mpsc::Receiver<HubInput>,
         request: Request,
     ) -> Result<ResponseBody, ErrorBody> {
+        use crate::hub::ClientId;
+
         let (reply, answered) = oneshot::channel();
-        self.request(request, reply);
+        self.client_request(ClientId::for_test(0), request, reply);
         self.await_answer(inputs, answered).await
     }
 }
@@ -815,7 +887,7 @@ fn saved_record(agent: &Agent) -> Option<AgentRecord> {
         }
         if let Some(place) = pending.goes_back_to() {
             record.folder.clone_from(&place.folder);
-            record.account = place.account;
+            record.profile = place.profile;
         }
     }
     Some(record)
@@ -841,10 +913,10 @@ mod tests {
     use std::path::Path;
 
     use cockpit_protocol::{
-        AgentParams, BackgroundTaskId, ItemId, Mark, Position, PromptId, Request, ResponseBody,
-        ResponseResult, ScheduledPrompt, ScheduledPromptId, SendTrigger, Settings, Subagent,
-        SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskStatus, WaitingPrompt,
-        WaitingState,
+        AgentParams, BackgroundTaskId, HarnessKind, ItemId, Mark, Position, PromptId, Request,
+        ResponseBody, ResponseResult, ScheduledPrompt, ScheduledPromptId, SendTrigger, Settings,
+        Subagent, SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskStatus,
+        WaitingPrompt, WaitingState,
     };
     use tokio::sync::oneshot;
 
@@ -872,10 +944,14 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
+                taken_up: None,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -924,7 +1000,10 @@ mod tests {
 
     /// The seq and the details of each details frame a replay after `after` sends.
     fn replayed_details(hub: &mut Hub, after: u64) -> Vec<(u64, AgentDetails)> {
-        let Joined::Replay { details, .. } = hub.register(Some(Seq::new(after))).joined else {
+        let Joined::Replay { details, .. } = hub
+            .register(Some(Seq::new(after)), OutputOf::EveryTerminal)
+            .joined
+        else {
             panic!("expected a replay");
         };
         details
@@ -1231,7 +1310,7 @@ mod tests {
         assert_eq!(
             answer.await.unwrap(),
             ResponseResult::Ok(ResponseBody::Details {
-                details: with_task("two"),
+                details: Box::new(with_task("two")),
                 last_seq: Some(Seq::new(2)),
             })
         );
@@ -1429,9 +1508,24 @@ mod tests {
         assert_eq!(
             answer.await.unwrap(),
             ResponseResult::Ok(ResponseBody::Details {
-                details: with_task("one"),
+                details: Box::new(with_task("one")),
                 last_seq: Some(Seq::new(1)),
             })
         );
+    }
+
+    /// The welcome gives the home folder the hub knows, from which the app expands a typed `~`.
+    #[test]
+    fn a_registration_gives_the_home_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::for_tests(&temp.path().join("state"));
+        hub.home = Some(PathBuf::from("/home/dev"));
+
+        let with_home = hub.register(None, OutputOf::EveryTerminal).home;
+        hub.home = None;
+        let without = hub.register(None, OutputOf::EveryTerminal).home;
+
+        assert_eq!(with_home, Some(PathBuf::from("/home/dev")));
+        assert_eq!(without, None);
     }
 }

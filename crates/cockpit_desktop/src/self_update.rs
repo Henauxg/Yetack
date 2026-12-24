@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use cockpit_app::state::AppState;
 use cockpit_app::state::daemon_probe::LinuxCpu;
 use dioxus::prelude::{ReadableExt, Signal, UnboundedReceiver, WritableExt};
 use sha2::{Digest, Sha256};
@@ -36,7 +37,7 @@ use crate::desktop_state::DesktopState;
 use crate::zip_archive::{
     Entry, EntryKind, Limits, NAME_SEPARATOR, UnpackError, ZipArchive, ZipError,
 };
-use crate::{command_line, demo, server_daemon};
+use crate::{command_line, demo, harness_release, server_daemon};
 
 const LATEST_URL: &str = concat!(
     "https://api.github.com/repos/",
@@ -219,12 +220,13 @@ pub async fn latest_release() -> Result<Release, CheckError> {
     tokio::task::spawn_blocking(|| fetch_release(LATEST_URL)).await?
 }
 
-/// Checks for a newer release after `app_update::first_check_delay`, then once a day while the
+/// Checks for a newer release of the app, and for a newer Claude Code, after `app_update::first_check_delay`, then once a day while the
 /// setting is on, and at once when `asked` says so: "Check now", or the setting turned on. The
 /// demo makes one up and never touches the network. A failed check goes to the log and to About,
 /// and the next round tries again.
 pub async fn check_releases(
     mut desktop: Signal<DesktopState>,
+    mut state: Signal<AppState>,
     mut asked: UnboundedReceiver<CheckAsk>,
 ) {
     use futures_util::StreamExt;
@@ -252,10 +254,10 @@ pub async fn check_releases(
             continue;
         }
         app_update::check_started(&mut desktop.write());
-        let latest = if demo {
-            Ok(demo::app_release())
+        let (latest, claude_code) = if demo {
+            (Ok(demo::app_release()), Ok(demo::harnesses::published()))
         } else {
-            latest_release().await
+            tokio::join!(latest_release(), harness_release::latest_claude_code())
         };
         // The check that just ended answers the asks that came while it ran.
         while let Ok(more) = asked.try_recv() {
@@ -264,6 +266,16 @@ pub async fn check_releases(
             }
         }
         let mut desktop = desktop.write();
+        match claude_code {
+            Ok(version) => {
+                tracing::info!("the newest Claude Code is {version}");
+                if ask == Some(CheckAsk::Now) || desktop.prefs.updates.check {
+                    desktop.prefs.updates.claude_code = Some(version.clone());
+                    state.write().published.claude_code = Some(version);
+                }
+            }
+            Err(error) => tracing::warn!("cannot check for a new Claude Code: {error}"),
+        }
         match latest {
             Ok(release) => {
                 tracing::info!("the latest release of the app is {}", release.version);

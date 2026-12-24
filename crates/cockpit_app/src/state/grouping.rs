@@ -204,7 +204,7 @@ pub fn machine_shown_on_row(state: &AppState, agent: AgentId) -> Option<MachineI
 const TAG_MIN_CHARS: usize = 3;
 
 /// The machine's short tag on a row: the start of its name, as many letters as tell it apart
-/// from the other machines' names, and at least [`TAG_MIN_CHARS`]. With machines "devbox" and
+/// from the other machines' names, and at least `TAG_MIN_CHARS`. With machines "devbox" and
 /// "devops", the tags are "devb" and "devo". `None` for a machine the app does not know.
 pub fn machine_tag(state: &AppState, machine: MachineId) -> Option<String> {
     let name = state.machines.get(machine)?.daemon.machine.as_str();

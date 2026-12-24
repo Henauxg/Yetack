@@ -8,6 +8,7 @@ use cockpit_protocol::ImageMediaType;
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd,
 };
+use url::Url;
 
 use crate::path_style::PathStyle;
 
@@ -22,6 +23,9 @@ const TASK_OPEN: &str = "[ ] ";
 /// What starts a link's fragment, as in `docs/plan.md#decisions`.
 const FRAGMENT: char = '#';
 
+/// What starts an address's query, as in `file:///tmp/a.md?raw=1`.
+const QUERY: char = '?';
+
 /// What starts a GitHub-style line fragment, as in `src/main.rs#L12`.
 const LINE_FRAGMENT: char = 'L';
 
@@ -31,10 +35,15 @@ const SCHEME_SEPARATOR: &str = "://";
 /// The schemes of the links that open in the browser.
 const WEB_SCHEMES: [&str; 2] = ["http", "https"];
 
-/// The starts of the bare web addresses that a text turns into links.
-const WEB_URL_STARTS: [&str; 2] = ["http://", "https://"];
-/// What both of [`WEB_URL_STARTS`] start with.
-const WEB_URL_PREFIX: &str = "http";
+/// The starts of the bare addresses that a text turns into links: web addresses, and addresses
+/// of a file, which open the file view.
+const URL_STARTS: [&str; 3] = ["http://", "https://", FILE_URL_START];
+
+/// How an address of a file starts, as in `file:///home/dev/notes.md`.
+const FILE_URL_START: &str = "file://";
+
+/// The host a file's address may name: this machine, which is the agent's.
+const LOCAL_HOST: &str = "localhost";
 
 /// File names that a code span may hold alone, as in `Makefile`: names without an extension,
 /// and names whose extension is too often a field's to count alone.
@@ -520,6 +529,13 @@ fn heading_number(level: HeadingLevel) -> u8 {
 /// view.
 fn code_span(code: &str, style: PathStyle) -> Inline {
     let trimmed = code.trim();
+    if let Some((path, line)) = file_url_target(trimmed, style) {
+        return Inline::File(FileRef {
+            text: trimmed.to_owned(),
+            path,
+            line,
+        });
+    }
     match find_file_refs(trimmed, style).as_slice() {
         [TextPiece::File(file)] => Inline::File(file.clone()),
         _ if is_bare_file(trimmed, style) => Inline::File(FileRef {
@@ -573,8 +589,9 @@ fn is_bare_file(code: &str, style: PathStyle) -> bool {
                 .any(|known| known.eq_ignore_ascii_case(extension)))
 }
 
-/// An image file the message shows, by the same rule as a link to a file. A web image is not
-/// fetched: it shows as a link with its alt text, and anything else as that text.
+/// An image file the message shows, by the same rule as a link to a file, a `file://` address
+/// included. A web image is not fetched: it shows as a link with its alt text, and anything else
+/// as that text.
 fn image(url: &str, content: Vec<Inline>, file_folder: Option<&Path>, style: PathStyle) -> Inline {
     let alt = plain_text(&content);
     if is_web_url(url) {
@@ -594,7 +611,7 @@ fn image(url: &str, content: Vec<Inline>, file_folder: Option<&Path>, style: Pat
             .and_then(ImageMediaType::from_file_name)
             .is_some()
     };
-    match local_file_target(url, file_folder, style) {
+    match link_target(url, file_folder, style) {
         Some((path, None)) if is_image(&path) => Inline::Image {
             path: path.into_owned(),
             alt,
@@ -618,7 +635,7 @@ fn link(
             content: unlinked(content),
         }];
     }
-    let Some((path, line)) = local_file_target(url, file_folder, style) else {
+    let Some((path, line)) = link_target(url, file_folder, style) else {
         return content;
     };
     let text = plain_text(&content);
@@ -631,6 +648,17 @@ fn link(
         path: path.into_owned(),
         line,
     })]
+}
+
+/// The path and line of the file a link or an image names: a `file://` address, or a path.
+fn link_target<'target>(
+    url: &'target str,
+    file_folder: Option<&Path>,
+    style: PathStyle,
+) -> Option<(Cow<'target, str>, Option<u32>)> {
+    file_url_target(url, style)
+        .map(|(path, line)| (Cow::Owned(path), line))
+        .or_else(|| local_file_target(url, file_folder, style))
 }
 
 /// A web link's content, whose links, files and images become their text: a click anywhere in
@@ -664,7 +692,62 @@ pub fn is_web_url(url: &str) -> bool {
             .iter()
             .any(|web| scheme.eq_ignore_ascii_case(web))
     });
-    web_scheme && url::Url::parse(url).is_ok()
+    web_scheme && Url::parse(url).is_ok()
+}
+
+/// The path and line that an address of a file names on the agent's machine: `file:///a/b.rs`,
+/// `file://localhost/a/b.rs`, or `file:///C:/a/b.rs` on Windows, its `%20`s read as spaces, with
+/// a line as a link to a file has one. An address of another host, with a query, or of a path
+/// that is not absolute names no file: the file view opens it as it would that path.
+fn file_url_target(url: &str, style: PathStyle) -> Option<(String, Option<u32>)> {
+    let written_as_file = url
+        .get(..FILE_URL_START.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(FILE_URL_START));
+    // `url` drops tabs, and control characters at the ends, which would open another path.
+    if !written_as_file || url.chars().any(char::is_control) {
+        return None;
+    }
+    if goes_up_or_hides_a_line(url.get(FILE_URL_START.len()..).unwrap_or_default(), style) {
+        return None;
+    }
+    let parsed = Url::parse(url).ok()?;
+    let local = parsed
+        .host_str()
+        .is_none_or(|host| host.is_empty() || host.eq_ignore_ascii_case(LOCAL_HOST));
+    if !local || parsed.query().is_some() {
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(parsed.path())
+        .decode_utf8()
+        .ok()?;
+    // A `#` decoded from `%23` would cut the path where a line's fragment starts.
+    if decoded.contains(FRAGMENT) {
+        return None;
+    }
+    let path = match decoded.strip_prefix('/') {
+        Some(drive_path) if style.drive_len(drive_path) > 0 => drive_path,
+        _ => &decoded,
+    };
+    if !style.is_absolute(path) {
+        return None;
+    }
+    let target = match parsed.fragment() {
+        Some(fragment) => format!("{path}{FRAGMENT}{fragment}"),
+        None => path.to_owned(),
+    };
+    let (path, line) = local_file_target(&target, None, style)?;
+    Some((path.into_owned(), line))
+}
+
+/// Whether the path of an address of a file, as written, goes up with `..` (`%2e%2e` too, and
+/// between backslashes, which `url` reads as slashes), which `url` would resolve, or holds a
+/// `%3A`, which would read as a line's colon once decoded.
+fn goes_up_or_hides_a_line(written: &str, style: PathStyle) -> bool {
+    let path = written.split([QUERY, FRAGMENT]).next().unwrap_or_default();
+    let hides_a_line = path.to_ascii_lowercase().contains("%3a");
+    let as_url_reads = path.replace('\\', "/");
+    let decoded = percent_encoding::percent_decode_str(&as_url_reads).decode_utf8_lossy();
+    hides_a_line || style.goes_up(&decoded)
 }
 
 /// The path and line of a link to a file: an absolute path, or one relative to the agent's
@@ -729,7 +812,7 @@ fn line_suffix(suffix: &str) -> Option<u32> {
 /// files it reads. A `?`, a leading `~` or a leading `//` belongs to a URL, a shell or a network
 /// share.
 fn is_file_target(path: &str, style: PathStyle) -> bool {
-    if path.contains('?') || path.starts_with('~') || path.chars().any(char::is_control) {
+    if path.contains(QUERY) || path.starts_with('~') || path.chars().any(char::is_control) {
         return false;
     }
     let leading_separators = path
@@ -759,7 +842,7 @@ fn merge_texts(inlines: Vec<Inline>) -> Vec<Inline> {
     merged
 }
 
-/// Merges adjacent texts, then splits them around `path:line` references.
+/// Merges adjacent texts, then splits them around `path:line` references and bare addresses.
 fn finish_inlines(inlines: Vec<Inline>, style: PathStyle) -> Vec<Inline> {
     let merged = merge_texts(inlines);
     let mut finished = Vec::with_capacity(merged.len());
@@ -768,18 +851,26 @@ fn finish_inlines(inlines: Vec<Inline>, style: PathStyle) -> Vec<Inline> {
             finished.push(inline);
             continue;
         };
-        for (between, url) in split_web_urls(&text) {
+        for (between, url) in split_urls(&text, style) {
             for piece in find_file_refs(between, style) {
                 match piece {
                     TextPiece::Text(part) => finished.push(Inline::Text(part.to_owned())),
                     TextPiece::File(file) => finished.push(Inline::File(file)),
                 }
             }
-            if let Some(url) = url {
-                finished.push(Inline::Link {
+            let Some(url) = url else {
+                continue;
+            };
+            match file_url_target(url, style) {
+                Some((path, line)) => finished.push(Inline::File(FileRef {
+                    text: url.to_owned(),
+                    path,
+                    line,
+                })),
+                None => finished.push(Inline::Link {
                     url: url.to_owned(),
                     content: vec![Inline::Text(url.to_owned())],
-                });
+                }),
             }
         }
     }
@@ -792,34 +883,42 @@ enum TextPiece<'text> {
     File(FileRef),
 }
 
-/// The bare web addresses in `text`, each with the text before it, then the text after the last.
-/// An address starts at a word's start with "http://" or "https://" and runs to a space. A
-/// sentence's last punctuation and a closing parenthesis it does not open stay out of it.
-fn split_web_urls(text: &str) -> Vec<(&str, Option<&str>)> {
+/// The bare addresses in `text`, each with the text before it, then the text after the last: web
+/// addresses, and addresses of a file the file view opens. An address starts at a word's start
+/// with "http://", "https://" or "file://" and runs to a space. A sentence's last punctuation and
+/// a closing parenthesis it does not open stay out of it. Once a word's first address is refused,
+/// the rest of that word stays text, so that each word is read once.
+fn split_urls(text: &str, style: PathStyle) -> Vec<(&str, Option<&str>)> {
     let lower = text.to_ascii_lowercase();
     let mut pieces = Vec::new();
     let mut plain_start = 0;
-    for (start, _) in lower.match_indices(WEB_URL_PREFIX) {
-        let rest = lower.get(start..).unwrap_or_default();
-        let Some(scheme) = WEB_URL_STARTS
-            .iter()
-            .find(|scheme| rest.starts_with(*scheme))
-        else {
+    // Each word is read once: an address it starts with, refused or not, ends where it does.
+    let mut word_end = 0;
+    for (separator, _) in lower.match_indices(SCHEME_SEPARATOR) {
+        let Some((start, scheme)) = URL_STARTS.iter().find_map(|scheme| {
+            let start = (separator + SCHEME_SEPARATOR.len()).checked_sub(scheme.len())?;
+            lower
+                .get(start..)
+                .is_some_and(|rest| rest.starts_with(*scheme))
+                .then_some((start, *scheme))
+        }) else {
             continue;
         };
         let word_start = text
             .get(..start)
             .and_then(|before| before.chars().next_back())
             .is_none_or(|before| before.is_whitespace() || "([<\"'".contains(before));
-        if start < plain_start || !word_start {
+        if start < plain_start || start < word_end || !word_start {
             continue;
         }
         let rest = text.get(start..).unwrap_or_default();
         let length = rest
             .find(|character: char| character.is_whitespace() || "<>\"`".contains(character))
             .unwrap_or(rest.len());
+        word_end = start + length;
         let url = trim_url_end(rest.get(..length).unwrap_or_default());
-        if url.len() <= scheme.len() || !is_web_url(url) {
+        let known = is_web_url(url) || file_url_target(url, style).is_some();
+        if url.len() <= scheme.len() || !known {
             continue;
         }
         pieces.push((text.get(plain_start..start).unwrap_or_default(), Some(url)));
@@ -1005,6 +1104,8 @@ fn find_file_refs(text: &str, style: PathStyle) -> Vec<TextPiece<'_>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     /// The agent's folder in these tests.
@@ -1421,6 +1522,13 @@ mod tests {
             }]
         );
         assert_eq!(
+            paragraph("![the dot](file:///tmp/step-dot/versions.png)"),
+            vec![Inline::Image {
+                path: "/tmp/step-dot/versions.png".to_owned(),
+                alt: "the dot".to_owned()
+            }]
+        );
+        assert_eq!(
             paragraph("![logo](https://example.org/logo.png)"),
             vec![Inline::Link {
                 url: "https://example.org/logo.png".to_owned(),
@@ -1432,6 +1540,8 @@ mod tests {
             "chart.png:12",
             "../chart.png",
             "//host/chart.png",
+            "file://host/chart.png",
+            "file:///tmp/notes.md",
         ] {
             assert_eq!(
                 paragraph(&format!("![a chart]({target})")),
@@ -1509,14 +1619,32 @@ mod tests {
         let mut long = "url=http://a.example.org ".repeat(16_000);
         long.push_str("https://b.example.org");
         let closed = format!("https://c.example.org{}", ")".repeat(64_000));
-        let started = std::time::Instant::now();
+        let started = Instant::now();
 
-        let pieces = split_web_urls(&long);
+        let pieces = split_urls(&long, PathStyle::Unix);
         let trimmed = trim_url_end(&closed);
 
         assert_eq!(pieces.len(), 2);
         assert_eq!(trimmed, "https://c.example.org");
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A word of refused addresses, as an agent may write, is read once, whatever its scheme.
+    #[test]
+    fn a_word_of_refused_addresses_splits_in_linear_time() {
+        for refused in ["(http://[", "(file://x/", "(file:///tmp/a"] {
+            let long = refused.repeat(10_000);
+            let started = Instant::now();
+
+            let pieces = split_urls(&long, PathStyle::Unix);
+
+            assert_eq!(pieces, [(long.as_str(), None)], "{refused}");
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "{refused} took {:?}",
+                started.elapsed()
+            );
+        }
     }
 
     #[test]
@@ -1840,7 +1968,6 @@ mod tests {
         let targets = [
             "javascript:alert(1)",
             "JavaScript:void(0)",
-            "file:///etc/hosts",
             "mailto:someone@example.org",
             "data:text/html,hello",
             "ftp://example.org/a.txt",
@@ -1868,6 +1995,121 @@ mod tests {
                 content: vec![text("d")]
             }]
         );
+    }
+
+    /// An address of a file on the agent's machine opens the file view, as that path would: bare
+    /// in the text, in a code span, or as a link's address.
+    #[test]
+    fn a_file_address_opens_the_file_view() {
+        let opened = |written: &str, path: &str, line: Option<u32>| {
+            Inline::File(FileRef {
+                text: written.to_owned(),
+                path: path.to_owned(),
+                line,
+            })
+        };
+
+        assert_eq!(
+            paragraph("Open file:///tmp/step-dot/index.html, then the shot."),
+            vec![
+                text("Open "),
+                opened(
+                    "file:///tmp/step-dot/index.html",
+                    "/tmp/step-dot/index.html",
+                    None
+                ),
+                text(", then the shot."),
+            ]
+        );
+        assert_eq!(
+            paragraph("`file://localhost/work/My%20notes/a.rs#L12`"),
+            vec![opened(
+                "file://localhost/work/My%20notes/a.rs#L12",
+                "/work/My notes/a.rs",
+                Some(12)
+            )]
+        );
+        assert_eq!(
+            paragraph("[the mockup](FILE:///tmp/step-dot/index.html)"),
+            vec![opened("the mockup", "/tmp/step-dot/index.html", None)]
+        );
+        assert_eq!(
+            file_url_target("file:///C:/work/calc/a.rs", PathStyle::Windows),
+            Some(("C:/work/calc/a.rs".to_owned(), None))
+        );
+    }
+
+    /// An address of a file that the file view would not open as a path stays text: another
+    /// host's, one with a query, one whose path is not absolute, or one that hides a `#` in it.
+    #[test]
+    fn a_file_address_the_file_view_cannot_open_stays_text() {
+        let refused = [
+            "file://server/share/a.md",
+            "file:///tmp/a.md?raw=1",
+            "file:///tmp/a%23b.md",
+            "file:///tmp/a/../b.md",
+            "file:///tmp/a/%2E%2e/b.md",
+            "file:///tmp/a%3A12",
+            "file:///tmp/a.rs:twelve",
+            "file:a.md",
+        ];
+        for address in refused {
+            assert_eq!(file_url_target(address, PathStyle::Unix), None, "{address}");
+            assert_eq!(
+                paragraph(&format!("see {address}")),
+                vec![text(&format!("see {address}"))],
+                "{address}"
+            );
+            assert_eq!(
+                paragraph(&format!("[label]({address})")),
+                vec![text("label")],
+                "{address}"
+            );
+        }
+    }
+
+    /// `url` reads a `\` as a `/`, so a `..` between backslashes goes up as it would between
+    /// slashes. Markdown takes `\\` for one backslash, but a code span takes it as written.
+    #[test]
+    fn a_file_address_that_goes_up_between_backslashes_stays_text() {
+        let address = r"file:///tmp/a\..\b.md";
+
+        assert_eq!(file_url_target(address, PathStyle::Unix), None);
+        assert_eq!(
+            paragraph(&format!("`{address}`")),
+            vec![Inline::Code(address.to_owned())]
+        );
+        assert_eq!(
+            paragraph(r"see file:///tmp/a\\..\\b.md"),
+            vec![text(&format!("see {address}"))]
+        );
+        assert_eq!(
+            paragraph(r"[label](<file:///tmp/a\\..\\b.md>)"),
+            vec![text("label")]
+        );
+    }
+
+    /// `url` drops a tab, and a control character at an end, which would open another file than
+    /// the one written: the address stays as written, as a path with a control character would.
+    #[test]
+    fn a_file_address_with_a_control_character_stays_as_written() {
+        for address in ["file:///tmp/a\tb.rs", "file:///tmp/a.rs\u{1}"] {
+            assert_eq!(
+                file_url_target(address, PathStyle::Unix),
+                None,
+                "{address:?}"
+            );
+            assert_eq!(
+                paragraph(&format!("`{address}`")),
+                vec![Inline::Code(address.to_owned())],
+                "{address:?}"
+            );
+            assert_eq!(
+                paragraph(&format!("[label](<{address}>)")),
+                vec![text("label")],
+                "{address:?}"
+            );
+        }
     }
 
     /// The daemon decides which files it reads: a link to one outside the agent's folder asks it.

@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/set_config_option",
+  "params": {
+    "sessionId": "session-1",
+    "configId": "web",
+    "type": "boolean",
+    "value": false
+  }
+}

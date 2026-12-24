@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call-1",
+      "title": "cargo test",
+      "name": "shell",
+      "kind": "execute",
+      "status": "in_progress",
+      "locations": [
+        {
+          "path": "/srv/shop"
+        }
+      ],
+      "rawInput": {
+        "command": "cargo test"
+      }
+    }
+  }
+}

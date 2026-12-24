@@ -11,7 +11,7 @@ const THIS_MACHINE: &str = "this machine";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReachLabel {
     /// The SSH host, or "this machine", as the app's sentences say it. The preferences of the
-    /// machine's agents and accounts are saved under it.
+    /// machine's agents and profiles are saved under it.
     pub machine: String,
     pub place: ReachPlace,
 }
@@ -94,7 +94,7 @@ mod tests {
     use super::*;
     use crate::local;
 
-    /// The preferences of this computer's agents and accounts are saved under the label's
+    /// The preferences of this computer's agents and profiles are saved under the label's
     /// machine, which an upgrade must not change.
     #[test]
     fn this_computer_keeps_its_preferences_key_and_shows_as_local() {

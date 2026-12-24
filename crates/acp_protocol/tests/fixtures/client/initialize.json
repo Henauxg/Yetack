@@ -1,0 +1,33 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": 1,
+    "clientCapabilities": {
+      "fs": {
+        "readTextFile": false,
+        "writeTextFile": false
+      },
+      "terminal": false,
+      "session": {
+        "compaction": {},
+        "configOptions": {
+          "boolean": {}
+        }
+      },
+      "elicitation": {
+        "form": {}
+      },
+      "subagents": {},
+      "_meta": {
+        "opencode/child-session-updates": true
+      }
+    },
+    "clientInfo": {
+      "name": "yetack",
+      "title": "Yetack",
+      "version": "0.6.0"
+    }
+  }
+}

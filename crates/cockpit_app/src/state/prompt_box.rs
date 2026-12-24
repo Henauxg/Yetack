@@ -38,7 +38,7 @@ impl PromptField {
             PageKey::NewAgent => Some(Self::NewAgent),
             PageKey::Task(tab) => Some(Self::Task(tab)),
             PageKey::Settings
-            | PageKey::Accounts
+            | PageKey::Profiles
             | PageKey::Machines
             | PageKey::Image { .. }
             | PageKey::AgentMap(_)

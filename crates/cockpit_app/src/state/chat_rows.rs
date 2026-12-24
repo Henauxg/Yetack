@@ -10,12 +10,11 @@ use cockpit_protocol::{
 };
 use serde_json::Value;
 
+use super::tool_shape::ToolAction;
 use super::work_runs::{self, Unit};
-use super::{AgentEntry, AppState, accounts, actions, awaiting_approval, file_edits};
-use crate::render::SearchTool;
+use super::{AgentEntry, AppState, actions, awaiting_approval, profiles};
 
-/// Claude Code's tool that starts a skill, and its input fields.
-const SKILL_TOOL: &str = "Skill";
+/// The input fields of a skill's call.
 const SKILL_FIELD: &str = "skill";
 const ARGS_FIELD: &str = "args";
 
@@ -121,7 +120,7 @@ fn skill_call(item: &TranscriptItem) -> Option<&ToolCall> {
     }
 }
 pub fn is_skill(call: &ToolCall) -> bool {
-    call.tool == SKILL_TOOL
+    ToolAction::of(call) == ToolAction::Skill
 }
 /// The notice Claude Code adds after a skill's call, which holds the skill's instructions.
 fn is_instructions_of(next: &TranscriptItem, item: &TranscriptItem, call: &ToolCall) -> bool {
@@ -145,8 +144,7 @@ fn explores(item: &TranscriptItem, awaiting: &BTreeSet<ItemId>) -> bool {
 }
 /// A read or a search: a call that only looks at the agent's files.
 fn only_looks(call: &ToolCall) -> bool {
-    let looks = call.tool == file_edits::READ_TOOL || call.tool.parse::<SearchTool>().is_ok();
-    looks && call.edit.is_none()
+    matches!(ToolAction::of(call), ToolAction::Read | ToolAction::Search) && call.edit.is_none()
 }
 /// Whether a call can show in a row with other items: a skill's call, a read or a search.
 pub fn shares_a_row(call: &ToolCall) -> bool {
@@ -309,7 +307,7 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
     let items: Vec<&TranscriptItem> = entry.transcript.items().collect();
     let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
     let awaiting = awaiting_approval(&items);
-    let sign_in_notice = accounts::sign_in_turn(entry).and_then(|turn| turn.notice);
+    let sign_in_notice = profiles::sign_in_turn(entry).and_then(|turn| turn.notice);
     let TopItems {
         items: top,
         allowed,
@@ -330,7 +328,9 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{NoticeKind, PendingId, ToolCallStatus};
+    use std::path::PathBuf;
+
+    use cockpit_protocol::{AllowOnce, NoticeKind, PendingId, ToolCallStatus, ToolKind};
     use serde_json::json;
 
     use super::*;
@@ -342,6 +342,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: tool.to_owned(),
                 summary: summary.to_owned(),
+                kind: None,
                 input: json!({}),
                 status,
                 output: None,
@@ -404,6 +405,32 @@ mod tests {
         assert_eq!(shapes, [vec![1, 2, 3], vec![4], vec![5], vec![6]]);
         assert!(matches!(rows.first(), Some(Row::Explored { .. })));
         assert!(matches!(rows.get(2), Some(Row::Item(_))));
+    }
+    #[test]
+    fn commands_that_only_read_and_search_take_one_row() {
+        let shell = |id: u32, kind: ToolKind| {
+            let mut item = call(id, "Shell", "cat a.rs", ToolCallStatus::Done);
+            if let ItemBody::ToolCall(call) = &mut item.body {
+                call.kind = Some(kind);
+            }
+            item
+        };
+        let read = ToolKind::FileRead {
+            path: PathBuf::from("/work/app/a.rs"),
+        };
+        let items = [
+            shell(1, read),
+            shell(2, ToolKind::Search),
+            shell(3, ToolKind::Command),
+        ];
+        let refs: Vec<&TranscriptItem> = items.iter().collect();
+
+        let shapes: Vec<Vec<u32>> = rows(&refs, &BTreeSet::new(), None)
+            .iter()
+            .map(ids)
+            .collect();
+
+        assert_eq!(shapes, [vec![1, 2], vec![3]]);
     }
     #[test]
     fn a_run_ends_where_the_new_items_start() {
@@ -469,6 +496,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: Value::Null,
             status,
             output: None,
@@ -490,6 +518,8 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: call.map(ItemId::new),
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         }
     }
@@ -497,6 +527,7 @@ mod tests {
         AnswerState::Answered(ApprovalAnswer {
             decision,
             message: None,
+            always: None,
         })
     }
     #[test]

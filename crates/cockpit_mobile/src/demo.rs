@@ -4,21 +4,29 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{AccountColor, Project, ProjectId, ProjectRule};
-use cockpit_app::sample::{self, SampleAgent};
-use cockpit_app::state::accounts::SignIns;
+use cockpit_app::prefs::{ProfileColor, Project, ProjectId, ProjectRule};
+use cockpit_app::sample::{self, GONE_FOLDER, LEXER_FILE, PARSER_FOLDER, SampleAgent};
 use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::mcp_sign_in::{Finish, Poll, SignIn as McpSignIn, Waiting};
+use cockpit_app::state::mcp_sign_in_page::SignInPage;
+use cockpit_app::state::profiles::SignIns;
 use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::resume::{self, FolderState, Refusal};
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
-use cockpit_app::state::{AgentEntry, AppState, ConnectionState, MachineState};
+use cockpit_app::state::{
+    AgentEntry, AppState, Block, ConnectionState, Drafts, FormMenu, MachineState, NewAgentTab,
+    RelocateAction, actions, relocate,
+};
 use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    Account, AccountId, AccountState, AgentId, AgentStatus, AgentSummary, ClaudeRoute, Cores,
-    CostUsd, CredentialSource, EffortSource, LoadHistory, MachineLoad, Mark, PROTOCOL_VERSION,
-    PermissionMode, Position, ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionUse,
-    SignIn, SignInWait, TaskProgress, Timestamp,
+    AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval, ClaudeRoute, Cores,
+    CostUsd, CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, ItemId,
+    LoadHistory, LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode,
+    Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository,
+    ResourceUse, ServerLoad, SessionId, SessionUse, SignIn, SignInWait, TaskProgress, TerminalId,
+    Timestamp, TranscriptItem,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -37,6 +45,17 @@ const HERON: MachineId = MachineId::new(4);
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
+/// The profile signed in to an Anthropic Console login.
+const CONSOLE_PROFILE: u32 = 2;
+
+/// The profile signed in to ChatGPT, whose agents run in Codex.
+const CODEX_PROFILE: u32 = 3;
+
+/// The profile whose agents run in opencode.
+const ACP_PROFILE: u32 = 4;
+
+/// After every item of the first agent's sample.
+const EDIT_APPROVAL_ITEM: u32 = 500;
 
 /// What the demo opens on: `--demo machines`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, EnumString, IntoStaticStr, VariantArray)]
@@ -63,28 +82,90 @@ pub enum Scene {
     SignTimeout,
     NoKey,
     Agent,
+    Tabs,
+    Files,
+    File,
+    Menu,
+    RowMenu,
+    AgentProject,
+    Blocks,
+    McpServers,
+    McpServer,
+    McpSignInPage,
+    McpSignIn,
+    AgentMap,
+    Subagent,
+    SubagentWaits,
+    Terminal,
+    NewAgent,
+    NewAgentFolder,
+    NewAgentProfile,
+    ResumeSession,
+    WorkingFolder,
+    Move,
+    MoveFar,
+    MoveFolder,
+    FolderGone,
     Problem,
 }
 
 /// The conversation and details of each agent of `state`: a sample's, the samples taken in turn.
+/// An agent that runs in Codex takes one of Codex's, and one that runs in opencode its own.
 /// The live sample, whose conversation comes in pages of its own, is left out.
 pub fn samples(state: &AppState) -> BTreeMap<AgentId, SampleAgent> {
+    let samples = paired(state).into_iter();
+    samples
+        .filter_map(|(agent, sample)| {
+            let summary = state.agents.get(&agent)?.summary.clone();
+            Some((agent, SampleAgent { summary, ..sample }))
+        })
+        .collect()
+}
+
+fn paired(state: &AppState) -> Vec<(AgentId, SampleAgent)> {
     let samples: Vec<SampleAgent> = sample::agents(SystemTime::now())
         .into_iter()
         .filter(|sample| !sample.items.is_empty())
         .collect();
-    state
-        .agents
-        .values()
-        .zip(samples.iter().cycle())
-        .map(|(entry, sample)| {
-            let sample = SampleAgent {
-                summary: entry.summary.clone(),
-                ..sample.clone()
-            };
-            (entry.id(), sample)
-        })
-        .collect()
+    let agents_of = |harness: HarnessKind| {
+        let of_harness = state
+            .agents
+            .values()
+            .filter(move |entry| entry.summary.harness == harness);
+        of_harness.map(AgentEntry::id)
+    };
+    let mut paired: Vec<(AgentId, SampleAgent)> = agents_of(HarnessKind::ClaudeCode)
+        .zip(samples.iter().cycle().cloned())
+        .collect();
+    if let Some((_, first)) = paired.first_mut() {
+        first.items.push(edit_approval());
+    }
+    paired.extend(agents_of(HarnessKind::Codex).zip(sample::codex_agents(SystemTime::now())));
+    paired.extend(agents_of(HarnessKind::Acp).zip(sample::acp::acp_agents(SystemTime::now())));
+    paired
+}
+
+/// Claude asks to change a file: none of the samples waits for that.
+fn edit_approval() -> TranscriptItem {
+    let edit = FileEdit {
+        path: sample::in_folder(PARSER_FOLDER, LEXER_FILE),
+        old_text: "    let (mut line, mut column) = (1, 1);\n".to_owned(),
+        new_text: "    let mut line = 1;\n    let mut column = 1;\n".to_owned(),
+        texts: EditTexts::Kept,
+    };
+    let approval = Approval {
+        pending: PendingId::new("demo-edit".to_owned()),
+        tool: "Edit".to_owned(),
+        summary: LEXER_FILE.to_owned(),
+        input: serde_json::Value::Null,
+        edit: Some(edit),
+        reason: None,
+        answer: AnswerState::Waiting,
+        tool_call: None,
+        always: Vec::new(),
+        allow_once: AllowOnce::Offered,
+    };
+    sample::item(EDIT_APPROVAL_ITEM, None, ItemBody::Approval(approval))
 }
 
 /// The state a scene opens on.
@@ -172,11 +253,188 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             stop(&mut state, &mut phone, NeedsUser::NoKey(error));
         }
         Scene::Agent => phone.open_agent(&mut state, ATLAS.app_agent(AgentId::new(2))),
+        Scene::Tabs => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_file(&mut state, agent, LEXER_FILE.into(), None);
+            phone.open_tabs(&mut state, agent);
+        }
+        Scene::Files => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_files(&mut state, agent);
+        }
+        Scene::File => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_file(&mut state, agent, LEXER_FILE.into(), Some(17));
+        }
+        Scene::Menu => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.picker = Some(Picker::Agent(agent));
+        }
+        Scene::RowMenu => phone.picker = Some(Picker::AgentRow(idle_agent())),
+        Scene::AgentProject => phone.picker = Some(Picker::AgentProject(idle_agent())),
+        Scene::Blocks => {
+            let agent = open_first(&mut state, &mut phone);
+            phone.open_block(&mut state, agent, Block::Tasks);
+        }
+        Scene::McpServers | Scene::McpServer | Scene::McpSignInPage | Scene::McpSignIn => {
+            let agent = open_first(&mut state, &mut phone);
+            // The demo's details give the servers' status.
+            phone.open_mcp_servers(&mut state, agent);
+            if scene == Scene::McpServer {
+                phone.open_mcp_server(&mut state, agent, "tickets".to_owned());
+            }
+            let sign_in = match (scene, waiting_sign_in()) {
+                (Scene::McpSignInPage, Some(waiting)) => Some(McpSignIn::ToOpen(waiting)),
+                (Scene::McpSignIn, Some(waiting)) => Some(McpSignIn::InBrowser(waiting)),
+                _ => None,
+            };
+            if let Some(sign_in) = sign_in {
+                let server = "calendar".to_owned();
+                state
+                    .ui
+                    .mcp_sign_ins
+                    .insert((agent, server.clone()), sign_in);
+                phone.open_mcp_server(&mut state, agent, server);
+            }
+        }
+        Scene::AgentMap | Scene::Subagent | Scene::SubagentWaits => {
+            if let Some(agent) = open_map_agent(&mut state, &mut phone) {
+                match scene {
+                    Scene::Subagent => phone.open_subagent(&mut state, agent, parent_subagent()),
+                    Scene::SubagentWaits => {
+                        phone.open_subagent(&mut state, agent, waiting_subagent())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Scene::Terminal => {
+            let agent = open_first(&mut state, &mut phone);
+            let terminal = MachineId::of(agent).app_terminal(TerminalId::new(1));
+            phone.show_terminal(&mut state, agent, terminal);
+        }
+        Scene::NewAgent | Scene::NewAgentFolder | Scene::NewAgentProfile | Scene::ResumeSession => {
+            open_form(&mut state, &mut phone, scene)
+        }
+        Scene::WorkingFolder
+        | Scene::Move
+        | Scene::MoveFar
+        | Scene::MoveFolder
+        | Scene::FolderGone => open_move(&mut state, &mut phone, scene),
         Scene::Problem => {
             phone.problem = Some("cannot understand servers.json: expected value".to_owned());
         }
     }
     (state, phone)
+}
+
+/// Opens the new agent form as `scene` shows it.
+fn open_form(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
+    let mut drafts = Drafts::default();
+    phone.open_new_agent(state, &mut drafts);
+    match scene {
+        Scene::NewAgentFolder => phone.open(Screen::NewAgentFolder),
+        Scene::NewAgentProfile => phone.open_form_menu(state, &drafts, FormMenu::Profile),
+        Scene::ResumeSession => {
+            actions::with_new_agent_form(state, |form| form.tab = NewAgentTab::Resume);
+        }
+        _ => {}
+    }
+}
+
+/// Opens what `scene` shows of a conversation that moves.
+fn open_move(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
+    let mut drafts = Drafts::default();
+    if scene == Scene::FolderGone {
+        let agent = gone_agent();
+        phone.open_agent(state, agent);
+        let refusal = Refusal {
+            reason: format!("{GONE_FOLDER} is not a folder on this machine"),
+            folder_state: FolderState::Gone,
+        };
+        resume::refused(state, agent, GONE_FOLDER.into(), refusal);
+        return;
+    }
+    let agent = idle_agent();
+    phone.open_agent(state, agent);
+    if scene == Scene::WorkingFolder {
+        phone.picker = Some(Picker::WorkingFolder(agent));
+        return;
+    }
+    phone.open_relocate(state, &mut drafts, agent, RelocateAction::Move);
+    if scene == Scene::MoveFar {
+        relocate::pick_machine(state, &mut drafts, KESTREL, agent);
+    }
+    if scene == Scene::MoveFolder {
+        phone.open(Screen::RelocateFolder(agent));
+    }
+}
+
+/// An agent that can move: it waits for its next message.
+pub fn idle_agent() -> AgentId {
+    ATLAS.app_agent(AgentId::new(RELEASE_NOTES))
+}
+
+/// The agent that exited, whose folder is gone.
+pub fn gone_agent() -> AgentId {
+    ATLAS.app_agent(AgentId::new(CERTIFICATES))
+}
+
+/// A sign-in whose page the demo leaves closed, and whose address the user has to paste.
+fn waiting_sign_in() -> Option<Waiting> {
+    Some(Waiting {
+        page: SignInPage::of("https://calendar.example.com/authorize?state=demo")?,
+        finish: Finish::Paste {
+            reason: "The app cannot listen on port 8765 of this phone: it is taken.".to_owned(),
+        },
+        since: Instant::now(),
+        opened: true,
+        poll: Poll::default(),
+    })
+}
+
+/// The agent whose sample has files.
+pub fn first_agent() -> AgentId {
+    KESTREL.app_agent(AgentId::new(1))
+}
+
+/// Opens the first agent's page.
+fn open_first(state: &mut AppState, phone: &mut PhoneState) -> AgentId {
+    let agent = first_agent();
+    phone.open_agent(state, agent);
+    agent
+}
+
+/// The subagent of the map's sample that runs in the background, and started others.
+pub fn parent_subagent() -> ItemId {
+    ItemId::new(106)
+}
+
+/// The one of those that runs.
+#[cfg(test)]
+pub fn child_subagent() -> ItemId {
+    ItemId::new(154)
+}
+
+/// The subagent of the map's sample that waits for you.
+pub fn waiting_subagent() -> ItemId {
+    ItemId::new(108)
+}
+
+/// Opens the page of the agent whose sample has subagents, then its map.
+fn open_map_agent(state: &mut AppState, phone: &mut PhoneState) -> Option<AgentId> {
+    let (agent, sample) = paired(state).into_iter().find(|(_, sample)| {
+        let mut subagents = sample.details.subagents.iter();
+        subagents.any(|subagent| subagent.item == waiting_subagent())
+    })?;
+    // The subagents run in the turn that the sample's agent is in.
+    let entry = state.agents.get_mut(&agent)?;
+    entry.summary.title = sample.summary.title;
+    entry.summary.status = sample.summary.status;
+    entry.summary.turns = sample.summary.turns;
+    phone.open_agent(state, agent);
+    phone.open_map(state, agent);
+    Some(agent)
 }
 
 /// Opens what atlas waits with.
@@ -263,6 +521,15 @@ pub fn agents() -> (AppState, PhoneState) {
         let id = agent.id;
         state.agents.insert(id, AgentEntry::new(agent));
     }
+    // Each works in its sample's folder, which the conversation's paths are in.
+    for (agent, sample) in paired(&state) {
+        if let Some(entry) = state.agents.get_mut(&agent) {
+            entry.summary.folder = sample.summary.folder;
+        }
+    }
+    if let Some(entry) = state.agents.get_mut(&gone_agent()) {
+        entry.summary.folder = GONE_FOLDER.into();
+    }
     state
         .ui
         .unread
@@ -285,24 +552,58 @@ fn server(name: &str, user: &str, host: &str) -> Server {
     }
 }
 
-/// Personal is signed in, and Work is not.
+/// Personal is signed in, Work is not, Team API is signed in to a Console login, whose agents
+/// spent $5.47 here, ChatGPT's agents run in Codex, and those of Local models in opencode.
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
-    let accounts = vec![account(0, "Personal"), account(1, "Work")];
-    let states = accounts.iter().map(|account| {
-        let state = AccountState {
-            account: account.clone(),
-            sign_in: if account.id == AccountId::DEFAULT {
+    let profiles = vec![
+        profile(0, "Personal"),
+        profile(1, "Work"),
+        profile(CONSOLE_PROFILE, "Team API"),
+        Profile {
+            folder: "/home/dev/.codex".into(),
+            harness: HarnessKind::Codex,
+            ..profile(CODEX_PROFILE, "ChatGPT")
+        },
+        sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
+    ];
+    let states = profiles.iter().map(|profile| {
+        let console = profile.id == ProfileId::new(CONSOLE_PROFILE);
+        let codex = profile.harness == HarnessKind::Codex;
+        let acp = profile.harness == HarnessKind::Acp;
+        let signed_in = profile.id == ProfileId::DEFAULT || console || codex;
+        let folder = profile.folder.display();
+        let sign_in_command = if codex {
+            format!("CODEX_HOME='{folder}' codex login --device-auth")
+        } else if acp {
+            "opencode".to_owned()
+        } else {
+            format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
+        };
+        let login = if console {
+            LoginKind::Console
+        } else {
+            LoginKind::Subscription
+        };
+        let state = ProfileState {
+            profile: profile.clone(),
+            sign_in: if acp {
+                SignIn::Unknown
+            } else if signed_in {
                 SignIn::SignedIn
             } else {
                 SignIn::NotSignedIn
             },
-            sign_in_command: format!(
-                "CLAUDE_CONFIG_DIR='{}' claude auth login",
-                account.folder.display()
-            ),
+            console_sign_in_command: (!codex && !acp)
+                .then(|| format!("{sign_in_command} --console")),
+            sign_in_command,
+            login: signed_in.then_some(login),
+            spend: console.then(|| ProfileSpend {
+                spent: CostUsd::new(5.47),
+                since: ago(2 * DAY),
+            }),
             route: ClaudeRoute::Anthropic,
         };
-        (account.id, state)
+        (profile.id, state)
     });
     let sign_ins = SignIns {
         states: states.collect(),
@@ -313,20 +614,26 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
         *known = MachineState {
             connection: ConnectionState::Connected,
             daemon_version: Some(ReleaseVersion::new("0.5.0".to_owned())),
-            accounts,
+            agent_tools: true,
+            home: Some("/home/dev".into()),
+            profiles,
             sign_ins,
+            harnesses: sample::harnesses(),
+            plan_usage: sample::plan_usage(SystemTime::now()),
             ..known.clone()
         };
     }
     phone.loads.insert(machine, LoadView::Known(Box::new(load)));
 }
 
-fn account(id: u32, name: &str) -> Account {
-    Account {
-        id: AccountId::new(id),
+fn profile(id: u32, name: &str) -> Profile {
+    Profile {
+        id: ProfileId::new(id),
         name: name.to_owned(),
         folder: format!("/home/dev/.claude-{id}").into(),
         credentials: CredentialSource::SignIn,
+        harness: HarnessKind::ClaudeCode,
+        program: None,
     }
 }
 
@@ -357,7 +664,7 @@ struct DemoProject {
     id: u32,
     name: &'static str,
     repository: &'static str,
-    color: AccountColor,
+    color: ProfileColor,
 }
 
 const LEDGER: u32 = 2;
@@ -367,19 +674,19 @@ const PROJECTS: [DemoProject; 3] = [
         id: 1,
         name: "Tide charts",
         repository: TIDES,
-        color: AccountColor::Violet,
+        color: ProfileColor::Violet,
     },
     DemoProject {
         id: LEDGER,
         name: "Ledger",
         repository: LEDGERS,
-        color: AccountColor::Blue,
+        color: ProfileColor::Blue,
     },
     DemoProject {
         id: 3,
         name: "Orchard ML",
         repository: ORCHARD,
-        color: AccountColor::Green,
+        color: ProfileColor::Green,
     },
 ];
 
@@ -400,6 +707,7 @@ fn project_key(id: u32) -> ProjectKey {
 
 const TIDE_OFFSET: u32 = 2;
 const RELEASE_NOTES: u32 = 1;
+const CERTIFICATES: u32 = 5;
 
 const TIDES: &str = "github.com/acme/tides";
 const LEDGERS: &str = "github.com/acme/ledger";
@@ -431,15 +739,17 @@ fn sample() -> Vec<AgentSummary> {
             last_activity_at: Some(moment),
             quiet_since: None,
             turn_started_at: (status == Working).then_some(moment),
-            session: None,
+            session: Some(SessionId::new(format!("demo-{}-{id}", machine.get()))),
             session_use: SessionUse::Own,
             position: Position::new(1_000 - id),
-            account: AccountId::new(u32::from(repository == LEDGERS)),
+            profile: ProfileId::new(u32::from(repository == LEDGERS)),
+            harness: HarnessKind::ClaudeCode,
             sign_in_wait: SignInWait::NotWaiting,
             background_running: 0,
             mark: Mark::Unmarked,
             repository: Some(Repository::from_remote(repository)),
-            claude_code_version: None,
+            harness_version: None,
+            fork_support: None,
             next_scheduled_at: None,
             task: None,
         }
@@ -519,7 +829,7 @@ fn sample() -> Vec<AgentSummary> {
         quiet(
             agent(
                 ATLAS,
-                5,
+                CERTIFICATES,
                 LEDGERS,
                 "Rotate staging certificates",
                 Exited,
@@ -532,6 +842,25 @@ fn sample() -> Vec<AgentSummary> {
             pending_count: 0,
             sign_in_wait: SignInWait::Waiting,
             ..agent(ATLAS, 6, LEDGERS, "Invoice export", NeedsYou, 5 * 60)
+        },
+        AgentSummary {
+            profile: ProfileId::new(CODEX_PROFILE),
+            harness: HarnessKind::Codex,
+            mode: PermissionMode::Auto,
+            ..says(
+                agent(ATLAS, 7, TIDES, "Export the report as CSV", NeedsYou, 48),
+                "Waits for approval: git push",
+                22,
+            )
+        },
+        AgentSummary {
+            profile: ProfileId::new(ACP_PROFILE),
+            harness: HarnessKind::Acp,
+            ..says(
+                agent(ATLAS, 8, TIDES, "Cache the exchange rates", NeedsYou, 95),
+                "Waits for approval: bun test rates",
+                16,
+            )
         },
         says(
             agent(MOTH, 1, ORCHARD, "Train the ranking model", Working, 250),
@@ -562,6 +891,69 @@ impl SshSigner for DemoSigner {
     }
 }
 
+/// Opens the page of the demo's first agent, whose sample has files, and answers what the state
+/// asks for, as the demo does.
+#[cfg(test)]
+pub fn opened() -> (AppState, PhoneState, AgentId) {
+    let (mut state, mut phone) = agents();
+    let agent = open_first(&mut state, &mut phone);
+    settle(&mut state);
+    (state, phone, agent)
+}
+
+/// As `opened`, on the map of the agent whose sample has subagents.
+#[cfg(test)]
+pub fn opened_map() -> (AppState, PhoneState, AgentId) {
+    let (mut state, mut phone) = agents();
+    let agent = open_map_agent(&mut state, &mut phone).unwrap();
+    settle(&mut state);
+    (state, phone, agent)
+}
+
+/// `state` once the samples answered what it asks for.
+#[cfg(test)]
+pub fn settled(mut state: AppState) -> AppState {
+    settle(&mut state);
+    state
+}
+
+/// Answers what `state` asks for from the samples, until it asks for nothing more they answer.
+#[cfg(test)]
+pub fn settle(state: &mut AppState) {
+    use cockpit_app::sample::terminals::SampleTerminals;
+    use cockpit_app::state::{Drafts, apply_response, needed_requests};
+
+    let samples = samples(state);
+    let mut terminals = SampleTerminals::of(first_agent());
+    let mut drafts = Drafts::default();
+    loop {
+        let requests = needed_requests(state);
+        let mut answered = false;
+        for mut outgoing in requests {
+            let machine = outgoing.machine();
+            let terminal = terminals.answer(&outgoing.request);
+            let answer = terminal
+                .map(|answered| answered.answer)
+                .or_else(|| sample::answer(&samples, &outgoing.request));
+            if let Some(answer) = answer {
+                let method = outgoing.request.method();
+                apply_response(
+                    state,
+                    &mut drafts,
+                    method,
+                    outgoing.purpose,
+                    answer,
+                    machine,
+                );
+                answered = true;
+            }
+        }
+        if !answered {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,8 +974,29 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_that_runs_in_codex_has_a_conversation_of_codexs() {
+        use cockpit_app::state::WaitingKind;
+
+        let (state, _) = agents();
+        let agent = ATLAS.app_agent(AgentId::new(7));
+        let sample = &samples(&state)[&agent];
+        let mut entry = AgentEntry::new(sample.summary.clone());
+        for item in sample.items.clone() {
+            entry.transcript.append(item);
+        }
+
+        assert_eq!(entry.summary.harness, HarnessKind::Codex);
+        assert_eq!(
+            entry.transcript.waiting().map(|waiting| waiting.kind),
+            Some(WaitingKind::Approval)
+        );
+        let known = state.machines.get(ATLAS).unwrap();
+        assert_eq!(known.harnesses, sample::harnesses());
+    }
+
+    #[test]
     fn the_agent_that_waits_for_its_sign_in_has_the_turn_that_found_no_login() {
-        use cockpit_app::state::accounts;
+        use cockpit_app::state::profiles;
 
         let (state, _) = agents();
         let agent = ATLAS.app_agent(AgentId::new(6));
@@ -593,8 +1006,31 @@ mod tests {
             entry.transcript.append(item);
         }
 
-        assert!(accounts::sign_in_turn(&entry).is_some());
+        assert!(profiles::sign_in_turn(&entry).is_some());
         assert_eq!(entry.summary.sign_in_wait, SignInWait::Waiting);
+    }
+
+    /// The demo's daemon answers as a current one: its sign-in card gives the subscription's
+    /// command, and says how to sign in to a Console account.
+    #[test]
+    fn the_demo_sign_in_card_names_the_console_login() {
+        use cockpit_app::state::sign_in_card;
+
+        let (mut state, _) = agents();
+        let agent = ATLAS.app_agent(AgentId::new(6));
+        let sample = &samples(&state)[&agent];
+        let mut entry = AgentEntry::new(sample.summary.clone());
+        for item in sample.items.clone() {
+            entry.transcript.append(item);
+        }
+        state.agents.insert(agent, entry);
+        let card = sign_in_card::card(&state, agent).unwrap();
+
+        assert!(card.console_hint);
+        assert!(
+            card.command
+                .is_some_and(|command| !command.contains("--console"))
+        );
     }
 
     #[test]
@@ -624,6 +1060,30 @@ mod tests {
                 "sign-timeout",
                 "no-key",
                 "agent",
+                "tabs",
+                "files",
+                "file",
+                "menu",
+                "row-menu",
+                "agent-project",
+                "blocks",
+                "mcp-servers",
+                "mcp-server",
+                "mcp-sign-in-page",
+                "mcp-sign-in",
+                "agent-map",
+                "subagent",
+                "subagent-waits",
+                "terminal",
+                "new-agent",
+                "new-agent-folder",
+                "new-agent-profile",
+                "resume-session",
+                "working-folder",
+                "move",
+                "move-far",
+                "move-folder",
+                "folder-gone",
                 "problem",
             ]
         );

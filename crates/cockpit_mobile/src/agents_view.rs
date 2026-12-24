@@ -4,15 +4,16 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{AccountColor, HiddenStatuses, SidebarPrefs};
-use cockpit_app::state::accounts::{self, AccountLabel, SignInLine};
+use cockpit_app::prefs::{HiddenStatuses, ProfileColor, SidebarPrefs};
+use cockpit_app::state::agent_badge::{self, AgentBadge};
 use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::profiles::{self, SignInLine};
 use cockpit_app::state::projects::{self, ProjectKey};
-use cockpit_app::state::{AgentEntry, AppState, actions};
+use cockpit_app::state::{AgentEntry, AppState, actions, move_progress};
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, Mark, Timestamp};
 
-use crate::phone_state::{Grouping, PhoneState};
+use crate::phone_state::{Grouping, PhoneState, Picker};
 
 /// The context's share from which its ring turns amber, in percent.
 const FULL_CONTEXT: u8 = 70;
@@ -144,7 +145,7 @@ pub struct GroupHead {
 pub enum GroupIcon {
     Machine,
     /// The project's color, `None` for "No project".
-    Project(Option<AccountColor>),
+    Project(Option<ProfileColor>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,18 +166,19 @@ pub struct AgentRow {
     pub status_class: String,
     pub exited: bool,
     pub activity: String,
-    /// The activity says the account is not signed in.
+    /// How far a fork or a move out of sight is, in the activity's place.
+    pub moving: Option<String>,
+    /// The activity says the profile is not signed in.
     pub warns: bool,
     pub pending: u16,
     pub unread: bool,
     pub to_handle: bool,
-    /// The agent opened last.
+    /// The agent opened last, or the one whose menu shows.
     pub opened: bool,
     /// "3/5".
     pub tasks: Option<String>,
     pub time: Option<RowTime>,
-    /// The account, with two accounts or more.
-    pub account: Option<AccountLabel>,
+    pub badge: Option<AgentBadge>,
     pub context: Option<ContextShare>,
     /// The machine, when nothing above the row says it.
     pub machine: Option<String>,
@@ -251,7 +253,7 @@ impl AgentRow {
     fn new(state: &AppState, phone: &PhoneState, entry: &AgentEntry) -> Self {
         let summary = &entry.summary;
         let id = summary.id;
-        let sign_in = accounts::sign_in_line(state, entry);
+        let sign_in = profiles::sign_in_line(state, entry);
         Self {
             id,
             title: summary.title.clone(),
@@ -262,12 +264,13 @@ impl AgentRow {
             pending: summary.pending_count,
             unread: state.is_unread(id),
             to_handle: summary.mark != Mark::Unmarked,
-            opened: phone.opened == Some(id),
+            moving: move_progress::out_of_sight(state, id).and_then(|run| run.row_words()),
+            opened: phone.opened == Some(id) || phone.picker == Some(Picker::AgentRow(id)),
             tasks: summary
                 .task_progress
                 .map(|progress| format!("{}/{}", progress.done, progress.total)),
             time: RowTime::of(summary),
-            account: accounts::label(state, MachineId::of(id), summary.account),
+            badge: agent_badge::of(state, summary),
             context: summary.context_percent.map(ContextShare::new),
             machine: row_machine(state, entry),
         }
@@ -434,7 +437,7 @@ fn panel(state: &AppState, phone: &PhoneState, key: GroupKey, rows: &[&AgentEntr
 pub struct Choice<K> {
     pub key: Option<K>,
     pub name: String,
-    pub color: Option<AccountColor>,
+    pub color: Option<ProfileColor>,
     pub count: usize,
     pub chosen: bool,
 }
@@ -559,7 +562,7 @@ mod tests {
                 GroupItem::Row(_) => None,
             })
             .collect();
-        assert_eq!(lines, [("kestrel", 2), ("atlas", 1)]);
+        assert_eq!(lines, [("kestrel", 2), ("atlas", 3)]);
     }
 
     #[test]
@@ -587,7 +590,7 @@ mod tests {
         );
         assert_eq!(filtered.project.unwrap().chosen.as_deref(), Some("Ledger"));
         let all = filtered.chips.iter().find(|chip| chip.label() == "All");
-        assert_eq!(all.map(|chip| chip.count), Some(10));
+        assert_eq!(all.map(|chip| chip.count), Some(12));
     }
 
     /// The chips keep one choice in the shared filter, which hides statuses, and read it back.

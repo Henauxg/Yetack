@@ -883,12 +883,8 @@ fn append_to_answer(
     else {
         return;
     };
-    let mut other = drafts
-        .questions
-        .get(&question.pending)
-        .and_then(|draft| draft.other.get(asked))
-        .cloned()
-        .unwrap_or_default();
+    let draft = drafts.question(question);
+    let mut other = draft.other.get(asked).cloned().unwrap_or_default();
     append_to(&mut other, text);
     actions::set_other_answer(drafts, question, asked, other);
 }
@@ -941,18 +937,18 @@ mod tests {
     #[test]
     fn a_comment_out_of_sight_takes_the_text_at_its_end() {
         use cockpit_app::state::Utf16Offset;
-        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor};
+        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
         use cockpit_protocol::ItemId;
 
         let agent = AgentId::new(2);
         let mut drafts = Drafts::default();
         append_to_comment(&mut drafts, "Nothing is open");
         let passage = Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(1),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(5),
-            },
+            }),
             raw: "lexer".to_owned(),
             text: "lexer".to_owned(),
             code: false,
@@ -976,8 +972,8 @@ mod tests {
     fn an_answer_out_of_sight_takes_the_text_at_its_end_in_place_of_the_pick() {
         use cockpit_app::state::{state_with, summary};
         use cockpit_protocol::{
-            AgentStatus, AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption,
-            Selection, TranscriptItem,
+            AgentStatus, AnswerState, AskedQuestion, Decline, FreeText, ItemBody, PendingId,
+            Question, QuestionOption, Requirement, Selection, TranscriptItem,
         };
 
         let agent = AgentId::new(2);
@@ -993,8 +989,12 @@ mod tests {
                     description: String::new(),
                 }],
                 selection: Selection::Single,
+                requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         };
         if let Some(entry) = state.agents.get_mut(&agent) {
             entry.transcript.append(TranscriptItem {

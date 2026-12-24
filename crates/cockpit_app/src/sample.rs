@@ -7,22 +7,30 @@ use std::time::{Duration, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentStatus, AgentSummary, AnswerState, Approval,
+    AgentDetails, AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
-    BackgroundTaskKind, BackgroundTaskStatus, Base64, ChangedFile, ClaudeCodeVersion,
-    ClaudeSessionId, CommandKind, ContextCategory, ContextUsage, CostUsd, EditTexts, Effort,
-    EffortSource, ErrorBody, ErrorCode, FileEdit, HistoryPage, Image, ImageMediaType, ItemBody,
-    ItemId, Mark, McpScope, McpServer, McpServerStatus, McpTool, McpTransport, NoticeKind,
-    OlderItems, PendingId, PermissionMode, Plan, Position, PromptId, Question, QuestionAnswer,
-    QuestionOption, RELEASE_VERSION, Repository, Request, ResponseBody, Selection, SessionUse,
-    SignInWait, SlashCommand, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskProgress, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
-    TranscriptItem, TurnEnd, TurnOutcome, UserMessage, WaitingPrompt, WaitingState,
+    BackgroundTaskKind, BackgroundTaskStatus, Base64, Capability, ChangedFile, CommandKind,
+    ContextCategory, ContextUsage, CostUsd, Decline, EditTexts, Effort, EffortSource, ErrorBody,
+    ErrorCode, FileEdit, FreeText, HarnessInfo, HarnessKind, HarnessModel, HarnessModels,
+    HarnessVersion, HistoryPage, Image, ImageMediaType, ItemBody, ItemId, Mark, McpScope,
+    McpServer, McpServerStatus, McpTool, McpTransport, NoticeKind, OlderItems, PendingId,
+    PermissionMode, Plan, PlanUsage, Position, ProfileId, PromptId, Question, QuestionAnswer,
+    QuestionOption, RELEASE_VERSION, RateLimitStatus, Repository, Request, Requirement,
+    ResponseBody, Selection, SessionId, SessionUse, SignInWait, SlashCommand, Subagent,
+    SubagentRun, SubagentStatus, SubagentToolCall, TaskListItem, TaskProgress, TaskStatus,
+    Timestamp, TokenUsage, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
+    TurnOutcome, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use serde_json::Value;
 
 use crate::path_style::PathStyle;
 use crate::state::{AppState, claude_code_version};
+
+pub mod acp;
+pub mod agent_changes;
+pub mod files;
+pub mod relocation;
+pub mod terminals;
 
 /// The image of a message the approval agent got: the app's icon.
 const ICON_PNG: &[u8] = include_bytes!("../assets/sample-icon.png");
@@ -54,7 +62,13 @@ pub const GONE_FOLDER: &str = "/home/dev/projects/legacy-db";
 /// conversation is long, and it loads when the agent first opens, as a daemon's would.
 pub const LIVE_AGENT: u32 = 7;
 
-/// The agent whose account waits for a sign-in, and its folder.
+/// The agent that runs in Codex and waits for an approval, one of [`codex_agents`].
+pub const CODEX_AGENT: u32 = 10;
+/// The agent that runs in Codex and answered.
+pub const CODEX_IDLE_AGENT: u32 = 11;
+const REPORT_FOLDER: &str = "/home/dev/projects/calc-report";
+
+/// The agent whose profile waits for a sign-in, and its folder.
 pub const SIGN_IN_AGENT: u32 = 9;
 const SIGN_IN_FOLDER: &str = "/home/dev/projects/billing";
 
@@ -314,17 +328,19 @@ pub fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
         last_activity_at: Some(at(now, last_activity)),
         quiet_since: turn_started.map(|_| at(now, DEMO_QUIET_SECONDS)),
         turn_started_at: turn_started.map(|seconds| at(now, seconds)),
-        session: Some(ClaudeSessionId::new(format!("demo-session-{}", parts.id))),
+        session: Some(SessionId::new(format!("demo-session-{}", parts.id))),
         session_use: SessionUse::Own,
         position: Position::default(),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
+        harness: HarnessKind::ClaudeCode,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: Mark::Unmarked,
         repository: demo_repository(parts.folder),
-        claude_code_version: Some(ClaudeCodeVersion::new(
+        harness_version: Some(HarnessVersion::new(
             claude_code_version::TESTED_VERSION.to_owned(),
         )),
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -415,6 +431,7 @@ fn call(tool: &str, summary: &str, status: ToolCallStatus, output: Option<&str>)
     ToolCall {
         tool: tool.to_owned(),
         summary: summary.to_owned(),
+        kind: None,
         input: Value::Null,
         status,
         output: output.map(str::to_owned),
@@ -526,6 +543,35 @@ fn mcp_servers() -> Vec<McpServer> {
             scope: Some(McpScope::Project),
             tools: vec![
                 tool("list_tickets", "Lists the open tickets", true, false, 1),
+                tool(
+                    "read_ticket",
+                    "Reads one ticket and its comments",
+                    true,
+                    false,
+                    0,
+                ),
+                tool(
+                    "search_tickets",
+                    "Finds tickets by their text",
+                    true,
+                    false,
+                    0,
+                ),
+                tool("comment", "Adds a comment to a ticket", false, false, 0),
+                tool(
+                    "assign_ticket",
+                    "Gives a ticket to someone",
+                    false,
+                    false,
+                    0,
+                ),
+                tool(
+                    "label_ticket",
+                    "Sets the labels of a ticket",
+                    false,
+                    false,
+                    0,
+                ),
                 tool("close_ticket", "Closes a ticket", false, true, 0),
             ],
         },
@@ -586,7 +632,22 @@ fn mcp_servers() -> Vec<McpServer> {
     ]
 }
 
-/// The slash commands every sample agent offers.
+/// The slash commands of the sample agents that run in `harness`.
+pub fn commands_of(harness: HarnessKind) -> Vec<SlashCommand> {
+    let mut commands = commands();
+    match harness {
+        HarnessKind::ClaudeCode => {}
+        // Its skills, and the two commands the daemon gives it.
+        HarnessKind::Codex => commands.retain(|command| {
+            command.kind == CommandKind::Skill
+                || matches!(command.name.as_str(), "compact" | "clear")
+        }),
+        HarnessKind::Acp => commands.clear(),
+    }
+    commands
+}
+
+/// The slash commands of the sample agents that run in Claude Code.
 pub fn commands() -> Vec<SlashCommand> {
     let command = |name: &str, description: &str, kind: CommandKind| SlashCommand {
         name: name.to_owned(),
@@ -691,6 +752,24 @@ fn parser_background_tasks(now: SystemTime) -> Vec<BackgroundTask> {
         .collect()
 }
 
+/// The default profile's plan: "42%" of its 5 hours, and a week close to its limit.
+pub fn plan_usage(now: SystemTime) -> PlanUsage {
+    let window = |utilization: f64, resets_in: u64| WindowUsage {
+        utilization: Some(utilization),
+        resets_at: Some(in_future(now, resets_in)),
+        status: RateLimitStatus::Allowed,
+        updated_at: Some(at(now, 3 * 60)),
+    };
+    let mut usage = PlanUsage::default();
+    usage
+        .windows
+        .insert(UsageWindow::FiveHour, window(0.42, 3 * 3600 + 12 * 60));
+    usage
+        .windows
+        .insert(UsageWindow::SevenDay, window(0.86, 4 * 24 * 3600));
+    usage
+}
+
 /// A sample agent: what its daemon would list, its conversation, and its details.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleAgent {
@@ -717,6 +796,345 @@ pub fn agents(now: SystemTime) -> Vec<SampleAgent> {
         date_messages(&mut agent.items, now);
     }
     agents
+}
+
+/// The programs the demo's daemons run agents in, with what each offers, as a daemon's welcome
+/// lists them.
+pub fn harnesses() -> Vec<HarnessInfo> {
+    vec![
+        HarnessInfo {
+            kind: HarnessKind::ClaudeCode,
+            capabilities: vec![
+                Capability::Fork,
+                Capability::ChangeFolder,
+                Capability::Transfer,
+                Capability::PastSessions,
+                Capability::SessionSearch,
+                Capability::PlanMode,
+                Capability::PlanUsage,
+                Capability::McpServers,
+                Capability::McpToggle,
+                Capability::McpSignIn,
+                Capability::McpRemove,
+                Capability::ReloadSkills,
+                Capability::ReloadPlugins,
+                Capability::Defaults,
+                Capability::SlashCommands,
+                Capability::StopTask,
+                Capability::Cost,
+            ],
+        },
+        HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: vec![
+                Capability::Fork,
+                Capability::ChangeFolder,
+                Capability::Transfer,
+                Capability::PastSessions,
+                Capability::PlanUsage,
+                Capability::McpServers,
+                Capability::ReloadSkills,
+                Capability::SlashCommands,
+                Capability::CodeSignIn,
+                Capability::ModelList,
+            ],
+        },
+        HarnessInfo {
+            kind: HarnessKind::Acp,
+            capabilities: vec![
+                Capability::Fork,
+                Capability::PastSessions,
+                Capability::SlashCommands,
+            ],
+        },
+    ]
+}
+
+/// The models of the demo's Codex, made up.
+pub fn codex_models() -> HarnessModels {
+    let model = |model: &str, name: &str, efforts: &[Effort]| HarnessModel {
+        model: model.to_owned(),
+        name: name.to_owned(),
+        efforts: efforts.to_vec(),
+        default_effort: Some(Effort::Medium),
+    };
+    HarnessModels {
+        models: vec![
+            model(
+                CODEX_MODEL,
+                "GPT Large",
+                &[Effort::Low, Effort::Medium, Effort::High, Effort::Ultra],
+            ),
+            model(
+                "gpt-small",
+                "GPT Small",
+                &[Effort::Low, Effort::Medium, Effort::High],
+            ),
+        ],
+        default_model: Some(CODEX_MODEL.to_owned()),
+        default_effort: None,
+    }
+}
+
+const CODEX_MODEL: &str = "gpt-large";
+
+/// The sample agents that run in Codex, by id, as [`agents`] gives the others.
+pub fn codex_agents(now: SystemTime) -> Vec<SampleAgent> {
+    let mut agents = vec![codex_agent(now), codex_idle_agent(now)];
+    for agent in &mut agents {
+        date_messages(&mut agent.items, now);
+    }
+    agents
+}
+
+/// A sample agent's summary, for one that runs in Codex.
+fn codex_summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
+    AgentSummary {
+        harness: HarnessKind::Codex,
+        harness_version: Some(HarnessVersion::new("0.180.0".to_owned())),
+        model: Some(CODEX_MODEL.to_owned()),
+        mode: PermissionMode::Auto,
+        cache_expires_at: None,
+        cost: CostUsd::new(0.0),
+        ..summary(parts, now)
+    }
+}
+
+/// A command as Codex's transcript shows it: `kind` says that it reads a file or searches.
+fn shell(command: &str, kind: ToolKind, status: ToolCallStatus, output: Option<&str>) -> ItemBody {
+    ItemBody::ToolCall(ToolCall {
+        kind: Some(kind),
+        input: serde_json::json!({"command": command, "cwd": REPORT_FOLDER}),
+        exit_code: (status == ToolCallStatus::Done).then_some(0),
+        ..call("Shell", command, status, output)
+    })
+}
+
+/// A change of one file, as the transcript of a program without Claude Code's tools shows it.
+fn file_edit(folder: &str, path: &str, old_text: &str, new_text: &str) -> ItemBody {
+    let whole = in_folder(folder, path);
+    ItemBody::ToolCall(ToolCall {
+        kind: Some(ToolKind::FileEdit {
+            path: whole.clone(),
+        }),
+        input: serde_json::json!({ "file_path": whole }),
+        edit: Some(FileEdit {
+            path: whole,
+            old_text: old_text.to_owned(),
+            new_text: new_text.to_owned(),
+            texts: EditTexts::Kept,
+        }),
+        ..call("Edit", path, ToolCallStatus::Done, None)
+    })
+}
+
+/// Codex tells how full the window is, and not what fills it. It does not say which program runs
+/// an MCP server, nor which settings name it.
+fn codex_details(tokens: u32, changed_files: Vec<ChangedFile>) -> AgentDetails {
+    const WINDOW: u32 = 400_000;
+    AgentDetails {
+        changed_files,
+        context: Some(ContextUsage {
+            tokens,
+            max_tokens: WINDOW,
+            percent: u8::try_from(tokens / (WINDOW / 100)).unwrap_or(100),
+            categories: Vec::new(),
+        }),
+        mcp_servers: vec![
+            McpServer {
+                name: "tickets".to_owned(),
+                status: McpServerStatus::Connected,
+                error: None,
+                version: Some("0.9.2".to_owned()),
+                transport: Some(McpTransport::Http {
+                    url: "https://tickets.example.com/mcp".to_owned(),
+                }),
+                scope: None,
+                tools: vec![
+                    tool("list_tickets", "Lists the open tickets", true, false, 0),
+                    tool("close_ticket", "Closes a ticket", false, true, 0),
+                ],
+            },
+            McpServer {
+                name: "metrics".to_owned(),
+                status: McpServerStatus::Failed,
+                error: Some("The server did not start within 10 seconds.".to_owned()),
+                version: None,
+                transport: None,
+                scope: None,
+                tools: Vec::new(),
+            },
+            McpServer {
+                name: "wiki".to_owned(),
+                status: McpServerStatus::NeedsAuth,
+                error: None,
+                version: None,
+                transport: Some(McpTransport::Http {
+                    url: "https://wiki.example.com/mcp".to_owned(),
+                }),
+                scope: None,
+                tools: Vec::new(),
+            },
+        ],
+        ..AgentDetails::default()
+    }
+}
+
+fn codex_agent(now: SystemTime) -> SampleAgent {
+    const PUSH: &str = "git push -u origin csv-export";
+    const CSV_FILE: &str = "src/csv.rs";
+    const REPORT_FILE: &str = "src/report.rs";
+    let summary = codex_summary(
+        SummaryParts {
+            id: CODEX_AGENT,
+            title: "Export the report as CSV",
+            folder: REPORT_FOLDER,
+            status: AgentStatus::NeedsYou,
+            activity: Some("Waits for approval: git push"),
+            pending: 1,
+            since: Duration::from_secs(48),
+        },
+        now,
+    );
+    let read = ToolKind::FileRead {
+        path: in_folder(REPORT_FOLDER, REPORT_FILE),
+    };
+    let done = ToolCallStatus::Done;
+    let bodies = [
+        user("Add a CSV export to the report, with the totals on the last line."),
+        text("I read how the report builds its lines first."),
+        shell(
+            "cat src/report.rs",
+            read,
+            done,
+            Some(
+                "pub struct Line {\n    pub label: String,\n    pub amount: i64,\n}\n\npub fn total(lines: &[Line]) -> i64 {\n    lines.iter().map(|line| line.amount).sum()\n}\n",
+            ),
+        ),
+        shell(
+            "rg 'total\\(' src",
+            ToolKind::Search,
+            done,
+            Some(
+                "src/report.rs:6:pub fn total(lines: &[Line]) -> i64 {\nsrc/main.rs:21:    let sum = total(&lines);",
+            ),
+        ),
+        text("`total` gives what the last line needs. The export goes in a module of its own."),
+        file_edit(
+            REPORT_FOLDER,
+            CSV_FILE,
+            "",
+            "use crate::report::{Line, total};\n\n/// One line per entry, then the total.\npub fn export(lines: &[Line]) -> String {\n    let mut csv = String::from(\"label,amount\\n\");\n    for line in lines {\n        csv.push_str(&format!(\"{},{}\\n\", line.label, line.amount));\n    }\n    csv.push_str(&format!(\"Total,{}\\n\", total(lines)));\n    csv\n}\n",
+        ),
+        file_edit(
+            REPORT_FOLDER,
+            "src/main.rs",
+            "mod report;\n",
+            "mod csv;\nmod report;\n",
+        ),
+        shell(
+            "cargo test csv",
+            ToolKind::Command,
+            done,
+            Some(
+                "running 1 test\ntest csv::tests::the_total_comes_last ... ok\n\ntest result: ok. 1 passed; 0 failed",
+            ),
+        ),
+        text("The export works and its test passes. I push the branch, so that you can try it."),
+        shell(PUSH, ToolKind::Command, ToolCallStatus::Running, None),
+    ];
+    let mut items: Vec<TranscriptItem> = (1..)
+        .zip(bodies)
+        .map(|(id, body)| item(id, None, body))
+        .collect();
+    let push = items.last().map(|call| call.id);
+    let id = u32::try_from(items.len()).unwrap_or(u32::MAX);
+    items.push(item(
+        id.saturating_add(1),
+        None,
+        ItemBody::Approval(Approval {
+            pending: PendingId::new("demo-codex-approval".to_owned()),
+            tool: "Shell".to_owned(),
+            summary: PUSH.to_owned(),
+            input: serde_json::json!({"command": PUSH, "cwd": REPORT_FOLDER}),
+            edit: None,
+            reason: Some("The push needs the network, which the sandbox blocks.".to_owned()),
+            answer: AnswerState::Waiting,
+            tool_call: push,
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
+        }),
+    ));
+    let changed = |path: &str, lines_added| ChangedFile {
+        path: in_folder(REPORT_FOLDER, path),
+        lines_added,
+        lines_removed: 0,
+    };
+    SampleAgent {
+        summary,
+        items,
+        details: codex_details(
+            88_000,
+            vec![changed(CSV_FILE, 11), changed("src/main.rs", 1)],
+        ),
+    }
+}
+
+fn codex_idle_agent(now: SystemTime) -> SampleAgent {
+    let summary = codex_summary(
+        SummaryParts {
+            id: CODEX_IDLE_AGENT,
+            title: "Explain the rounding",
+            folder: REPORT_FOLDER,
+            status: AgentStatus::Idle,
+            activity: None,
+            pending: 0,
+            since: Duration::from_secs(35 * 60),
+        },
+        now,
+    );
+    let read = ToolKind::FileRead {
+        path: in_folder(REPORT_FOLDER, "src/round.rs"),
+    };
+    let items = vec![
+        item(1, None, user("Why does 0.125 show as 0.12 and not 0.13?")),
+        item(
+            2,
+            None,
+            shell(
+                "cat src/round.rs",
+                read,
+                ToolCallStatus::Done,
+                Some(
+                    "/// Rounds half to even.\npub fn round(cents: f64) -> i64 {\n    cents.round_ties_even() as i64\n}\n",
+                ),
+            ),
+        ),
+        item(
+            3,
+            None,
+            text(
+                "The report rounds a half to the even digit, so 0.125 gives 0.12 and 0.135 gives 0.14. Over many lines, the totals then lean neither up nor down.",
+            ),
+        ),
+        item(
+            4,
+            None,
+            ItemBody::TurnEnd(TurnEnd {
+                duration: Duration::from_secs(14),
+                cost: CostUsd::new(0.0),
+                usage: TokenUsage::default(),
+                outcome: TurnOutcome::Completed,
+                error: None,
+                ended_at: None,
+            }),
+        ),
+    ];
+    SampleAgent {
+        summary,
+        items,
+        details: codex_details(24_000, Vec::new()),
+    }
 }
 
 /// A conversation as a daemon pages it: the last `limit` items before `before`, or the latest
@@ -770,7 +1188,7 @@ pub fn live_history(before: Option<ItemId>) -> HistoryPage {
 }
 
 /// What a daemon holding `samples`, by the app's agent ids, answers to an agent's history,
-/// details and commands. `None` for any other request.
+/// details and commands, and about its files. `None` for any other request.
 pub fn answer(
     samples: &BTreeMap<AgentId, SampleAgent>,
     request: &Request,
@@ -789,12 +1207,32 @@ pub fn answer(
         }),
         Request::AgentDetails(params) => {
             sample(&params.agent).map(|sample| ResponseBody::Details {
-                details: sample.details.clone(),
+                details: Box::new(sample.details.clone()),
                 last_seq: None,
             })
         }
-        Request::AgentCommands(params) => sample(&params.agent).map(|_| ResponseBody::Commands {
-            commands: commands(),
+        Request::AgentCommands(params) => {
+            sample(&params.agent).map(|sample| ResponseBody::Commands {
+                commands: commands_of(sample.summary.harness),
+            })
+        }
+        Request::ProfilesModels(_) => Ok(ResponseBody::Models(codex_models())),
+        Request::AgentListDir(params) => {
+            sample(&params.agent).and_then(|_| files::list_dir(&params.path))
+        }
+        Request::AgentFindFiles(params) => {
+            sample(&params.agent).map(|_| files::find_files(&params.name))
+        }
+        Request::AgentLocateFiles(params) => {
+            sample(&params.agent).map(|_| files::locate(&params.paths))
+        }
+        Request::AgentReadFile(params) => sample(&params.agent).and_then(|sample| {
+            let read = files::read_file(&params.path, params.ignored)?;
+            Ok(files::with_edits(
+                &sample.summary.folder,
+                sample.items.iter(),
+                read,
+            ))
         }),
         _ => return None,
     };
@@ -1144,11 +1582,15 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                         option("1.0.0", "The first stable release"),
                     ],
                     selection: Selection::Single,
+                    requirement: Requirement::Required,
+                    free_text: FreeText::Accepted,
+                    default_answer: None,
                 }],
                 answer: AnswerState::Answered(vec![QuestionAnswer {
                     selected: vec!["0.4.0".to_owned()],
                     other: None,
                 }]),
+                decline: Decline::Unavailable,
             }),
         ),
         item(
@@ -1176,6 +1618,9 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                             option("Breaking changes first", "Start with what needs action"),
                         ],
                         selection: Selection::Single,
+                        requirement: Requirement::Required,
+                        free_text: FreeText::Accepted,
+                        default_answer: None,
                     },
                     AskedQuestion {
                         header: "Sections".to_owned(),
@@ -1187,6 +1632,9 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                             option("Upgrade notes", "Steps to take before updating"),
                         ],
                         selection: Selection::Multiple,
+                        requirement: Requirement::Required,
+                        free_text: FreeText::Accepted,
+                        default_answer: None,
                     },
                     AskedQuestion {
                         header: "Tone".to_owned(),
@@ -1196,9 +1644,13 @@ fn question_agent(now: SystemTime) -> SampleAgent {
                             option("Friendly", "Short and warm, with a thank-you"),
                         ],
                         selection: Selection::Single,
+                        requirement: Requirement::Required,
+                        free_text: FreeText::Accepted,
+                        default_answer: None,
                     },
                 ],
                 answer: AnswerState::Waiting,
+                decline: Decline::Unavailable,
             }),
         ),
     ];
@@ -1270,6 +1722,8 @@ fn approval_agent(now: SystemTime) -> SampleAgent {
                 reason: Some("Push the branch so the preview builds.".to_owned()),
                 answer: AnswerState::Waiting,
                 tool_call: None,
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         ),
     ];
@@ -1298,8 +1752,11 @@ fn answered_approval(
         answer: AnswerState::Answered(ApprovalAnswer {
             decision,
             message: message.map(str::to_owned),
+            always: None,
         }),
         tool_call,
+        always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     })
 }
 
@@ -1358,7 +1815,7 @@ fn benchmark_agent(now: SystemTime) -> SampleAgent {
     summary.task_progress = Some(TaskProgress { done: 4, total: 4 });
     summary.model = Some("claude-sonnet-5-5".to_owned());
     summary.mode = PermissionMode::AcceptEdits;
-    summary.claude_code_version = Some(ClaudeCodeVersion::new("2.3.1".to_owned()));
+    summary.harness_version = Some(HarnessVersion::new("2.3.1".to_owned()));
     let items = vec![
         item(
             1,
@@ -1480,7 +1937,7 @@ fn exited_agent(now: SystemTime) -> SampleAgent {
     }
 }
 
-/// An agent of the client account, whose first message found no login.
+/// An agent of the client profile, whose first message found no login.
 fn sign_in_agent(now: SystemTime) -> SampleAgent {
     let mut summary = summary(
         SummaryParts {
@@ -1508,7 +1965,7 @@ fn sign_in_agent(now: SystemTime) -> SampleAgent {
             2,
             None,
             ItemBody::Notice {
-                text: "The account Client is not signed in, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: CLAUDE_CONFIG_DIR='/home/dev/.claude-client' claude auth login".to_owned(),
+                text: "The profile Client is not signed in, or its login expired. Run this command in a terminal on the daemon's machine to sign in, then send your message again: CLAUDE_CONFIG_DIR='/home/dev/.claude-client' claude auth login".to_owned(),
                 detail: None,
                 kind: NoticeKind::Plain,
             },
@@ -1521,7 +1978,7 @@ fn sign_in_agent(now: SystemTime) -> SampleAgent {
                 cost: CostUsd::new(0.0),
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::NotSignedIn,
-                error: Some("The account is not signed in".to_owned()),
+                error: Some("The profile is not signed in".to_owned()),
                 ended_at: None,
             }),
         ),
@@ -2036,6 +2493,8 @@ fn map_agent(now: SystemTime) -> SampleAgent {
                 reason: Some("The command reads the cluster's configuration".to_owned()),
                 answer: AnswerState::Waiting,
                 tool_call: Some(ItemId::new(196)),
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         ),
         item(
@@ -2246,7 +2705,7 @@ mod tests {
     }
 
     #[test]
-    fn the_samples_answer_an_agents_history_details_and_commands_and_nothing_else() {
+    fn the_samples_answer_what_an_agents_page_asks_and_nothing_else() {
         use cockpit_protocol::{AgentParams, HistoryParams};
 
         let parser = agents(SystemTime::UNIX_EPOCH).swap_remove(0);
@@ -2275,7 +2734,7 @@ mod tests {
             matches!(history, Some(Ok(ResponseBody::History(page))) if page.items == parser.items)
         );
         assert!(
-            matches!(details, Some(Ok(ResponseBody::Details { details, .. })) if details == parser.details)
+            matches!(details, Some(Ok(ResponseBody::Details { details, .. })) if *details == parser.details)
         );
         assert!(
             matches!(commands, Some(Ok(ResponseBody::Commands { commands: listed })) if listed == super::commands())
@@ -2284,5 +2743,29 @@ mod tests {
             matches!(unknown, Some(Err(RequestError::Failed(body))) if body.code == ErrorCode::NotFound)
         );
         assert!(answer(&samples, &Request::MachineLoad).is_none());
+    }
+
+    #[test]
+    fn a_file_comes_with_the_edits_its_agent_made() {
+        use cockpit_protocol::{IgnoredSearch, PathOrigin, ReadFileParams};
+
+        let parser = agents(SystemTime::UNIX_EPOCH).swap_remove(0);
+        let known = parser.summary.id;
+        let samples = BTreeMap::from([(known, parser)]);
+        let edits = |path: &str| {
+            let read = Request::AgentReadFile(ReadFileParams {
+                agent: known,
+                path: path.into(),
+                ignored: IgnoredSearch::Quick,
+                origin: PathOrigin::Text,
+            });
+            match answer(&samples, &read) {
+                Some(Ok(ResponseBody::File { edits, .. })) => edits.unwrap().len(),
+                other => panic!("{other:?}"),
+            }
+        };
+
+        assert_eq!(edits(LEXER_FILE), 1);
+        assert_eq!(edits("README.md"), 0);
     }
 }

@@ -9,14 +9,15 @@
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{AgentId, DirEntry, EntryKind};
+use cockpit_protocol::{AgentId, Completeness, DirEntry, EntryKind};
 
 use super::actions::Direction;
-use super::app_state::AppState;
+use super::app_state::{AppState, Loadable, MachineState};
 use super::drafts::Drafts;
 use super::pages::TaskTab;
 use super::ui_state::{Dialog, FolderList};
 use super::{claude_defaults, open_file};
+use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
 
@@ -47,13 +48,95 @@ pub fn listed_folder(style: PathStyle, text: &str) -> Option<PathBuf> {
         .then(|| PathBuf::from(folder_part))
 }
 
+/// What a form says of a folder the daemon would refuse.
+pub const WHOLE_PATH: &str = "Type the folder's whole path, from its root.";
+
+/// What a form says of a `~` while the machine's home folder is unknown.
+pub const HOME_UNKNOWN: &str = "The machine's home folder isn't known yet: type the whole path.";
+
+/// The folder `text` names, with a leading `~` made `home` and "." and ".." resolved, or why the
+/// daemon would refuse it: it takes only an absolute folder. `~user` is refused.
+pub fn checked(style: PathStyle, home: Option<&str>, text: &str) -> Result<PathBuf, &'static str> {
+    let text = text.trim();
+    let from_home;
+    let text = match after_tilde(style, text) {
+        Some(rest) => {
+            let home = home.ok_or(HOME_UNKNOWN)?;
+            from_home = style.join(home, rest);
+            from_home.as_str()
+        }
+        None => text,
+    };
+    if !style.is_absolute(text) {
+        return Err(WHOLE_PATH);
+    }
+    Ok(PathBuf::from(style.resolve(text, "")))
+}
+
+/// The folder the field names, as [`checked`] makes it.
+pub fn typed(
+    state: &AppState,
+    drafts: &Drafts,
+    owner: FieldOwner,
+) -> Result<PathBuf, &'static str> {
+    let home = home(state, owner);
+    checked(style(state, owner), home.as_deref(), drafts.folder(owner))
+}
+
+/// The text with `~` and a separator at its start made the home folder, while that is known: the
+/// folder list then shows the home folder's folders. `None` when the text keeps as it is.
+pub fn home_expanded(state: &AppState, owner: FieldOwner, text: &str) -> Option<String> {
+    let style = style(state, owner);
+    let rest = after_tilde(style, text).filter(|_| text != "~")?;
+    let home = home(state, owner)?;
+    Some(style.join(&style.folder_text(&home), rest))
+}
+
+/// Puts the folder the field names, resolved, in its place, as it goes to the daemon. Returns the
+/// field's new text, `None` when it stays.
+pub fn show_resolved(state: &AppState, drafts: &mut Drafts, owner: FieldOwner) -> Option<String> {
+    let folder = typed(state, drafts, owner).ok()?;
+    let shown = style(state, owner)
+        .shown(&folder.to_string_lossy())
+        .into_owned();
+    let draft = drafts.folder_mut(owner);
+    if draft.text == shown {
+        return None;
+    }
+    draft.text.clone_from(&shown);
+    draft.highlighted = None;
+    Some(shown)
+}
+
+/// What follows `~` at the start of `text`: empty for `~` alone, and what follows its separator
+/// otherwise. `None` without a `~`, and for `~user`.
+fn after_tilde(style: PathStyle, text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('~')?;
+    let mut characters = rest.chars();
+    match characters.next() {
+        None => Some(""),
+        Some(character) if style.is_separator(character) => Some(characters.as_str()),
+        Some(_) => None,
+    }
+}
+
 /// The rules of the paths the field names: those of the machine its form is about. Without any
 /// machine, a server's.
 pub fn style(state: &AppState, owner: FieldOwner) -> PathStyle {
+    known(state, owner).map_or(PathStyle::Unix, |known| known.daemon.path_style())
+}
+
+/// The home folder of the machine the field names folders of, from its daemon's welcome.
+fn home(state: &AppState, owner: FieldOwner) -> Option<String> {
+    let home = known(state, owner)?.home.as_ref()?;
+    Some(home.to_string_lossy().into_owned())
+}
+
+/// The machine the field names folders of. Without any machine, the first one.
+fn known(state: &AppState, owner: FieldOwner) -> Option<&MachineState> {
     machine(state, owner)
         .or_else(|| state.machines.first())
         .and_then(|machine| state.machines.get_or_first(machine))
-        .map_or(PathStyle::Unix, |known| known.daemon.path_style())
 }
 
 /// The rows for `text`: ".." while the last segment is empty, then the listed folders the segment
@@ -71,8 +154,33 @@ pub fn rows<'list>(style: PathStyle, list: &'list FolderList, text: &str) -> Vec
     rows
 }
 
+/// What a form says when the machine's daemon cannot list folders.
+pub const FOLDERS_UNKNOWN: &str = "The daemon is older than this app and does not list folders as you type. Update the daemon to get them.";
+
+/// What the list says under its rows for `text`: why it has none, or that some are missing.
+pub fn list_notes(style: PathStyle, list: &FolderList, text: &str) -> Vec<String> {
+    let listing = match &list.listing {
+        Loadable::NotRequested | Loadable::Loading => return Vec::new(),
+        Loadable::Failed(error) => return vec![format::sentence(error)],
+        Loadable::Loaded(listing) => listing,
+    };
+    let (_, segment) = style.split(text);
+    let mut notes = Vec::new();
+    if open_file::matching(&listing.entries, segment).is_empty() {
+        notes.push(if segment.is_empty() {
+            "This folder holds no folder.".to_owned()
+        } else {
+            format!("No folder here holds \"{segment}\".")
+        });
+    }
+    if listing.completeness == Completeness::Truncated {
+        notes.push("This folder holds too many entries: some folders are left out.".to_owned());
+    }
+    notes
+}
+
 /// The machine whose folders the field lists.
-fn machine(state: &AppState, owner: FieldOwner) -> Option<MachineId> {
+pub fn machine(state: &AppState, owner: FieldOwner) -> Option<MachineId> {
     let pages = &state.ui.pages;
     match owner {
         FieldOwner::NewAgent => pages.new_agent().map(|form| form.machine),
@@ -99,9 +207,25 @@ pub fn list(state: &AppState, owner: FieldOwner) -> Option<&FolderList> {
     }
 }
 
-/// Keeps the typed text. The first row is highlighted while a segment filters the list. Returns
-/// whether the list must follow the text, which names another folder or none.
-pub fn type_folder(state: &AppState, drafts: &mut Drafts, owner: FieldOwner, text: String) -> bool {
+/// What typing in the field asks of the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Typed {
+    /// The list must follow the text, which names another folder or none.
+    pub follow: bool,
+    /// The field's new text, when `~` and a separator made it the home folder.
+    pub text: Option<String>,
+}
+
+/// Keeps the typed text, with `~` and a separator at its start made the home folder (see
+/// [`home_expanded`]). The first row is highlighted while a segment filters the list.
+pub fn type_folder(
+    state: &AppState,
+    drafts: &mut Drafts,
+    owner: FieldOwner,
+    text: String,
+) -> Typed {
+    let expanded = home_expanded(state, owner, &text);
+    let text = expanded.clone().unwrap_or(text);
     let style = style(state, owner);
     let (_, segment) = style.split(&text);
     let filtering = !segment.is_empty();
@@ -110,12 +234,16 @@ pub fn type_folder(state: &AppState, drafts: &mut Drafts, owner: FieldOwner, tex
     draft.highlighted = filtering.then_some(0);
     draft.text = text;
     let shown = list(state, owner).map(|list| &list.folder);
-    match (shown, wanted) {
+    let follow = match (shown, wanted) {
         (Some(shown), Some(wanted)) => {
             !style.same_path(&shown.to_string_lossy(), &wanted.to_string_lossy())
         }
         (None, None) => false,
         (Some(_), None) | (None, Some(_)) => true,
+    };
+    Typed {
+        follow,
+        text: expanded,
     }
 }
 
@@ -253,13 +381,13 @@ pub fn set_text(state: &mut AppState, drafts: &mut Drafts, owner: FieldOwner, te
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{Completeness, DirListing, EntryLink, GitIgnore};
+    use cockpit_protocol::{DirListing, EntryLink, GitIgnore};
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::fixtures::{state_with, the_machine_mut};
     use crate::state::pages::PageKey;
-    use crate::state::{ConnectionState, Loadable, MachineState};
+    use crate::state::{ConnectionState, MachineState};
 
     const NEW_AGENT: FieldOwner = FieldOwner::NewAgent;
 
@@ -291,7 +419,7 @@ mod tests {
 
     /// Types `text` as the window does: the list follows when asked to.
     fn type_text(state: &mut AppState, drafts: &mut Drafts, text: &str) {
-        if type_folder(state, drafts, NEW_AGENT, text.to_owned()) {
+        if type_folder(state, drafts, NEW_AGENT, text.to_owned()).follow {
             follow(state, drafts, NEW_AGENT);
         }
     }
@@ -414,12 +542,7 @@ mod tests {
         assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, None);
 
         // The same folder: the list stays, filtered.
-        assert!(!type_folder(
-            &state,
-            &mut drafts,
-            NEW_AGENT,
-            "/home/dev/S".to_owned()
-        ));
+        assert!(!type_folder(&state, &mut drafts, NEW_AGENT, "/home/dev/S".to_owned()).follow);
         assert_eq!(row_names(&state, &drafts), ["scratch", "notes", "projects"]);
         assert_eq!(drafts.folder_draft(NEW_AGENT).highlighted, Some(0));
 
@@ -567,5 +690,122 @@ mod tests {
             take(&mut state, &mut drafts, NEW_AGENT, None).as_deref(),
             Some("/home/dev/notes/")
         );
+    }
+
+    #[test]
+    fn the_list_says_why_it_has_no_folder() {
+        let notes = |listing: Loadable<DirListing>, text: &str| {
+            let list = FolderList {
+                folder: PathBuf::from("/work"),
+                listing,
+            };
+            list_notes(PathStyle::Unix, &list, text)
+        };
+        let mut cut = listing("/work", &["parser"]);
+        if let Some(listing) = cut.loaded_mut() {
+            listing.completeness = Completeness::Truncated;
+        }
+
+        assert!(notes(Loadable::Loading, "/work/").is_empty());
+        assert!(notes(listing("/work", &["parser"]), "/work/pa").is_empty());
+        assert_eq!(
+            notes(listing("/work", &[]), "/work/"),
+            ["This folder holds no folder."]
+        );
+        assert_eq!(
+            notes(listing("/work", &["parser"]), "/work/x"),
+            [r#"No folder here holds "x"."#]
+        );
+        assert_eq!(
+            notes(cut, "/work/"),
+            ["This folder holds too many entries: some folders are left out."]
+        );
+        assert_eq!(
+            notes(Loadable::Failed("permission denied".to_owned()), "/work/"),
+            ["Permission denied."]
+        );
+    }
+
+    #[test]
+    fn a_typed_folder_is_checked_and_a_tilde_starts_at_the_home_folder() {
+        let unix = PathStyle::Unix;
+        let home = Some("/home/dev");
+        assert_eq!(checked(unix, home, "~"), Ok(PathBuf::from("/home/dev")));
+        assert_eq!(checked(unix, home, " ~/ "), Ok(PathBuf::from("/home/dev")));
+        assert_eq!(
+            checked(unix, home, "~/shop/../notes/"),
+            Ok(PathBuf::from("/home/dev/notes"))
+        );
+        assert_eq!(
+            checked(unix, home, "/srv/../work/"),
+            Ok(PathBuf::from("/work"))
+        );
+        assert_eq!(checked(unix, home, "~sam/shop"), Err(WHOLE_PATH));
+        assert_eq!(checked(unix, home, "work/shop"), Err(WHOLE_PATH));
+        assert_eq!(checked(unix, None, "~/shop"), Err(HOME_UNKNOWN));
+        assert_eq!(checked(unix, None, "/work"), Ok(PathBuf::from("/work")));
+
+        let windows = PathStyle::Windows;
+        let home = Some(r"C:\Users\dev");
+        assert_eq!(
+            checked(windows, home, r"~\shop"),
+            Ok(PathBuf::from(r"C:\Users\dev\shop"))
+        );
+        assert_eq!(
+            checked(windows, home, "~/shop"),
+            Ok(PathBuf::from(r"C:\Users\dev\shop"))
+        );
+        assert_eq!(
+            checked(windows, home, r"D:\work"),
+            Ok(PathBuf::from(r"D:\work"))
+        );
+        assert_eq!(checked(windows, home, r"work\shop"), Err(WHOLE_PATH));
+    }
+
+    #[test]
+    fn typing_a_tilde_and_a_separator_lists_the_home_folder() {
+        let (mut state, mut drafts) = opened();
+
+        let alone = type_folder(&state, &mut drafts, NEW_AGENT, "~".to_owned());
+        let unknown = type_folder(&state, &mut drafts, NEW_AGENT, "~/".to_owned());
+        the_machine_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
+        let user = type_folder(&state, &mut drafts, NEW_AGENT, "~sam/".to_owned());
+        let typed = type_folder(&state, &mut drafts, NEW_AGENT, "~/".to_owned());
+        follow(&mut state, &drafts, NEW_AGENT);
+
+        assert_eq!(alone.text, None, "the field waits for a separator");
+        assert_eq!(unknown.text, None, "the home folder is unknown");
+        assert_eq!(user.text, None, "~sam is another user's");
+        assert_eq!(
+            typed,
+            Typed {
+                follow: true,
+                text: Some("/home/dev/".to_owned()),
+            }
+        );
+        assert_eq!(drafts.folder(NEW_AGENT), "/home/dev/");
+        assert_eq!(
+            list(&state, NEW_AGENT),
+            Some(&FolderList::new(PathBuf::from("/home/dev")))
+        );
+        let pasted = type_folder(&state, &mut drafts, NEW_AGENT, "~/shop/sr".to_owned());
+        assert_eq!(pasted.text.as_deref(), Some("/home/dev/shop/sr"));
+    }
+
+    #[test]
+    fn the_field_shows_the_folder_it_sends() {
+        let (mut state, mut drafts) = opened();
+        the_machine_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
+
+        drafts.folder_mut(NEW_AGENT).text = "~".to_owned();
+        let from_home = show_resolved(&state, &mut drafts, NEW_AGENT);
+        let again = show_resolved(&state, &mut drafts, NEW_AGENT);
+        drafts.folder_mut(NEW_AGENT).text = "work/shop".to_owned();
+        let relative = show_resolved(&state, &mut drafts, NEW_AGENT);
+
+        assert_eq!(from_home.as_deref(), Some("/home/dev"));
+        assert_eq!(again, None, "the field already shows it");
+        assert_eq!(relative, None);
+        assert_eq!(drafts.folder(NEW_AGENT), "work/shop", "the submit says why");
     }
 }

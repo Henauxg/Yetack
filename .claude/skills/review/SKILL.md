@@ -59,22 +59,21 @@ depend on it.
 
 ## 2. Collect what to review
 
-- Nothing given: find the default branch (`git remote show origin`, else
-  `main`), take `git merge-base HEAD origin/<default>`, and review
-  `git diff <merge-base>` plus untracked files.
-- A pull request: fetch its head (`git fetch origin pull/<n>/head`) and diff
-  against its base, or use the host's pull request tools.
-- A branch or a range: `git diff <range>`.
-- A path: every file under it.
+`scope.py`, in this skill's folder, lists the files under review, the command
+that shows their changes, the crates they are in, and the workspace crates that
+depend on those. Run it with `python3` (`python` where that is the name) and the
+target, without one for the current branch. It needs Python 3.11 or later.
 
 Read each changed file in full, not only the diff. Find the code that depends
 on what changed: search for the names of changed functions, types and fields.
-List the crates touched (the nearest `Cargo.toml` above each file), and the
-workspace crates that depend on them.
+The script sees which crates depend on which, not what they use: a crate that
+starts a program, reads a file as it runs or receives a message depends on it
+too, and only reading finds that.
 
 ## 3. Run what can run
 
-Use quiet flags, so the output stays short. For each crate listed in
+Use quiet flags, so the output stays short. What the project's own checks
+already ran on this very code need not run again. For each crate listed in
 step 2:
 
 1. **Build:** `cargo check -q -p <crate> --all-targets`.

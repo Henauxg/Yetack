@@ -19,7 +19,7 @@ pub fn scheduled_row_id(agent: AgentId, prompt: ScheduledPromptId) -> String {
     format!("scheduled-row-{}-{}", agent.get(), prompt.get())
 }
 
-/// The chip of the agent's schedules, after its account. It shows while a task of its machine
+/// The chip of the agent's schedules, after its profile. It shows while a task of its machine
 /// sends to it or it holds a message to send later.
 #[component]
 pub fn SchedulesChip(agent: AgentId) -> Element {

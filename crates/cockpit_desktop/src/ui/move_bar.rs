@@ -2,8 +2,8 @@
 //! hidden: how far it is, and Give up while it can be. A click on its text shows the dialog again.
 //! A failure stays in the bar until dismissed.
 
-use cockpit_app::state::move_progress::{self, Phase, Run};
-use cockpit_app::state::{AppState, RelocateAction};
+use cockpit_app::state::AppState;
+use cockpit_app::state::move_progress::{self, Run};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
@@ -22,17 +22,10 @@ struct BarView {
 
 impl BarView {
     fn of(state: &AppState, agent: AgentId, run: &Run) -> Self {
-        let failed = match (&run.phase, run.to.action) {
-            (Phase::Failed { unsure: false, .. }, RelocateAction::Fork) => Some("Not forked"),
-            (Phase::Failed { unsure: false, .. }, RelocateAction::Move) => Some("Not moved"),
-            (Phase::Failed { unsure: true, .. }, RelocateAction::Fork) => Some("May have forked"),
-            (Phase::Failed { unsure: true, .. }, RelocateAction::Move) => Some("May have moved"),
-            _ => None,
-        };
         Self {
             agent,
             text: run.bar_text(state),
-            failed,
+            failed: run.failed_words(),
             can_give_up: run.can_give_up(),
         }
     }

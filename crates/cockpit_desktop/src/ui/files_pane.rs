@@ -8,7 +8,7 @@ use cockpit_app::keymap::Command;
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::file_tree::{
-    self, MenuPlace, RowKind, Sideways, TreeFilter, TreeMenuItem, TreeRow,
+    self, GoneFile, MenuPlace, RowKind, Sideways, TreeFilter, TreeMenuItem, TreeRow,
 };
 use cockpit_app::state::git::{self, PageKind};
 use cockpit_app::state::{AppState, Popover, file_edits, machines, tab_menu, terminals};
@@ -63,7 +63,7 @@ pub fn FilesPane() -> Element {
     let shown_file = terminals::shown_file(&state, agent).map(|path| {
         PathBuf::from(style.resolve(&folder.to_string_lossy(), &path.to_string_lossy()))
     });
-    let changed = footprint.changed.len();
+    let changed = file_tree::changed_count(&entry.tree, &folder, &footprint);
     let read = footprint.read.len();
     let full_folder = path_style::shown(&folder);
     let name = style
@@ -339,12 +339,26 @@ fn TreeRowView(agent: AgentId, row: TreeRow, highlighted: bool, shown: bool) -> 
     if row.marks.change.is_some() {
         classes.push("changed");
     }
-    if row.marks.git == Some(FileChange::Deleted) {
+    if row.marks.git == Some(FileChange::Deleted) || row.marks.gone == Some(GoneFile::Deleted) {
         classes.push("deleted");
+    }
+    if row.marks.gone == Some(GoneFile::Unclear) {
+        classes.push("gone");
     }
     let open = matches!(row.kind, RowKind::Folder { open: true, .. });
     let is_folder = matches!(row.kind, RowKind::Folder { .. });
     let full = path_style::shown(&row.path);
+    let title = match (&row.moved_from, row.marks.gone) {
+        (Some(from), _) => format!(
+            "{full}\nMoved from {} since this agent changed it",
+            path_style::shown(from)
+        ),
+        (None, Some(GoneFile::Deleted)) => format!("{full}\nDeleted since this agent changed it"),
+        (None, Some(GoneFile::Unclear)) => format!(
+            "{full}\nNo longer here since this agent changed it. Several files in its checkout have its name."
+        ),
+        (None, None) => full.clone(),
+    };
     let (head, tail) = split_tail(&row.name);
     let clicked = row.clone();
     let pointed = row.path.clone();
@@ -355,7 +369,7 @@ fn TreeRowView(agent: AgentId, row: TreeRow, highlighted: bool, shown: bool) -> 
             role: "treeitem",
             aria_selected: highlighted,
             aria_expanded: is_folder.then_some(open),
-            title: "{full}",
+            title: "{title}",
             style: "--indent: {indent}px",
             onclick: move |_| cockpit.update(|state| file_tree::activate(state, agent, &clicked)),
             onmousemove: move |_| {
@@ -508,7 +522,7 @@ fn run_menu_item(cockpit: Cockpit, target: &MenuTarget, item: TreeMenuItem) {
         }),
         TreeMenuItem::OpenDiff => cockpit.update(|state| {
             close(state);
-            file_tree::open_diff(state, agent, &row.path);
+            file_tree::open_diff(state, agent, row);
         }),
         TreeMenuItem::ShowHistory => {
             let (x, y) = (target.x, target.y);

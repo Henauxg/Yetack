@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::{self, AgentLine, IdleAgent, LoadLevel, LoadView, TurnPill};
-use cockpit_app::state::{AppState, Popover, stop_session};
+use cockpit_app::state::{AppState, Popover, stop_session, usage_words};
 use cockpit_protocol::{AgentId, AgentLoad, MachineLoad};
 use dioxus::prelude::*;
 
@@ -24,26 +24,16 @@ const UNKNOWN_CLASS: &str = "load-unknown";
 pub fn LoadChip(open: bool, machine: MachineId) -> Element {
     let cockpit: Cockpit = use_context();
     let shown = cockpit.load.read();
-    let (value, short, class, label) = match shown.of(machine) {
+    let value = usage_words::load_text(shown.of(machine));
+    let (short, class, label) = match shown.of(machine) {
         LoadView::Known(load) => {
             let percent = machine_load::cpu_percent(&load.server);
-            let text = format!("{percent}%");
             let class = LoadLevel::from_percent(percent).class();
             let label = format!("Load: the server's CPU is {percent}% busy");
-            (text.clone(), text, class, label)
+            (value.clone(), class, label)
         }
-        LoadView::Waiting => (
-            "…".to_owned(),
-            "…".to_owned(),
-            UNKNOWN_CLASS,
-            "Load: measuring".to_owned(),
-        ),
-        LoadView::Unknown(_) => (
-            "unknown".to_owned(),
-            "?".to_owned(),
-            UNKNOWN_CLASS,
-            "Load unknown".to_owned(),
-        ),
+        LoadView::Waiting => (value.clone(), UNKNOWN_CLASS, "Load: measuring".to_owned()),
+        LoadView::Unknown(_) => ("?".to_owned(), UNKNOWN_CLASS, "Load unknown".to_owned()),
     };
     rsx! {
         button {
@@ -180,7 +170,7 @@ fn open_stop_idle(cockpit: Cockpit, machine: MachineId) {
     cockpit.update(|state| stop_session::open_stop_idle(state, machine, load, SystemTime::now()));
 }
 
-/// An agent's line, unfolded on its `claude` while selected, or the line of the idle agents,
+/// An agent's line, unfolded on its own process while selected, or the line of the idle agents,
 /// which `unfolded` lists under it.
 fn agent_line(
     cockpit: Cockpit,
@@ -217,6 +207,7 @@ fn agent_line(
                 (true, false) => "load-row load-agent selected",
                 (false, _) => "load-row load-agent",
             };
+            let process = cockpit.product(agent).process();
             let action = match (selected, open) {
                 (true, true) => "Fold",
                 (true, false) => "Unfold",
@@ -237,7 +228,7 @@ fn agent_line(
                         if let Some(pill) = pill {
                             span {
                                 class: pill.class(),
-                                title: pill.is_busy_idle().then_some("Idle, yet its claude keeps using CPU"),
+                                title: pill.is_busy_idle().then(|| format!("Idle, yet its {process} keeps using CPU")),
                                 {pill.text()}
                             }
                         } else {
@@ -332,7 +323,7 @@ struct Detail {
     measured: AgentLoad,
     facts: Vec<String>,
     busy_idle: bool,
-    /// Its `claude` ended since the sample: the agent waits for Resume.
+    /// Its process ended since the sample: the agent waits for Resume.
     ended: bool,
 }
 
@@ -346,13 +337,13 @@ fn detail_of(
     let summary = &state.agents.get(&agent)?.summary;
     Some(Detail {
         measured: measured.clone(),
-        facts: machine_load::claude_facts(measured.claude, summary.claude_code_version.as_ref()),
+        facts: machine_load::harness_facts(state, summary, measured.harness),
         busy_idle: pill.is_some_and(TurnPill::is_busy_idle),
         ended: !stop_session::can_stop(summary),
     })
 }
 
-/// The selected agent's `claude`, its heaviest commands each with a stop button, and the stop of
+/// The selected agent's own process, its heaviest commands each with a stop button, and the stop of
 /// its session. It folds open and shut under the agent's line.
 #[component]
 fn AgentDetail(detail: Option<Detail>) -> Element {
@@ -368,22 +359,23 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
     } = shown.value;
     let agent = measured.agent;
     let facts = facts.join(" · ");
+    let process = cockpit.product(agent).process();
     rsx! {
         div {
             class: if shown.leaving { "load-idle-fold leaving" } else { "load-idle-fold" },
             inert: shown.leaving.then_some(true),
             div { class: "load-idle-clip",
                 div { class: "load-detail",
-                    if let Some(claude) = measured.claude {
-                        div { class: "load-command load-claude",
-                            span { class: "load-command-line", "claude, the agent itself" }
-                            span { class: "load-figure", "{format::cores(claude.cpu)} cores" }
-                            span { class: "load-figure", "{format::memory(claude.memory_bytes)}" }
+                    if let Some(load) = measured.harness {
+                        div { class: "load-command load-own-process",
+                            span { class: "load-command-line", "{process}, the agent itself" }
+                            span { class: "load-figure", "{format::cores(load.cpu)} cores" }
+                            span { class: "load-figure", "{format::memory(load.memory_bytes)}" }
                             span {}
                         }
                     }
                     if !facts.is_empty() || busy_idle {
-                        div { class: "load-claude-facts",
+                        div { class: "load-process-facts",
                             "{facts}"
                             if busy_idle {
                                 if !facts.is_empty() {
@@ -415,7 +407,7 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
                         } else {
                             StopButton {
                                 label: "Stop the session",
-                                title: "Ends its claude and its commands. Resume brings it back.",
+                                title: "Ends its {process} and its commands. Resume brings it back.",
                                 onclick: move |_| cockpit.change(|state| stop_session::request_stop(state, agent)),
                             }
                         }
@@ -448,7 +440,7 @@ fn LoadBar(
 mod tests {
     #[test]
     fn the_session_stop_sits_at_the_right_of_its_row() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
 
         // The row spreads its children apart, so its only child, the Stop, would sit at its left.
         let rule: Vec<&str> = STYLESHEET

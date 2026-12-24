@@ -3,20 +3,14 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use cockpit_protocol::{EditTexts, FileEdit, ItemBody, ToolCallStatus};
+use cockpit_protocol::{EditTexts, FileEdit, ItemBody, ToolCallStatus, TranscriptItem};
 
 use super::transcript::Transcript;
 use crate::path_style::{PARENT, PathStyle};
 
-/// Claude Code's shell tool. Without its input, its summary is the command's first line.
-pub const BASH_TOOL: &str = "Bash";
-
-/// Claude Code's tool that reads a file.
-pub const READ_TOOL: &str = "Read";
-
 /// The input fields that name a file, as Claude Code's `Read`, `Write`, `Edit` and
 /// `NotebookEdit` send them.
-pub const FILE_FIELDS: [&str; 2] = ["file_path", "notebook_path"];
+pub(super) const FILE_FIELDS: [&str; 2] = ["file_path", "notebook_path"];
 
 /// `path` relative to `folder` when it is inside it, so that a link, a changed file and an edit
 /// name the same file the same way. On Windows, the path has `\` between its names.
@@ -61,7 +55,7 @@ const LEFT_OUT: &str = "…";
 /// file reads `../shop_4PWLC-LetThe…Refund/…/claims/delivery`.
 ///
 /// - Inside the agent's folder, the folder is relative, as elsewhere in the app.
-/// - Up to [`MAX_LEVELS_UP`] folders above it, the folder starts with `..`.
+/// - Up to `MAX_LEVELS_UP` folders above it, the folder starts with `..`.
 /// - Further, it starts from the root.
 pub fn call_path(agent_folder: &Path, path: &Path) -> CallPath {
     let style = PathStyle::of(agent_folder);
@@ -154,10 +148,19 @@ pub fn edits_for<'transcript>(
     folder: &Path,
     path: &Path,
 ) -> Vec<&'transcript FileEdit> {
+    edits_among(transcript.items(), folder, path)
+}
+
+/// As [`edits_for`], among `items`.
+pub fn edits_among<'items>(
+    items: impl Iterator<Item = &'items TranscriptItem>,
+    folder: &Path,
+    path: &Path,
+) -> Vec<&'items FileEdit> {
     let style = PathStyle::of(folder);
     let path = path.to_string_lossy();
     let mut edits = Vec::new();
-    for item in transcript.items() {
+    for item in items {
         let (ItemBody::ToolCall(call) | ItemBody::Subagent(call)) = &item.body else {
             continue;
         };
@@ -398,6 +401,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Edit".to_owned(),
                 summary: String::new(),
+                kind: None,
                 input: Value::Null,
                 status,
                 output: None,

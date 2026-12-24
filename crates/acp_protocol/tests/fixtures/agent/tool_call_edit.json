@@ -1,0 +1,32 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call-3",
+      "kind": "edit",
+      "status": "completed",
+      "locations": [
+        {
+          "path": "/srv/shop/src/cart.rs",
+          "line": 12
+        }
+      ],
+      "content": [
+        {
+          "type": "diff",
+          "path": "/srv/shop/src/cart.rs",
+          "oldText": "let tax = 2;\n",
+          "newText": "let tax = 1;\n"
+        },
+        {
+          "type": "diff",
+          "path": "/srv/shop/src/tax.rs",
+          "newText": "pub const TAX: u32 = 1;\n"
+        }
+      ]
+    }
+  }
+}

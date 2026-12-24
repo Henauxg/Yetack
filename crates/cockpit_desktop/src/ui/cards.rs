@@ -4,10 +4,10 @@
 use std::path::PathBuf;
 
 use cockpit_app::render::{Diff, Language, MAX_RENDERED_LINES, diff_lines};
-use cockpit_app::state::{actions, cards};
+use cockpit_app::state::{SentAnswer, actions, cards};
 use cockpit_protocol::{
-    AgentId, AnswerState, Approval, ApprovalDecision, EditTexts, ItemId, PendingId, Plan,
-    PlanDecision,
+    AgentId, AllowOnce, AnswerState, Approval, ApprovalDecision, EditTexts, ItemId, PendingId,
+    Plan, PlanDecision,
 };
 use dioxus::prelude::*;
 
@@ -17,21 +17,24 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::markdown::MarkdownView;
 use crate::ui::presence::Presence;
 
-/// Whether the waiting card's answer is on its way: the daemon has not refused it, and its update
-/// has not come. A memo, so a change elsewhere in the state does not draw the card again. An
+/// The waiting card's answer on its way: the daemon has not refused it, and its update has not
+/// come. A memo, so a change elsewhere in the state does not draw the card again. An
 /// answered card does not read the state, so a long chat's cards do not run on every change.
-pub(super) fn use_answer_sent(agent: AgentId, pending: &PendingId, waiting: bool) -> bool {
+pub(super) fn use_answer_sent(
+    agent: AgentId,
+    pending: &PendingId,
+    waiting: bool,
+) -> Option<SentAnswer> {
     let cockpit: Cockpit = use_context();
     use_memo(use_reactive(
         (&agent, pending, &waiting),
         move |(agent, pending, waiting)| {
-            waiting
-                && cockpit
-                    .state
-                    .read()
-                    .agents
-                    .get(&agent)
-                    .is_some_and(|entry| entry.answers_sent.contains(&pending))
+            if !waiting {
+                return None;
+            }
+            let state = cockpit.state.read();
+            let entry = state.agents.get(&agent)?;
+            entry.answers_sent.get(&pending).copied()
         },
     ))()
 }
@@ -59,6 +62,9 @@ pub fn ApprovalCard(
     agent: AgentId,
     folder: PathBuf,
     approval: Approval,
+    /// Its item in the chat, whose keys answer the card that has the focus.
+    #[props(default)]
+    chat_item: Option<ItemId>,
     /// The request was answered a moment ago and its card shrinks away. It keeps the look it had
     /// once its answer went, so that its content does not change height as it starts to shrink.
     #[props(default)]
@@ -66,13 +72,13 @@ pub fn ApprovalCard(
 ) -> Element {
     let cockpit: Cockpit = use_context();
     let waiting = approval.answer == AnswerState::Waiting;
-    let sent = use_answer_sent(agent, &approval.pending, waiting);
+    let sent = use_answer_sent(agent, &approval.pending, waiting).is_some();
     let (waiting, sent) = if leaving {
         (true, true)
     } else {
         (waiting, sent)
     };
-    let heading = cards::approval_heading(&approval, &folder);
+    let heading = cards::approval_heading(cockpit.product(agent), &approval, &folder);
     let diff: Diff = approval
         .edit
         .as_ref()
@@ -103,14 +109,17 @@ pub fn ApprovalCard(
     let outcome = if leaving {
         None
     } else {
-        cards::approval_outcome(&approval.answer)
+        cards::approval_outcome(&approval)
     };
     let pending = approval.pending.clone();
     let allow_pending = pending.clone();
     let asked = cards::approval_text(&approval);
     let input = cards::approval_input(&approval);
     rsx! {
-        div { class: card_class(waiting, "approval-card"),
+        div {
+            class: card_class(waiting, "approval-card"),
+            tabindex: (waiting && chat_item.is_some()).then_some(-1),
+            "data-waiting-item": chat_item.filter(|_| waiting).map(|item| item.get().to_string()),
             div { class: "card-head",
                 Icon { kind: IconKind::Warning, size: 16 }
                 span { "{heading}" }
@@ -144,15 +153,36 @@ pub fn ApprovalCard(
             }
             if waiting {
                 div { class: "card-actions",
-                    button {
-                        class: "button primary",
-                        disabled: sent,
-                        onclick: move |_| {
-                            let pending = allow_pending.clone();
-                            cockpit.change(|_| actions::answer_approval(agent, pending, ApprovalDecision::Allow));
-                        },
-                        span { class: "key-hint", "Y" }
-                        "{cards::ALLOW_ONCE}"
+                    if approval.allow_once == AllowOnce::Offered {
+                        button {
+                            class: "button primary",
+                            disabled: sent,
+                            onclick: move |_| {
+                                let pending = allow_pending.clone();
+                                cockpit.change(|_| actions::answer_approval(agent, pending, ApprovalDecision::Allow));
+                            },
+                            span { class: "key-hint", "Y" }
+                            "{cards::ALLOW_ONCE}"
+                        }
+                    }
+                    for choice in approval.always.clone() {
+                        {
+                            let pending = pending.clone();
+                            let id = choice.id.clone();
+                            rsx! {
+                                button {
+                                    key: "{choice.id.as_str()}",
+                                    class: "button always-choice",
+                                    title: "{choice.name}",
+                                    disabled: sent,
+                                    onclick: move |_| {
+                                        let (pending, id) = (pending.clone(), id.clone());
+                                        cockpit.change(|_| actions::answer_always(agent, pending, id));
+                                    },
+                                    span { class: "always-name", "{choice.name}" }
+                                }
+                            }
+                        }
                     }
                     button {
                         class: "button warning-outline",
@@ -174,11 +204,21 @@ pub fn ApprovalCard(
 }
 
 #[component]
-pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId>) -> Element {
+pub fn PlanCard(
+    agent: AgentId,
+    folder: PathBuf,
+    plan: Plan,
+    item: Option<ItemId>,
+    /// Its item in the chat, whose keys answer the card that has the focus.
+    #[props(default)]
+    chat_item: Option<ItemId>,
+) -> Element {
     let cockpit: Cockpit = use_context();
     let waiting = plan.answer == AnswerState::Waiting;
-    let sent = use_answer_sent(agent, &plan.pending, waiting);
-    let outcome = cards::plan_outcome(&plan.answer);
+    let sent = use_answer_sent(agent, &plan.pending, waiting).is_some();
+    let program = cockpit.product(agent);
+    let heading = cards::plan_heading(program);
+    let outcome = cards::plan_outcome(program, &plan.answer);
     let decide = move |decision: PlanDecision| {
         let pending = plan.pending.clone();
         move |_: MouseEvent| {
@@ -187,10 +227,13 @@ pub fn PlanCard(agent: AgentId, folder: PathBuf, plan: Plan, item: Option<ItemId
         }
     };
     rsx! {
-        div { class: card_class(waiting, "plan-card"),
+        div {
+            class: card_class(waiting, "plan-card"),
+            tabindex: (waiting && chat_item.is_some()).then_some(-1),
+            "data-waiting-item": chat_item.filter(|_| waiting).map(|item| item.get().to_string()),
             div { class: "card-head",
                 Icon { kind: IconKind::List, size: 16 }
-                span { "{cards::PLAN_HEADING}" }
+                span { "{heading}" }
                 WaitingPill { waiting: waiting && !sent }
             }
             MarkdownView { agent, folder, markdown: plan.markdown.clone(), item }

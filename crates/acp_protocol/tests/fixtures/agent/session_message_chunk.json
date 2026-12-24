@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "session_message_chunk",
+      "messageId": "message-7",
+      "content": {
+        "type": "text",
+        "text": "Two rates"
+      }
+    }
+  }
+}

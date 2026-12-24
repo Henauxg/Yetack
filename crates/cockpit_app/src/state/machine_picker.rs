@@ -466,9 +466,9 @@ mod tests {
         let options: Vec<Option<&'static str>> =
             options(&state, &[MachineId::new(1), MachineId::new(2)])
                 .into_iter()
-                .map(|option| option.or_blocked(Some("no accounts")).blocked)
+                .map(|option| option.or_blocked(Some("no profiles")).blocked)
                 .collect();
 
-        assert_eq!(options, [Some("no accounts"), Some("does not answer")]);
+        assert_eq!(options, [Some("no profiles"), Some("does not answer")]);
     }
 }

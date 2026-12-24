@@ -1,0 +1,961 @@
+/* Motion: hover, press and focus, and how overlays, menus, blocks and notes come and go. Every
+   duration and easing is a token below. A leaving element is one ui/presence.rs keeps on screen
+   for its exit animation: it is inert, so input already goes past it. */
+
+:root {
+  --motion-hover: 90ms;
+  --motion-in: 140ms;
+  --motion-out: 100ms;
+  /* How long a note stays that is no error: `NOTE_LIFE` in `cockpit_app`. */
+  --note-life: 8s;
+  /* A spinner's 8 frames: 6.7 a second. */
+  --motion-steps: 1.2s;
+  /* A frame of a running step's square of pixels. */
+  --motion-step-frame: 0.2s;
+  /* How long a line the file view updated stays highlighted. */
+  --motion-highlight: 2.4s;
+  --motion-shimmer: 1.5s;
+  /* The ring that spreads from a sidebar row's mic while a dictation runs into its agent. */
+  --motion-pulse: 1.6s;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+  --press-scale: 0.96;
+  --focus-ring: rgba(45, 212, 191, 0.7);
+  --link-hover: #c5ecf2;
+  --raised-hover: #303030;
+  --pressed: #323232;
+}
+
+button,
+label.icon-button,
+.chip,
+.text-field,
+.md-link,
+.file-link,
+.path-link {
+  transition-property: background-color, border-color, color, box-shadow, transform, opacity,
+    text-decoration-color;
+  transition-duration: var(--motion-hover);
+  transition-timing-function: var(--ease);
+}
+
+/* Rows sit in scrolling lists, which would cut a ring drawn outside them. */
+.agent-row:focus-visible,
+.switcher-row:focus-visible,
+.menu-item:focus-visible,
+.palette-item:focus-visible,
+.mcp-row:focus-visible,
+.block-head:focus-visible,
+.machine-head:focus-visible,
+.message-link:focus-visible,
+.folder-option:focus-visible,
+.session-row:focus-visible,
+.file-list-pick:focus-visible,
+.file-list-close:focus-visible {
+  outline-offset: -2px;
+}
+
+.text-field:focus,
+.text-field:focus-visible {
+  outline: none;
+  border-color: rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+}
+
+/* Hover. */
+
+.quote-reply:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.quote-pin:hover,
+.quote-pin:focus-visible {
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.3);
+}
+
+.quote-row-main:hover {
+  background: var(--raised-hover);
+}
+
+.quote-comment:hover {
+  background: var(--raised-hover);
+}
+
+.quote-layer[data-compact] > .quote-note:not([data-open], :focus-within):hover {
+  background: var(--raised-hover);
+}
+
+.quote-comment:active {
+  background: var(--pressed);
+}
+
+.user-bubble blockquote[data-quote-link]:hover {
+  border-left-color: var(--teal);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-soft);
+}
+
+.replied-go:hover {
+  color: var(--link-hover);
+}
+
+.button:not(:disabled):hover {
+  border-color: #444444;
+  background: var(--raised-hover);
+}
+
+.button.primary:not(:disabled):hover {
+  background: var(--text-bright);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.button.warning-outline:not(:disabled):hover {
+  border-color: #725727;
+  background: rgba(245, 165, 36, 0.1);
+}
+
+.button.danger:not(:disabled):hover {
+  border-color: #713b37;
+  background: rgba(244, 112, 103, 0.2);
+}
+
+.icon-button.raised:hover {
+  background: var(--raised-hover);
+}
+
+.icon-button.framed:not(:where([aria-busy="true"])):hover {
+  border-color: #525252;
+  color: var(--text);
+}
+
+.icon-button.active:hover {
+  background: #373737;
+}
+
+.chip:hover {
+  background: #2c2c2c;
+}
+
+.repeat-count:hover {
+  background: #404040;
+  color: var(--text);
+}
+
+.chip.open:hover {
+  background: #373737;
+}
+
+.menu-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.menu-button.raised:hover {
+  background: #323232;
+}
+
+.send-button:not(:disabled, .resting):hover {
+  background: var(--text-bright);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.effort:not(.chosen):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.segment:not(.chosen, :disabled):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* A switch this build cannot change, as the GPU's without GPU support. */
+.segment:disabled {
+  opacity: 0.45;
+}
+
+.badge:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.badge.pressed:hover {
+  background: #373737;
+}
+
+.block-head {
+  border-radius: 12px;
+}
+
+.block-head[aria-expanded="true"] {
+  border-radius: 12px 12px 0 0;
+}
+
+.block-head:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.message-link:hover {
+  background: var(--hover);
+}
+
+.message-row.in-view .message-link:hover {
+  background: rgba(45, 212, 191, 0.14);
+}
+
+.block-head:hover .chevron,
+.fold-button:hover .chevron {
+  color: var(--text);
+}
+
+.fold-button:hover,
+.fold-button:hover .muted,
+.fold-button:hover .dim,
+.fold-button:hover .think-label,
+.fold-button:hover .work-words {
+  color: var(--text-bright);
+}
+
+.notice-line.foldable:hover,
+.notice-line.foldable:hover .notice-line-label,
+.notice-line.foldable:hover .chevron {
+  color: var(--text-bright);
+}
+
+.copy-button:not(:disabled):hover {
+  border-color: #444444;
+  background: var(--raised-hover);
+  color: var(--text);
+}
+
+.option-row:hover,
+.question-ended-line:hover {
+  background: var(--hover);
+}
+
+.option-row.picked:hover {
+  background: var(--raised-hover);
+}
+
+.question-tab:hover {
+  color: var(--text);
+}
+
+.filter:not(.chosen):hover {
+  border-color: #525252;
+  color: var(--text);
+}
+
+.back-button:hover,
+.fold-lines:hover,
+.running-fold:hover,
+.more-lines:hover {
+  color: var(--text-bright);
+}
+
+.crumb-link:hover {
+  background: var(--raised);
+  color: var(--text-bright);
+}
+
+.dialog-tab:not(.selected):hover,
+.section-tab:not(.selected):hover {
+  border-bottom-color: #444444;
+  color: var(--text-soft);
+}
+
+.binding:not(.recording):hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.agent-row.selected:hover,
+.row-wrap.selected:hover > .agent-row {
+  background: #2c2c2c;
+}
+
+/* The row keeps its hover while the pointer is on its close button. */
+.row-wrap:hover > .agent-row:not(.selected) {
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.row-close:hover {
+  background: var(--raised-hover);
+  color: var(--text);
+}
+
+.filter-chip:not(.chosen):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.outline-chip:not([aria-busy="true"]):hover {
+  border-color: #444444;
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Links: a brighter color, and the underline comes in. */
+
+.md-link,
+.file-link,
+.path-link,
+.link-button {
+  cursor: pointer;
+}
+
+.md-link:hover,
+.md-link:focus-visible,
+.file-link:hover,
+.file-link:focus-visible {
+  color: var(--link-hover);
+  text-decoration-color: currentColor;
+}
+
+.md-link {
+  text-decoration-color: #476167;
+}
+
+.path-link:hover,
+.path-link:focus-visible {
+  color: var(--text-bright);
+  text-decoration-color: currentColor;
+}
+
+.link-button {
+  text-decoration-color: #525252;
+}
+
+.link-button:hover,
+.link-button:focus-visible {
+  color: var(--text-bright);
+  text-decoration-color: currentColor;
+}
+
+.link-button.danger:hover,
+.link-button.danger:focus-visible {
+  color: #ff8f86;
+}
+
+/* Press: small controls sink, rows darken. */
+
+.button:not(:disabled):active,
+.icon-button:not(:where([aria-busy="true"])):active,
+.binding:not(.recording):active,
+.foot-profiles:active,
+.quote-reply:active,
+.quote-pin:active,
+.quote-row-main:active,
+.chip:active,
+.menu-button:active,
+.send-button:not(:disabled, .resting):active,
+.badge:active,
+.swatch:active,
+.waiting-thumb:active,
+.attachment-open:active,
+.waiting-call:active,
+.stop-button:active,
+.effort:active,
+.segment:active,
+.machine-start:active,
+.machine-stop:active,
+.filter:active,
+.mcp-tab:active,
+.copy-button:not(:disabled):active,
+.back-button:active,
+.crumb-link:active,
+.fold-lines:active,
+.call-fold:active,
+.repeat-count:active,
+.filter-chip:active,
+.filter-all:enabled:active,
+.filter-mark:active,
+.filter-eye:active,
+.question-tab:active,
+.keep-button:active,
+.add-machine:active,
+.file-list-button:active,
+.popout-show:active,
+.away-chip:active,
+.agent-chip:active,
+.file-list-close:active,
+.notification-tag:active,
+.file-reload:not(:disabled):active,
+.outline-chip:not([aria-busy="true"]):active {
+  transform: scale(var(--press-scale));
+}
+
+.agent-row:active,
+.switcher-row:active,
+.menu-item:active,
+.palette-item:active,
+.mcp-row:active,
+.folder-option:active,
+.session-row:active,
+.file-list-row:active,
+.option-row:not(.other):active,
+.question-ended-line:active {
+  background: var(--pressed);
+}
+
+.block-head:active {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.message-link:active {
+  background: var(--pressed);
+}
+
+.chevron {
+  transition: transform var(--motion-in) var(--ease-out), color var(--motion-hover) var(--ease);
+}
+
+/* Layout: what a panel or a wider card pushes aside slides to its new place, with the same timing
+   as the panel or the card, so the chat's text width changes in one direction. Going into the
+   file view or the wide card takes the enter timing, coming back the leave timing. */
+
+.chat-scroll,
+.composer-wrap {
+  transition: padding-right var(--motion-out) var(--ease-in);
+}
+
+.center.blocks-folded :is(.chat-scroll, .composer-wrap),
+.center:not(.blocks-folded):has(.block-card.wide) :is(.chat-scroll, .composer-wrap) {
+  transition: padding-right var(--motion-in) var(--ease-out);
+}
+
+/* A double-click on its splitter gives the sidebar its default width. A drag or an arrow key moves
+   it at once. */
+.sidebar {
+  transition: flex-basis var(--motion-in) var(--ease-out);
+}
+
+html.splitting .sidebar {
+  transition: none;
+}
+
+.block-card {
+  transition: width var(--motion-out) var(--ease-in);
+}
+
+.block-card.wide {
+  transition: width var(--motion-in) var(--ease-out);
+}
+
+.file-view {
+  animation: file-view-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.file-view.leaving {
+  pointer-events: none;
+  animation: file-view-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes file-view-in {
+  from {
+    flex-basis: 0;
+    min-width: 0;
+  }
+}
+
+@keyframes file-view-out {
+  to {
+    flex-basis: 0;
+    min-width: 0;
+  }
+}
+
+/* A switch to another agent draws its layout at once. `!important` beats the rules above, some of
+   which are more specific. */
+.app.switching :is(.chat-scroll, .composer-wrap, .block-card, .jump-latest, .send-button, .send-button > *, .terminal-shared, .mcp-tab-panel, .file-list-anchor, .file-list-fold, .file-list-clip) {
+  transition-duration: 0s !important;
+}
+
+.app.file-view-instant .file-view {
+  animation: none;
+}
+
+/* The files pane opens and closes by its width. Each agent keeps its own: a switch shows the next
+   agent's at once. */
+.files-pane {
+  animation: files-pane-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.app.files-pane-instant .files-pane {
+  animation: none;
+}
+
+/* A bottom dock that shows with its agent draws at once. */
+.app.terminal-instant .terminal-pane.bottom:not(.leaving) {
+  animation: none;
+}
+
+.files-pane.leaving {
+  pointer-events: none;
+  animation: files-pane-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes files-pane-in {
+  from {
+    width: 0;
+    min-width: 0;
+  }
+}
+
+@keyframes files-pane-out {
+  to {
+    width: 0;
+    min-width: 0;
+  }
+}
+
+/* The chat's find opens by its height and pushes the chat down with it. Each agent keeps its own:
+   a switch shows the next agent's at once. The file view's find drops in. */
+.find-strip {
+  animation: find-strip-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.find-strip.leaving {
+  pointer-events: none;
+  animation: find-strip-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes find-strip-in {
+  from {
+    height: 0;
+    opacity: 0;
+    border-bottom-color: transparent;
+  }
+}
+
+@keyframes find-strip-out {
+  to {
+    height: 0;
+    opacity: 0;
+    border-bottom-color: transparent;
+  }
+}
+
+.find-box {
+  animation: find-box-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.find-box.leaving {
+  pointer-events: none;
+  animation: find-box-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes find-box-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes find-box-out {
+  to {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+/* A find that opened as its agent came on screen, or with a file view that did. */
+.find-strip.instant,
+.find-box.instant,
+.app.file-view-instant .find-box {
+  animation: none;
+}
+
+.find-chip {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* Appear. */
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+@keyframes dialog-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+/* `--enter-y` is the side the popover comes from: above its anchor or below it. */
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--enter-y)) scale(0.97);
+  }
+}
+
+@keyframes popover-out {
+  to {
+    opacity: 0;
+    transform: translateY(var(--enter-y)) scale(0.98);
+  }
+}
+
+@keyframes slide-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.overlay {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.dialog {
+  animation: dialog-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A page is a tab switched to, not a window over the others: it fades in where it stays. */
+.page-form {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.popover {
+  --enter-y: -4px;
+  transform-origin: top right;
+  animation: popover-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.menu,
+.palette {
+  --enter-y: 4px;
+  transform-origin: bottom left;
+}
+
+.mode-menu {
+  transform-origin: bottom right;
+}
+
+.block-card,
+.badge {
+  animation: slide-in-left var(--motion-in) var(--ease-out) backwards;
+}
+
+.block-body,
+.subagent-body,
+.compact-search > .tool-io,
+.tool-io.unfolded,
+.diff-box.unfolded,
+.thinking-text,
+.notice-detail,
+.mcp-detail-view {
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A fold drawn again open, as a row that moves into a run of work, shows its body at once. */
+.thinking-text.instant,
+.notice-detail.instant,
+.subagent-body.instant,
+.compact-search > .tool-io.instant {
+  animation: none;
+}
+
+.tooltip-anchor:hover .tooltip,
+.tooltip-anchor:focus-within .tooltip {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* Leave. */
+
+.presence {
+  display: contents;
+}
+
+.leaving {
+  pointer-events: none;
+}
+
+.overlay.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.overlay.leaving > .dialog-frame > .dialog {
+  animation: dialog-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.presence.leaving > .popover {
+  animation: popover-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.quote-editor.leaving {
+  animation: popover-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.machine-trouble-fold,
+.machine-strip,
+.refresh-failure {
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-trouble-fold.leaving,
+.machine-strip.leaving,
+.refresh-failure.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes line-fold-in {
+  from {
+    grid-template-rows: 0fr;
+    margin-top: calc(-1 * var(--fold-gap, 0px));
+    margin-bottom: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes line-fold-out {
+  to {
+    grid-template-rows: 0fr;
+    margin-top: calc(-1 * var(--fold-gap, 0px));
+    margin-bottom: 0;
+    opacity: 0;
+  }
+}
+
+.machine-add {
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-add.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-hover: 0ms;
+    --motion-in: 0ms;
+    --motion-out: 0ms;
+    /* Still stepping, so that it still says something loads, but slowly. */
+    --motion-steps: 3.6s;
+    --motion-highlight: 0ms;
+    --press-scale: 1;
+  }
+
+  .skeleton {
+    animation: none;
+  }
+
+  /* Its red still says that the agent takes a dictation. */
+  .row-mic {
+    animation: none;
+  }
+}
+
+/* Loading: a spinner where a short wait shows inline, a skeleton where a list or a text waits
+   for its content. Every view that loads uses these two. */
+
+:root {
+  --skeleton: #2a2a2a;
+  --skeleton-shine: #363636;
+}
+
+@keyframes spinner-frame {
+  to {
+    --spinner-frame: 8;
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* Sized by the font: span { class: "spinner", role: "status", aria_label: "<what loads>" }. */
+/* Pixels: a 3 x 3 grid whose 8 outer squares light in turn, clockwise, with a tail of two. It
+   steps rather than turns: with accelerated compositing off (webview_settings.rs), a box that
+   turns lays out and paints the whole window on every frame, and any frame costs the page several
+   milliseconds, however little it paints. The squares and the gaps fall on whole device pixels,
+   which ui/device_pixel.rs measures, so that they stay even at any scale. */
+@property --spinner-frame {
+  syntax: "<integer>";
+  inherits: false;
+  initial-value: 0;
+}
+
+:root {
+  --device-px: 1px;
+}
+
+.spinner {
+  --pixel: max(var(--device-px), round(calc(1em * 3 / 13), var(--device-px)));
+  --pixel-gap: max(
+    var(--device-px),
+    round(down, calc((1em - 3 * var(--pixel)) / 2), var(--device-px))
+  );
+  /* The grid's three columns, which are also its rows, centered in the box. */
+  --pixel-1: round(calc((1em - 3 * var(--pixel) - 2 * var(--pixel-gap)) / 2), var(--device-px));
+  --pixel-2: calc(var(--pixel-1) + var(--pixel) + var(--pixel-gap));
+  --pixel-3: calc(var(--pixel-2) + var(--pixel) + var(--pixel-gap));
+  /* A square's opacity from how many frames ago it was lit: 1, then 0.65 and 0.3, then 0.16. */
+  --cell-0: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 8, 8)));
+  --cell-1: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 7, 8)));
+  --cell-2: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 6, 8)));
+  --cell-3: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 5, 8)));
+  --cell-4: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 4, 8)));
+  --cell-5: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 3, 8)));
+  --cell-6: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 2, 8)));
+  --cell-7: rgba(45, 212, 191, max(0.16, 1 - 0.35 * mod(var(--spinner-frame) + 1, 8)));
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  background:
+    linear-gradient(var(--cell-0), var(--cell-0)) var(--pixel-1) var(--pixel-1),
+    linear-gradient(var(--cell-1), var(--cell-1)) var(--pixel-2) var(--pixel-1),
+    linear-gradient(var(--cell-2), var(--cell-2)) var(--pixel-3) var(--pixel-1),
+    linear-gradient(var(--cell-3), var(--cell-3)) var(--pixel-3) var(--pixel-2),
+    linear-gradient(var(--cell-4), var(--cell-4)) var(--pixel-3) var(--pixel-3),
+    linear-gradient(var(--cell-5), var(--cell-5)) var(--pixel-2) var(--pixel-3),
+    linear-gradient(var(--cell-6), var(--cell-6)) var(--pixel-1) var(--pixel-3),
+    linear-gradient(var(--cell-7), var(--cell-7)) var(--pixel-1) var(--pixel-2);
+  background-size: var(--pixel) var(--pixel);
+  background-repeat: no-repeat;
+  vertical-align: -0.15em;
+  animation: spinner-frame var(--motion-steps) steps(8) infinite;
+}
+
+/* A block that stands for content on its way; its width comes from an inline style. */
+.skeleton {
+  display: block;
+  flex: none;
+  border-radius: 6px;
+  background: linear-gradient(
+    100deg,
+    var(--skeleton) 35%,
+    var(--skeleton-shine) 50%,
+    var(--skeleton) 65%
+  );
+  background-size: 300% 100%;
+  animation: shimmer var(--motion-shimmer) linear infinite;
+}
+
+/* A line of text: as tall as the font's letters, spaced as the lines of a paragraph. */
+.skeleton-line {
+  height: 0.8em;
+  margin: 0.3em 0;
+  border-radius: 4px;
+}
+
+.loading-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folder-option.placeholder,
+.session-row.placeholder {
+  cursor: default;
+}
+
+.folder-option.placeholder .skeleton-line,
+.session-row.placeholder .skeleton-line {
+  margin: 0;
+}
+
+.session-row.placeholder .session-text {
+  gap: 8px;
+}
+
+.transcript-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.transcript-skeleton .skeleton-bubble {
+  align-self: flex-end;
+  width: 46%;
+  height: 38px;
+  border-radius: 12px;
+}
+
+.transcript-skeleton .skeleton-tool,
+.older-skeleton .skeleton-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.transcript-skeleton .skeleton-dot,
+.older-skeleton .skeleton-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+/* The subagent calls held before the first loaded message: rows of the column as the others,
+   in a wrapper the scroll script reads (`data-early`). */
+.early-rows {
+  display: contents;
+}
+
+/* The older messages' rows: as many as fill the space above the first loaded message. */
+.older-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.older-skeleton .skeleton-line {
+  margin: 0;
+}
+
+/* Above the first message: a line across the chat, with the time between its halves. */
+.conversation-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.conversation-start::before,
+.conversation-start::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}

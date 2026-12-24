@@ -1,0 +1,26 @@
+{
+  "type": "control_response",
+  "response": {
+    "subtype": "success",
+    "request_id": "cockpit-1",
+    "response": {
+      "session": { "total_cost_usd": 0, "input_tokens": 0 },
+      "subscription_type": "max",
+      "rate_limits_available": true,
+      "rate_limits": {
+        "five_hour": null,
+        "seven_day": {
+          "utilization": 42,
+          "utilization_precise": 41.5,
+          "resets_at": "2026-12-22T00:00:00+00:00",
+          "window_minutes": 10080
+        },
+        "seven_day_opus": { "utilization": 7, "resets_at": "2026-12-22T00:00:00Z" },
+        "seven_day_sonnet": { "utilization": "unknown", "resets_at": 12 },
+        "seven_day_oauth_apps": null,
+        "extra_usage": { "is_enabled": false }
+      },
+      "behaviors": null
+    }
+  }
+}

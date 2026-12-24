@@ -8,7 +8,7 @@ use strum::VariantArray;
 use thiserror::Error;
 
 use crate::agent::{Effort, PermissionMode};
-use crate::ids::{AccountId, AgentId, TaskId};
+use crate::ids::{AgentId, ProfileId, TaskId};
 use crate::schedule::{Schedule, ScheduleError, TaskZone};
 use crate::time::Timestamp;
 use crate::transcript::{Image, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES};
@@ -79,7 +79,9 @@ pub struct TaskSpec {
 pub enum RunsIn {
     /// Each run starts a new agent, titled after the task and its day.
     NewAgent {
-        account: AccountId,
+        /// `account` in the tasks an older daemon saved.
+        #[serde(alias = "account")]
+        profile: ProfileId,
         /// Absolute, on the daemon's machine.
         folder: PathBuf,
         #[serde(default)]
@@ -166,7 +168,7 @@ pub enum RunOutcome {
     Started { agent: AgentId },
     /// A rule skipped the run.
     Skipped { reason: String },
-    /// The run could not start, as when its folder or its account is gone. The task stays
+    /// The run could not start, as when its folder or its profile is gone. The task stays
     /// active.
     Failed { reason: String },
 }
@@ -314,7 +316,7 @@ mod tests {
             effort: None,
             mode: None,
             runs_in: RunsIn::NewAgent {
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 folder: PathBuf::from("/srv/shop"),
                 if_last_run_works: LastRunWorks::Skip,
                 keep: KeepRuns::All,

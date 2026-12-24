@@ -9,7 +9,7 @@ use strum::VariantArray;
 
 use crate::base64_bytes::Base64;
 use crate::details::SendTrigger;
-use crate::ids::{ItemId, PendingId, TaskId};
+use crate::ids::{AlwaysChoiceId, ItemId, PendingId, TaskId};
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
 use crate::time::Timestamp;
 use crate::usage::{CostUsd, TokenUsage};
@@ -169,6 +169,10 @@ pub struct ToolCall {
     pub tool: String,
     /// One line for the card's title: the command, the file path, the pattern.
     pub summary: String,
+    /// What the call does, as its harness says. `None` in an event log saved before kinds existed:
+    /// the daemon gives such a call its kind when it reads the log, but replays the log as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ToolKind>,
     pub input: Value,
     pub status: ToolCallStatus,
     /// `None` while the call runs. For a subagent started in the background, whose call returns only
@@ -178,6 +182,33 @@ pub struct ToolCall {
     pub exit_code: Option<i32>,
     /// For `Edit` and `Write`: the file and its text before and after.
     pub edit: Option<FileEdit>,
+}
+
+/// What a tool call does, whatever its harness calls the tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToolKind {
+    Command,
+    FileRead {
+        path: PathBuf,
+    },
+    FileEdit {
+        path: PathBuf,
+    },
+    /// A search in the files.
+    Search,
+    Web,
+    Mcp(McpToolId),
+    Subagent,
+    Skill,
+    Other,
+}
+
+/// An MCP server's tool, by its name on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct McpToolId {
+    pub server: String,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
@@ -235,6 +266,37 @@ pub struct Approval {
     /// approval saved without it still loads.
     #[serde(default)]
     pub tool_call: Option<ItemId>,
+    /// The program's own answers that allow more than this once, in its order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<AlwaysChoice>,
+    #[serde(default, skip_serializing_if = "AllowOnce::is_offered")]
+    pub allow_once: AllowOnce,
+}
+
+/// Whether the program takes an answer that allows the call this once.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowOnce {
+    #[default]
+    Offered,
+    /// Only [`Approval::always`] and a denial answer it.
+    Unavailable,
+}
+
+impl AllowOnce {
+    fn is_offered(&self) -> bool {
+        *self == Self::Offered
+    }
+}
+
+/// An answer after which the agent's program no longer asks for what the answer covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlwaysChoice {
+    pub id: AlwaysChoiceId,
+    /// In the program's words, which alone say what the answer covers and for how long.
+    pub name: String,
 }
 
 /// Whether an approval, a question or a plan still waits.
@@ -252,6 +314,9 @@ pub struct ApprovalAnswer {
     pub decision: ApprovalDecision,
     /// For a denial, what Claude should do instead.
     pub message: Option<String>,
+    /// With `Allow`, the one of [`Approval::always`] the user picked in place of "once".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<AlwaysChoiceId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
@@ -268,6 +333,34 @@ pub struct Question {
     pub questions: Vec<AskedQuestion>,
     /// One answer per question, in the same order.
     pub answer: AnswerState<Vec<QuestionAnswer>>,
+    #[serde(default, skip_serializing_if = "Decline::is_unavailable")]
+    pub decline: Decline,
+}
+
+impl Question {
+    pub fn is_declined(&self) -> bool {
+        self.decline == Decline::Declined
+    }
+}
+
+/// Whether the user may refuse to answer a [`Question`], and whether they did.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Decline {
+    /// The program takes no refusal.
+    #[default]
+    Unavailable,
+    Offered,
+    /// The question's answer is `Cancelled` then, which is how an older app shows it.
+    Declined,
+}
+
+impl Decline {
+    fn is_unavailable(&self) -> bool {
+        *self == Self::Unavailable
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +372,48 @@ pub struct AskedQuestion {
     /// Event logs of older daemons hold `multi_select`, a `bool`, in its place.
     #[serde(alias = "multi_select", deserialize_with = "enum_or_stored_bool")]
     pub selection: Selection,
+    #[serde(default, skip_serializing_if = "Requirement::is_required")]
+    pub requirement: Requirement,
+    #[serde(default, skip_serializing_if = "FreeText::is_accepted")]
+    pub free_text: FreeText,
+    /// The answer the program proposes, which the user may change before it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_answer: Option<QuestionAnswer>,
+}
+
+/// Whether a question takes a typed answer: the "Other" text beside its options, or alone.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum FreeText {
+    #[default]
+    Accepted,
+    /// Only the question's options answer it.
+    Refused,
+}
+
+impl FreeText {
+    fn is_accepted(&self) -> bool {
+        *self == Self::Accepted
+    }
+}
+
+/// Whether a question may be left empty, among answers to others or alone.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Requirement {
+    #[default]
+    Required,
+    Optional,
+}
+
+impl Requirement {
+    fn is_required(&self) -> bool {
+        *self == Self::Required
+    }
 }
 
 /// How many options of a question the user may choose.
@@ -311,6 +446,13 @@ pub struct QuestionAnswer {
     pub selected: Vec<String>,
     /// The text of the "Other" field, when filled.
     pub other: Option<String>,
+}
+
+impl QuestionAnswer {
+    /// The question was left without an answer.
+    pub fn is_empty(&self) -> bool {
+        self.selected.is_empty() && self.other.is_none()
+    }
 }
 
 /// An `ExitPlanMode` call.
@@ -364,7 +506,7 @@ pub enum TurnOutcome {
     /// The user stopped the turn, with an interrupt.
     Stopped,
     Failed,
-    /// The turn found no valid login for the agent's account.
+    /// The turn found no valid login for the agent's profile.
     NotSignedIn,
 }
 

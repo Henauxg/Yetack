@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -7,21 +6,25 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AccountId, AccountState, AgentId, CostUsd, DaemonId, ErrorBody, Frame, MoveProgress,
-    PermissionMode, Repository, Request, ResponseBody, ResponseResult, Seq, SessionSearchParams,
-    ShellChoice, SignIn, SlashCommand, Snapshot, TaskId, TerminalId, Timestamp, TransferAction,
-    TransferId,
+    AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PastSession,
+    PermissionMode, Profile, ProfileId, ProfileState, Repository, Request, ResponseBody,
+    ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId,
+    TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
 use crate::blocking::BlockingError;
-use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf};
+use crate::harness::{ChosenOption, PlanUsageRead};
+use crate::hub::clients::ClientId;
+use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf, MovedFiles};
+use crate::hub::harnesses::AfterVersion;
 use crate::hub::past_sessions::SearchProgress;
+use crate::hub::restart::RestartChecked;
 use crate::hub::start::{FolderRequest, Start};
 use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::hub::transfers::Landed;
 use crate::process::{ProcessEvent, Spawned};
-use crate::session_copy::Copied;
+use crate::profiles::CheckedLogin;
 use crate::session_transfer::{Incoming, Outgoing};
 use crate::sessions::FoundSession;
 use crate::store::DetailsFrame;
@@ -34,6 +37,8 @@ pub(crate) enum HubInput {
     /// A client passed the handshake. The reply registers it for live events.
     Connect {
         last_seq: Option<Seq>,
+        /// Whether the client gets the output of only the terminals it attaches to.
+        attached_output_only: bool,
         reply: oneshot::Sender<Registration>,
     },
     Request {
@@ -47,6 +52,16 @@ pub(crate) enum HubInput {
         cancel: Arc<AtomicBool>,
         progress: SearchProgress,
         reply: Reply,
+    },
+    /// A request from `client`, for those whose effect depends on who asks.
+    ClientRequest {
+        client: ClientId,
+        request: Request,
+        reply: Reply,
+    },
+    /// The connection of `client` ended.
+    ClientLeft {
+        client: ClientId,
     },
     /// A connection from under the daemon asks which agent's `claude` is `process`, the daemon's
     /// child it descends from. `None` when it is no agent's.
@@ -70,11 +85,17 @@ pub(crate) enum HubInput {
         asked_at: Instant,
         reply: Reply,
     },
-    /// `accounts.list` read the accounts' folders. The hub answers once the agents that waited
+    /// The program of a profile, as it was when it was asked, listed the sessions it keeps, newest
+    /// first.
+    ProgramSessionsListed {
+        asked: Box<Profile>,
+        listed: Result<Vec<PastSession>, ErrorBody>,
+    },
+    /// `profiles.list` checked the profiles' logins. The hub answers once the agents that waited
     /// for a sign-in that happened since no longer wait.
-    AccountsChecked {
-        accounts: Vec<AccountState>,
-        logins: Vec<AccountLogin>,
+    ProfilesChecked {
+        profiles: Vec<ProfileState>,
+        logins: Vec<CheckedLogin>,
         reply: Reply,
     },
     /// The folder the app sent with `agent.start`, `agent.fork` or `agent.change_folder`, resolved
@@ -89,7 +110,7 @@ pub(crate) enum HubInput {
         start: Box<Start>,
         started: Result<Spawned<ControlPurpose>, ErrorBody>,
     },
-    /// `agent.fork` copied the session to the fork's place, and read its transcript there.
+    /// What an `agent.fork` starts from is ready, or could not be made.
     ForkCopied {
         fork: Box<ForkOf>,
         copied: Result<ForkCopied, String>,
@@ -101,7 +122,7 @@ pub(crate) enum HubInput {
         before: BeforeMove,
         /// Where the copy is, for a close that came meanwhile.
         there: Option<Clearing>,
-        copied: Result<Copied, String>,
+        copied: Result<MovedFiles, String>,
         reply: Reply,
     },
     /// How far the copy of a fork or a move is.
@@ -150,8 +171,35 @@ pub(crate) enum HubInput {
         result: ResponseResult,
         reply: Option<Reply>,
     },
-    /// The periodic check read the accounts' folders. `None` when it could not run.
-    SignInsChecked(Option<SignInCheck>),
+    /// `profiles.refresh_usage` read the profile's plan usage, or could not.
+    UsageRead {
+        profile: ProfileId,
+        read: Result<PlanUsageRead, ErrorBody>,
+        reply: Reply,
+    },
+    /// A sign-in from the app ended by itself, `error` saying why it failed.
+    CodeSignInEnded {
+        profile: ProfileId,
+        serial: u64,
+        error: Option<String>,
+    },
+    /// A task asked `claude` for its version.
+    VersionRead {
+        version: Result<HarnessVersion, String>,
+        then: AfterVersion,
+    },
+    /// `claude update` ended: what it wrote, or why it failed, and the version after it.
+    HarnessUpdated {
+        ran: Result<String, String>,
+        version: Result<HarnessVersion, String>,
+    },
+    /// A task looked at an agent that `agent.restart` names.
+    RestartChecked {
+        checked: RestartChecked,
+        reply: Reply,
+    },
+    /// The periodic check found the profiles' logins. `None` when it could not run.
+    SignInsChecked(Option<Vec<CheckedLogin>>),
     /// The cost Claude Code restored as one of the agent's processes resumed its session.
     RestoredCost {
         agent: AgentId,
@@ -167,6 +215,8 @@ pub(crate) enum HubInput {
     },
     /// A task started a terminal's shell in its folder, or could not.
     TerminalSpawned {
+        /// The client that asked for the terminal.
+        client: ClientId,
         kind: TerminalKind,
         terminal: TerminalId,
         spawned: Result<SpawnedShell, ErrorBody>,
@@ -193,26 +243,17 @@ pub(crate) enum HubInput {
     },
 }
 
-/// Whether each account is signed in, and when its login was written.
-pub(crate) struct SignInCheck {
-    pub(crate) sign_ins: BTreeMap<AccountId, SignIn>,
-    pub(crate) logins: Vec<AccountLogin>,
-}
-
-/// When an account's login was last written.
-pub(crate) struct AccountLogin {
-    pub(crate) account: AccountId,
-    pub(crate) written: Timestamp,
-}
-
 /// A client's place among the hub's clients.
 pub(crate) struct Registration {
+    pub(crate) client: ClientId,
     pub(crate) joined: Joined,
     pub(crate) daemon_id: DaemonId,
     /// Whether each agent's `claude` gets the daemon's MCP server, as the welcome says.
     pub(crate) agent_tools: bool,
     /// The Claude command, as the welcome gives it.
     pub(crate) claude_command: Option<String>,
+    /// The daemon user's home folder, as the welcome gives it.
+    pub(crate) home: Option<PathBuf>,
     /// Live events, each after the last one the catch-up covers. The hub drops a client whose
     /// queue is full, which ends this channel.
     pub(crate) frames: mpsc::Receiver<Frame>,
@@ -255,6 +296,10 @@ pub(crate) enum ControlPurpose {
     Interrupt(Reply),
     SetModel {
         model: String,
+        reply: Reply,
+    },
+    SetOption {
+        choice: ChosenOption,
         reply: Reply,
     },
     /// `reply` is `None` for the mode change after an approved plan.

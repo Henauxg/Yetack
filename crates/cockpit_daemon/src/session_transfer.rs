@@ -10,10 +10,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    ClaudeSessionId, Conversation, ConversationSize, MAX_CHUNK_BYTES, MemoryCopy, Notes,
+    Conversation, ConversationSize, HarnessKind, MAX_CHUNK_BYTES, MemoryCopy, Notes, SessionId,
     TransferFile, TransferPart,
 };
 
+use crate::harness::codex::thread_files::{self, Rollout, RolloutName, ThreadFileError};
 use crate::session_copy::{self, CopyError, CopyTicket, Placed, SessionPlace};
 use crate::{project_memory, read_file, sessions, store};
 
@@ -34,7 +35,7 @@ const READ_FILES: &str = "read the conversation's files";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TransferError {
-    #[error("{id} is not a Claude session id")]
+    #[error("{id} is not a session id")]
     NotAnId { id: String },
     #[error("the conversation has too many files")]
     TooManyFiles,
@@ -68,6 +69,8 @@ pub(crate) enum TransferError {
     },
     #[error(transparent)]
     Copy(#[from] CopyError),
+    #[error(transparent)]
+    Thread(#[from] ThreadFileError),
 }
 
 fn failed(what: &'static str) -> impl FnOnce(io::Error) -> TransferError {
@@ -84,7 +87,7 @@ pub(crate) struct Outgoing {
 /// The files of the session of `place`, its own file first, then the side files, then the notes.
 /// Symbolic links are left out.
 pub(crate) fn outgoing(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     place: &SessionPlace,
     memory: MemoryCopy,
 ) -> Result<Vec<Outgoing>, TransferError> {
@@ -107,9 +110,24 @@ pub(crate) fn outgoing(
     Ok(files)
 }
 
+/// The files of a Codex thread in the profile's folder `home`: its own first, then its ancestors'.
+pub(crate) fn outgoing_thread(id: &SessionId, home: &Path) -> Result<Vec<Outgoing>, TransferError> {
+    let mut ancestors = thread_files::of_profile(home, id)?;
+    thread_files::check_images(&ancestors)?;
+    let mut files = Vec::new();
+    if let Some(own) = ancestors.pop() {
+        add(&mut files, TransferPart::Session, String::new(), own.path)?;
+    }
+    for ancestor in ancestors {
+        let name = ancestor.name.as_str().to_owned();
+        add(&mut files, TransferPart::Side, name, ancestor.path)?;
+    }
+    Ok(files)
+}
+
 /// What a fork or a move of the session to `to` would take. `None` is another machine.
 pub(crate) fn size(
-    id: &ClaudeSessionId,
+    id: &SessionId,
     from: &SessionPlace,
     to: Option<&SessionPlace>,
 ) -> Result<ConversationSize, TransferError> {
@@ -130,6 +148,14 @@ pub(crate) fn size(
         (true, false) => Notes::Apart,
     };
     Ok(ConversationSize { bytes, notes })
+}
+
+/// What a fork or a move of the thread of `home` would take. Codex has no notes of a project.
+pub(crate) fn thread_size(id: &SessionId, home: &Path) -> Result<ConversationSize, TransferError> {
+    Ok(ConversationSize {
+        bytes: thread_files::size(home, id)?,
+        notes: Notes::None,
+    })
 }
 
 fn walk(root: &Path, part: TransferPart, files: &mut Vec<Outgoing>) -> Result<(), TransferError> {
@@ -244,6 +270,30 @@ pub(crate) fn check(conversation: &Conversation) -> Result<(), TransferError> {
     }
     if bytes > MAX_BYTES {
         return Err(TransferError::TooLarge);
+    }
+    match conversation.harness {
+        HarnessKind::Codex => check_ancestors(conversation),
+        HarnessKind::ClaudeCode | HarnessKind::Acp => Ok(()),
+    }
+}
+
+/// Beside its own file, a thread brings only the rollouts of other threads.
+fn check_ancestors(conversation: &Conversation) -> Result<(), TransferError> {
+    if conversation.files.len() > thread_files::MAX_ANCESTORS.saturating_add(1) {
+        return Err(TransferError::TooManyFiles);
+    }
+    let mut threads = HashSet::from([conversation.session.as_str().to_owned()]);
+    for file in conversation.files.iter().skip(1) {
+        let name = RolloutName::parse(&file.name)
+            .filter(|_| file.part == TransferPart::Side)
+            .ok_or_else(|| TransferError::Name {
+                name: file.name.clone(),
+            })?;
+        if !threads.insert(name.thread().to_owned()) {
+            return Err(TransferError::Twice {
+                name: file.name.clone(),
+            });
+        }
     }
     Ok(())
 }
@@ -392,11 +442,23 @@ impl Incoming {
         Ok(())
     }
 
+    /// The rollouts of the whole Codex conversation, the oldest first.
+    pub(crate) fn rollouts(&self, id: &SessionId) -> Result<Vec<Rollout>, TransferError> {
+        self.complete()?;
+        let ancestors = self.files.iter().filter_map(|file| {
+            let name = RolloutName::parse(&file.name)?;
+            Some((name, staged(&self.root, file)))
+        });
+        let ancestors: Vec<(RolloutName, PathBuf)> = ancestors.collect();
+        let own = self.root.join(SESSION_FILE);
+        Ok(thread_files::of_transfer(id, &own, &ancestors)?)
+    }
+
     /// Puts the whole conversation in `place`. A session already there goes to `aside` first, and
     /// a note already there stays as it is.
     pub(crate) fn put_in_place(
         &self,
-        id: &ClaudeSessionId,
+        id: &SessionId,
         place: &SessionPlace,
         aside: &Path,
         ticket: &CopyTicket,
@@ -461,7 +523,7 @@ mod tests {
 
     fn conversation(files: Vec<TransferFile>) -> Conversation {
         Conversation {
-            session: ClaudeSessionId::new(ID.to_owned()),
+            session: SessionId::new(ID.to_owned()),
             title: "Fix the cart".to_owned(),
             model: None,
             effort: None,
@@ -469,6 +531,7 @@ mod tests {
             mark: Mark::Unmarked,
             running: true,
             files,
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
@@ -549,7 +612,7 @@ mod tests {
             assert!(check(&conversation(files.clone())).is_err(), "{files:?}");
         }
         let mut other = conversation(vec![session(1)]);
-        other.session = ClaudeSessionId::new("../../x".to_owned());
+        other.session = SessionId::new("../../x".to_owned());
         assert!(check(&other).is_err());
     }
 
@@ -589,7 +652,7 @@ mod tests {
     #[test]
     fn a_conversation_goes_from_one_place_to_another_whole() {
         let temp = tempfile::tempdir().unwrap();
-        let id = ClaudeSessionId::new(ID.to_owned());
+        let id = SessionId::new(ID.to_owned());
         let place = |machine: &str| SessionPlace {
             claude_folder: temp.path().join(machine),
             folder: temp.path().join("work"),
@@ -661,10 +724,10 @@ mod tests {
     #[test]
     fn a_session_id_in_capitals_is_refused() {
         let mut other = conversation(vec![session(1)]);
-        other.session = ClaudeSessionId::new("AAAAAAAA-2222-3333-4444-555555555555".to_owned());
+        other.session = SessionId::new("AAAAAAAA-2222-3333-4444-555555555555".to_owned());
 
         assert!(matches!(check(&other), Err(TransferError::NotAnId { .. })));
-        other.session = ClaudeSessionId::new(other.session.as_str().to_lowercase());
+        other.session = SessionId::new(other.session.as_str().to_lowercase());
         assert!(check(&other).is_ok());
     }
 
@@ -673,7 +736,7 @@ mod tests {
     #[test]
     fn of_two_names_that_differ_by_case_one_goes() {
         let temp = tempfile::tempdir().unwrap();
-        let id = ClaudeSessionId::new(ID.to_owned());
+        let id = SessionId::new(ID.to_owned());
         let place = SessionPlace {
             claude_folder: temp.path().join("claude"),
             folder: temp.path().join("work"),

@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 
-use claude_protocol::{AgentInput, TaskUsage};
 use cockpit_protocol::{
     BackgroundTaskId, BackgroundTaskStatus, ItemId, Subagent, SubagentRun, SubagentStatus,
     SubagentToolCall, Timestamp,
@@ -24,9 +23,19 @@ pub(super) struct Started {
     pub(super) parent: Option<ItemId>,
     /// The call's summary, for a call whose input gives no description.
     pub(super) summary: String,
-    pub(super) input: AgentInput,
+    /// What the call says the subagent does, empty when it says nothing.
+    pub(super) description: String,
+    pub(super) agent_type: Option<String>,
+    pub(super) background: bool,
     pub(super) turn: u32,
     pub(super) now: Timestamp,
+}
+
+/// What a task has used so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaskCounts {
+    pub(crate) tokens: u64,
+    pub(crate) tool_uses: u32,
 }
 
 /// How a subagent ended.
@@ -42,16 +51,18 @@ pub(super) fn start(subagents: &mut Vec<Subagent>, started: Started) {
         item,
         parent,
         summary,
-        input,
+        description,
+        agent_type,
+        background,
         turn,
         now,
     } = started;
-    let description = if input.description.trim().is_empty() {
+    let description = if description.trim().is_empty() {
         summary
     } else {
-        tools::one_line(&input.description)
+        tools::one_line(&description)
     };
-    let run = if input.run_in_background {
+    let run = if background {
         SubagentRun::Background
     } else {
         SubagentRun::Foreground
@@ -61,8 +72,7 @@ pub(super) fn start(subagents: &mut Vec<Subagent>, started: Started) {
         item,
         parent,
         description,
-        agent_type: input
-            .subagent_type
+        agent_type: agent_type
             .map(|kind| tools::one_line(&kind))
             .filter(|kind| !kind.is_empty()),
         run,
@@ -102,18 +112,18 @@ pub(super) fn note_call(subagents: &mut [Subagent], owner: ItemId, call: Subagen
     true
 }
 
-/// Claude Code's report of the subagent's usage and its latest tool. True when it changed what
+/// The harness's report of the subagent's usage and its latest tool. True when it changed what
 /// the map shows.
 pub(super) fn note_progress(
     subagent: &mut Subagent,
-    usage: Option<TaskUsage>,
+    counts: Option<TaskCounts>,
     last_tool: Option<String>,
 ) -> bool {
     let before = subagent.clone();
-    if let Some(usage) = usage {
-        subagent.tokens = Some(usage.total_tokens);
+    if let Some(counts) = counts {
+        subagent.tokens = Some(counts.tokens);
         // The subagent's own lines may be counted already, or may never come.
-        subagent.tool_calls = subagent.tool_calls.max(usage.tool_uses);
+        subagent.tool_calls = subagent.tool_calls.max(counts.tool_uses);
     }
     let named = last_tool.filter(|tool| !tool.is_empty());
     if let Some(tool) = named
@@ -257,12 +267,9 @@ mod tests {
             item: ItemId::new(item),
             parent: parent.map(ItemId::new),
             summary: format!("Call {item}"),
-            input: AgentInput {
-                description: String::new(),
-                prompt: "Look around".to_owned(),
-                subagent_type: Some(" ".to_owned()),
-                run_in_background,
-            },
+            description: String::new(),
+            agent_type: Some(" ".to_owned()),
+            background: run_in_background,
             turn: 2,
             now: at(1_000),
         }
@@ -291,9 +298,9 @@ mod tests {
     fn a_long_type_is_cut_to_one_line() {
         let mut subagents = Vec::new();
         let mut call = started(5, None, false);
-        call.input.subagent_type = Some(format!("Explore\n{}", "x".repeat(10_000)));
+        call.agent_type = Some(format!("Explore\n{}", "x".repeat(10_000)));
         let mut long = started(6, None, false);
-        long.input.subagent_type = Some("y".repeat(10_000));
+        long.agent_type = Some("y".repeat(10_000));
 
         start(&mut subagents, call);
         start(&mut subagents, long);
@@ -347,10 +354,9 @@ mod tests {
         assert!(note_call(&mut subagents, ItemId::new(1), call.clone()));
         let subagent = &mut subagents[0];
 
-        let usage = TaskUsage {
-            total_tokens: 12_000,
+        let usage = TaskCounts {
+            tokens: 12_000,
             tool_uses: 3,
-            duration: None,
         };
         assert!(note_progress(
             subagent,

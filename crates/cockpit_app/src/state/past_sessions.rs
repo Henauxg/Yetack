@@ -1,9 +1,13 @@
 //! The "Resume a session" tab beyond its local filter: the search inside the conversations, the
 //! session a pasted id names, and the sessions older than those listed.
 //!
-//! A daemon that gives each account's count with `sessions.list` knows all three
+//! A daemon that gives each profile's count with `sessions.list` knows all three
 //! (`MachineState::session_counts`). Against an older one the tab lists what `sessions.list`
 //! gave, filtered by title or folder.
+//!
+//! The daemon reads the sessions of Claude Code itself, and counts them. A program that keeps its
+//! own has no count until it is asked: the tab then asks for its first page with
+//! `sessions.older`, once it opens on such a profile, as the daemon starts the program for it.
 //!
 //! The search and the lookup follow the page: a keystroke and the pause after it set what the
 //! form wants (`ResumeForm::settled`, `ResumeForm::lookup`), and [`needed_requests`] asks the
@@ -13,17 +17,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use cockpit_protocol::{
-    AccountId, ClaudeSessionId, MIN_SEARCH_QUERY_CHARS, MatchedLine, PastSession, Request,
-    SearchOutcome, SearchScope, SessionCount, SessionCursor, SessionLookupParams, SessionMatch,
-    SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress,
-    SessionsOlderParams, Speaker,
+    AcpProgram, Capability, HarnessKind, MIN_SEARCH_QUERY_CHARS, MatchedLine, PastSession, Profile,
+    ProfileId, Request, SearchOutcome, SearchScope, SessionCount, SessionCursor, SessionId,
+    SessionLookupParams, SessionMatch, SessionSearchEnd, SessionSearchId, SessionSearchParams,
+    SessionSearchProgress, SessionsOlderParams, Speaker, Timestamp,
 };
 
 use super::app_state::{self, AppState, Loadable, MachineState};
 use super::drafts::Drafts;
+use super::product::Product;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{NewAgentForm, NewAgentTab};
-use super::{accounts, actions};
+use super::{actions, harnesses, profiles};
 use crate::daemon_label::DaemonPlace;
 use crate::format;
 use crate::machine::MachineId;
@@ -31,10 +36,46 @@ use crate::machine::MachineId;
 /// How long the search field must stay still before the search inside the conversations starts.
 pub const SEARCH_PAUSE: Duration = Duration::from_millis(500);
 
+/// The headings of the tab's sections.
+pub const TITLED_HEADING: &str = "Title or folder";
+pub const FOUND_HEADING: &str = "Found inside conversations";
+pub const ID_HEADING: &str = "Session with this ID";
+
+pub const SHOW_OLDER: &str = "Show older sessions";
+
+/// The placeholder of the search field. `searches`: the daemon searches the conversations.
+pub fn search_placeholder(searches: bool) -> &'static str {
+    if searches {
+        "Find a session by its title, folder or what was said, or paste its ID"
+    } else {
+        "Find a session by its title or folder"
+    }
+}
+
+/// What the tab says it lists.
+pub fn listed_note(state: &AppState, machine: &str) -> String {
+    let whose = match profiles::resume_profile(state) {
+        Some(_) => "This profile's sessions",
+        None => "Sessions",
+    };
+    format!("{whose} on {machine} that no agent runs now, newest first.")
+}
+
+/// What the tab says when it lists nothing.
+pub fn nothing_listed(state: &AppState, drafts: &Drafts) -> &'static str {
+    if drafts.new_agent.sessions.is_searching() {
+        "No session matches."
+    } else if profiles::resume_profile(state).is_some() {
+        "No past session of this profile."
+    } else {
+        "No past session."
+    }
+}
+
 /// What the "Resume a session" tab keeps of its search and lookup, on the new agent form.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResumeForm {
-    /// "Include Claude's answers" is ticked.
+    /// The box "Include Claude's answers" is ticked.
     pub include_answers: bool,
     /// The query once the field stayed still for [`SEARCH_PAUSE`], trimmed: the search inside the
     /// conversations it wants. `None` while the user types, and for a query too short or an id.
@@ -55,18 +96,18 @@ impl ResumeForm {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionLookup {
-    pub session: ClaudeSessionId,
+    pub session: SessionId,
     /// The machine asked, which a change of the page's machine asks again.
     pub machine: MachineId,
-    /// The session in each account that has it.
+    /// The session in each profile that has it.
     pub found: Loadable<Vec<PastSession>>,
 }
 
-/// A search inside the conversations of one account of a machine.
+/// A search inside the conversations of one profile of a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConversationSearch {
     pub id: SessionSearchId,
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub query: String,
     pub scope: SearchScope,
     pub searched: u32,
@@ -88,7 +129,7 @@ pub enum SearchRun {
     Failed(String),
 }
 
-/// `sessions.older` for one account, while it runs or after it failed.
+/// `sessions.older` for one profile, while it runs or after it failed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum OlderSessions {
     #[default]
@@ -148,9 +189,22 @@ pub enum IdSection {
     Found(PastSession),
     /// An agent runs the session: the tab does not offer it.
     Running,
-    /// Only other accounts have it, or none, as the sentence says.
+    /// Only other profiles have it, or none, as the sentence says.
     Missing(String),
     Failed(String),
+}
+
+impl IdSection {
+    /// What the section says in the place of a session.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Self::Loading => Some("Looking for this session…".to_owned()),
+            Self::Found(_) => None,
+            Self::Running => Some("An agent runs this session now.".to_owned()),
+            Self::Missing(text) => Some(text.clone()),
+            Self::Failed(message) => Some(format!("The session could not be looked up: {message}")),
+        }
+    }
 }
 
 /// "The 100 newest of 540 sessions." under the list, with "Show older sessions".
@@ -174,10 +228,72 @@ pub fn listed(known: &mut MachineState, totals: Option<Vec<SessionCount>>) {
     known.session_counts = totals.map(|totals| {
         totals
             .into_iter()
-            .map(|count| (count.account, count.sessions))
+            .map(|count| (count.profile, count.sessions))
             .collect()
     });
-    known.older_sessions.clear();
+    // A page on its way still brings its sessions: asking for it again would start the program
+    // twice.
+    known
+        .older_sessions
+        .retain(|_, older| *older == OlderSessions::Loading);
+}
+
+/// What the tab lists for the page's profile, as far as it loaded: `sessions.list`, and the first
+/// page of a program that keeps its own sessions.
+pub fn listing(state: &AppState) -> Loadable<()> {
+    let Some(form) = form(state) else {
+        return Loadable::NotRequested;
+    };
+    let Some(known) = state.machines.get(form.machine) else {
+        return Loadable::NotRequested;
+    };
+    match &known.sessions {
+        Loadable::Loaded(_) => {}
+        Loadable::NotRequested => return Loadable::NotRequested,
+        Loadable::Loading => return Loadable::Loading,
+        Loadable::Failed(message) => return Loadable::Failed(message.clone()),
+    }
+    let profile = profiles::new_agent_profile(state, form);
+    let counted = known
+        .session_counts
+        .as_ref()
+        .is_none_or(|counts| counts.contains_key(&profile));
+    let harness = harness(state);
+    if counted || !harnesses::offers(state, form.machine, harness, Capability::PastSessions) {
+        return Loadable::Loaded(());
+    }
+    match known.older_sessions.get(&profile) {
+        None | Some(OlderSessions::Idle) => Loadable::NotRequested,
+        Some(OlderSessions::Loading) => Loadable::Loading,
+        Some(OlderSessions::Failed(message)) => Loadable::Failed(message.clone()),
+    }
+}
+
+/// What the tab says while the daemon starts the profile's program to ask it for its sessions,
+/// which can take long. It reads those of Claude Code itself.
+pub fn starting_program(state: &AppState) -> Option<String> {
+    let form = form(state)?;
+    let profile = profiles::new_agent_profile(state, form);
+    let known = state.machines.get(form.machine)?;
+    let asked = known.older_sessions.get(&profile) == Some(&OlderSessions::Loading);
+    (asked && harness(state) != HarnessKind::ClaudeCode).then(|| {
+        let program = profiles::product(state, form.machine, profile);
+        format!("Starting {} to list its sessions…", program.named())
+    })
+}
+
+/// Whether the search inside the conversations and the lookup of an id work for the page's
+/// profile.
+pub fn searches(state: &AppState) -> bool {
+    form(state).is_some_and(|form| {
+        state.machines.get(form.machine).and_then(supports) == Some(true)
+            && !harnesses::lacks(
+                state,
+                form.machine,
+                harness(state),
+                Capability::SessionSearch,
+            )
+    })
 }
 
 /// The daemon answered `unknown method` to one of the requests that came with the counts: it is
@@ -189,7 +305,7 @@ fn older_daemon(known: &mut MachineState) {
 }
 
 /// A session id, as Claude Code names sessions: a UUID, in either case.
-pub fn parse_session_id(query: &str) -> Option<ClaudeSessionId> {
+pub fn parse_session_id(query: &str) -> Option<SessionId> {
     const GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
     let text = query.trim();
     let groups: Vec<&str> = text.split('-').collect();
@@ -197,7 +313,7 @@ pub fn parse_session_id(query: &str) -> Option<ClaudeSessionId> {
         && groups.iter().zip(GROUPS).all(|(group, length)| {
             group.len() == length && group.chars().all(|c| c.is_ascii_hexdigit())
         });
-    is_id.then(|| ClaudeSessionId::new(text.to_ascii_lowercase()))
+    is_id.then(|| SessionId::new(text.to_ascii_lowercase()))
 }
 
 /// The query, trimmed, when it is long enough to search the conversations and names no session.
@@ -209,6 +325,29 @@ fn searchable(query: &str) -> Option<&str> {
 
 fn form(state: &AppState) -> Option<&NewAgentForm> {
     state.ui.pages.new_agent()
+}
+
+/// The program of the page's profile.
+pub fn harness(state: &AppState) -> HarnessKind {
+    form(state).map_or_else(HarnessKind::default, |form| {
+        let profile = profiles::new_agent_profile(state, form);
+        profiles::harness(state, form.machine, profile)
+    })
+}
+
+/// Why the tab lists nothing for the page's profile: its program keeps no sessions the daemon can
+/// list.
+pub fn unavailable(state: &AppState) -> Option<String> {
+    let form = form(state)?;
+    let harness = harness(state);
+    harnesses::lacks(state, form.machine, harness, Capability::PastSessions).then(|| {
+        let id = profiles::new_agent_profile(state, form);
+        let program = profiles::product(state, form.machine, id);
+        format!(
+            "Yetack does not list the past sessions of {}.",
+            program.named()
+        )
+    })
 }
 
 fn form_mut(state: &mut AppState) -> Option<&mut NewAgentForm> {
@@ -312,7 +451,7 @@ fn search_failed(state: &AppState, machine: MachineId) -> bool {
         .is_some_and(|search| matches!(search.run, SearchRun::Failed(_)))
 }
 
-/// "Include Claude's answers" was ticked or unticked: the search runs again at once.
+/// The box of the agent's answers was ticked or unticked: the search runs again at once.
 pub fn toggle_answers(state: &mut AppState, drafts: &Drafts) {
     let query = searchable(&drafts.new_agent.sessions.query).map(str::to_owned);
     if let Some(form) = form_mut(state) {
@@ -360,20 +499,36 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         }
     }
     requests.extend(lookup_request(state));
+    let on_the_tab = form(state).is_some_and(|form| form.tab == NewAgentTab::Resume);
+    if on_the_tab && listing(state) == Loadable::NotRequested {
+        requests.extend(first_page_request(state));
+    }
     requests
 }
 
-/// What tells one search from another: its account, its query and its scope.
+/// The first page of a program that keeps its own sessions, once `sessions.list` answered.
+fn first_page_request(state: &mut AppState) -> Vec<Outgoing> {
+    let listed = form(state)
+        .and_then(|form| state.machines.get(form.machine))
+        .is_some_and(|known| known.sessions.loaded().is_some());
+    if listed {
+        show_older(state)
+    } else {
+        Vec::new()
+    }
+}
+
+/// What tells one search from another: its profile, its query and its scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SearchKey {
-    account: AccountId,
+    profile: ProfileId,
     query: String,
     scope: SearchScope,
 }
 
 impl SearchKey {
     fn matches(&self, search: &ConversationSearch) -> bool {
-        self.account == search.account && self.query == search.query && self.scope == search.scope
+        self.profile == search.profile && self.query == search.query && self.scope == search.scope
     }
 }
 
@@ -383,11 +538,11 @@ fn wanted_search(state: &AppState) -> Option<(MachineId, SearchKey)> {
     let form = form(state).filter(|form| form.tab == NewAgentTab::Resume)?;
     let query = form.resume.settled.clone()?;
     let known = state.machines.get(form.machine)?;
-    if !known.is_connected() || supports(known) != Some(true) {
+    if !known.is_connected() || !searches(state) {
         return None;
     }
     let key = SearchKey {
-        account: accounts::new_agent_account(state, form),
+        profile: profiles::new_agent_profile(state, form),
         query,
         scope: form.resume.scope(),
     };
@@ -400,14 +555,14 @@ fn start_search(known: &mut MachineState, machine: MachineId, key: SearchKey) ->
     let previous = known
         .session_search
         .take()
-        .filter(|search| search.account == key.account);
+        .filter(|search| search.profile == key.profile);
     let (found, total, carried) = match previous {
         Some(search) => (search.found, search.total, true),
         None => (Vec::new(), 0, false),
     };
     known.session_search = Some(ConversationSearch {
         id,
-        account: key.account,
+        profile: key.profile,
         query: key.query.clone(),
         scope: key.scope,
         searched: 0,
@@ -419,7 +574,7 @@ fn start_search(known: &mut MachineState, machine: MachineId, key: SearchKey) ->
     Outgoing {
         request: Request::SessionsSearch(SessionSearchParams {
             search: id,
-            account: key.account,
+            profile: key.profile,
             query: key.query,
             scope: key.scope,
         }),
@@ -429,20 +584,19 @@ fn start_search(known: &mut MachineState, machine: MachineId, key: SearchKey) ->
 }
 
 fn lookup_request(state: &mut AppState) -> Option<Outgoing> {
-    let form = form(state)?;
-    let machine = form.machine;
-    let supported = state
+    let machine = form(state)?.machine;
+    let connected = state
         .machines
         .get(machine)
-        .filter(|known| known.is_connected())
-        .and_then(supports);
+        .is_some_and(MachineState::is_connected);
+    let supported = connected && searches(state);
     let form = form_mut(state)?;
     let lookup = form.resume.lookup.as_mut()?;
     if lookup.machine != machine {
         lookup.machine = machine;
         lookup.found = Loadable::NotRequested;
     }
-    if supported != Some(true) || lookup.found != Loadable::NotRequested {
+    if !supported || lookup.found != Loadable::NotRequested {
         return None;
     }
     lookup.found = Loadable::Loading;
@@ -486,7 +640,7 @@ fn take_over(search: &mut ConversationSearch) {
 fn merge(found: &mut Vec<SessionMatch>, more: Vec<SessionMatch>) {
     for one in more {
         let known = found.iter().any(|kept| {
-            kept.session.id == one.session.id && kept.session.account == one.session.account
+            kept.session.id == one.session.id && kept.session.profile == one.session.profile
         });
         if !known {
             found.push(one);
@@ -554,7 +708,7 @@ pub enum LookupAnswer {
 pub fn lookup_answered(
     state: &mut AppState,
     machine: MachineId,
-    session: &ClaudeSessionId,
+    session: &SessionId,
     answer: LookupAnswer,
 ) {
     if let LookupAnswer::OlderDaemon = answer
@@ -576,17 +730,17 @@ pub fn lookup_answered(
     };
 }
 
-/// "Show older sessions": the next 100 sessions of the page's account.
+/// "Show older sessions": the next 100 sessions of the page's profile.
 pub fn show_older(state: &mut AppState) -> Vec<Outgoing> {
     let Some(form) = form(state) else {
         return Vec::new();
     };
     let machine = form.machine;
-    let account = accounts::new_agent_account(state, form);
+    let profile = profiles::new_agent_profile(state, form);
     let Some(known) = state.machines.get_mut(machine) else {
         return Vec::new();
     };
-    if known.older_sessions.get(&account) == Some(&OlderSessions::Loading) || !known.is_connected()
+    if known.older_sessions.get(&profile) == Some(&OlderSessions::Loading) || !known.is_connected()
     {
         return Vec::new();
     }
@@ -595,21 +749,116 @@ pub fn show_older(state: &mut AppState) -> Vec<Outgoing> {
         .loaded()
         .into_iter()
         .flatten()
-        .filter(|session| session.account == account)
+        .filter(|session| session.profile == profile)
         .min_by(|left, right| {
             (left.last_activity, &left.id).cmp(&(right.last_activity, &right.id))
         });
-    // When `sessions.list` gave none of the account's sessions, the page starts from the newest.
-    let after = oldest.map(|oldest| SessionCursor {
+    // When `sessions.list` gave none of the profile's sessions, the page starts from the newest.
+    let cursor = oldest.map(|oldest| SessionCursor {
         last_activity: oldest.last_activity,
         id: oldest.id.clone(),
     });
-    known.older_sessions.insert(account, OlderSessions::Loading);
+    let page = OlderPage {
+        profile,
+        program: program_of(known, profile).cloned(),
+        after: cursor.as_ref().map(|cursor| cursor.id.clone()),
+    };
+    known.older_sessions.insert(profile, OlderSessions::Loading);
     vec![Outgoing {
-        request: Request::SessionsOlder(SessionsOlderParams { account, after }),
-        purpose: Purpose::OlderSessions { account },
+        request: Request::SessionsOlder(SessionsOlderParams {
+            profile,
+            after: cursor,
+        }),
+        purpose: Purpose::OlderSessions(page),
         to: machine,
     }]
+}
+
+/// A page of older sessions on its way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OlderPage {
+    pub profile: ProfileId,
+    /// The program asked, of a profile that names one.
+    pub program: Option<AcpProgram>,
+    /// The session the page follows. `None` for a page from the newest.
+    pub after: Option<SessionId>,
+}
+
+fn program_of(known: &MachineState, profile: ProfileId) -> Option<&AcpProgram> {
+    known
+        .profiles
+        .iter()
+        .find(|listed| listed.id == profile)?
+        .program
+        .as_ref()
+}
+
+/// Whether the page still continues the profile's list. The profile may have another program
+/// since, and a list read again may not hold the session the page follows: the page would then
+/// leave out the ones between.
+pub fn page_follows(state: &AppState, machine: MachineId, page: &OlderPage) -> bool {
+    let Some(known) = state.machines.get(machine) else {
+        return false;
+    };
+    let listed = |after: &SessionId| {
+        known.sessions.loaded().is_some_and(|sessions| {
+            sessions
+                .iter()
+                .any(|session| session.profile == page.profile && session.id == *after)
+        })
+    };
+    program_of(known, page.profile) == page.program.as_ref()
+        && page.after.as_ref().is_none_or(listed)
+}
+
+/// "Try again" under a list that did not load: forgets the failure of `sessions.list`, else the
+/// one of the program that keeps its own sessions. [`needed_requests`] then asks again, once the
+/// machine is connected.
+pub fn list_again(state: &mut AppState) {
+    let Some(form) = form(state) else {
+        return;
+    };
+    let machine = form.machine;
+    let profile = profiles::new_agent_profile(state, form);
+    let Some(known) = state.machines.get_mut(machine) else {
+        return;
+    };
+    if matches!(known.sessions, Loadable::Failed(_)) {
+        known.sessions = Loadable::NotRequested;
+    } else if matches!(
+        known.older_sessions.get(&profile),
+        Some(OlderSessions::Failed(_))
+    ) {
+        known.older_sessions.remove(&profile);
+    }
+}
+
+/// The machine's profiles are now `profiles`: the sessions of one that is gone, or that has
+/// another program now, are forgotten.
+pub(super) fn profiles_changed(known: &mut MachineState, profiles: &[Profile]) {
+    let kept = |before: &Profile| {
+        profiles
+            .iter()
+            .any(|now| now.id == before.id && now.program == before.program)
+    };
+    let gone: Vec<ProfileId> = known
+        .profiles
+        .iter()
+        .filter(|before| !kept(before))
+        .map(|before| before.id)
+        .collect();
+    for profile in gone {
+        if let Some(sessions) = known.sessions.loaded_mut() {
+            sessions.retain(|session| session.profile != profile);
+        }
+        if let Some(counts) = &mut known.session_counts {
+            counts.remove(&profile);
+        }
+        // The answer of a page on its way is dropped: see [`page_follows`].
+        if known.older_sessions.get(&profile) != Some(&OlderSessions::Loading) {
+            known.older_sessions.remove(&profile);
+        }
+    }
 }
 
 /// What `sessions.older` answered.
@@ -619,13 +868,16 @@ pub enum OlderAnswer {
         totals: Option<Vec<SessionCount>>,
     },
     OlderDaemon,
+    /// The connection dropped, or the page no longer follows the list ([`page_follows`]): the
+    /// button, or the tab, asks again.
+    Lost,
     Failed(String),
 }
 
 pub fn older_answered(
     state: &mut AppState,
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     answer: OlderAnswer,
 ) {
     let Some(known) = state.machines.get_mut(machine) else {
@@ -633,49 +885,52 @@ pub fn older_answered(
     };
     match answer {
         OlderAnswer::Sessions { sessions, totals } => {
-            known.older_sessions.remove(&account);
+            known.older_sessions.remove(&profile);
             let mut ended = None;
             if let Some(listed) = known.sessions.loaded_mut() {
-                let held: BTreeSet<(ClaudeSessionId, AccountId)> = listed
+                let held: BTreeSet<(SessionId, ProfileId)> = listed
                     .iter()
-                    .map(|session| (session.id.clone(), session.account))
+                    .map(|session| (session.id.clone(), session.profile))
                     .collect();
                 let before = listed.len();
                 listed.extend(
                     sessions
                         .into_iter()
-                        .filter(|session| !held.contains(&(session.id.clone(), session.account))),
+                        .filter(|session| !held.contains(&(session.id.clone(), session.profile))),
                 );
                 // The count includes files that are not sessions, which no page brings: an empty
                 // page ends the list, and the count becomes what is listed.
                 if listed.len() == before {
-                    let of_account = listed
+                    let of_profile = listed
                         .iter()
-                        .filter(|session| session.account == account)
+                        .filter(|session| session.profile == profile)
                         .count();
-                    ended = Some(u32::try_from(of_account).unwrap_or(u32::MAX));
+                    ended = Some(u32::try_from(of_profile).unwrap_or(u32::MAX));
                 }
             }
             if let Some(counts) = &mut known.session_counts {
                 for count in totals.into_iter().flatten() {
-                    counts.insert(count.account, count.sessions);
+                    counts.insert(count.profile, count.sessions);
                 }
                 if let Some(listed) = ended {
-                    counts.insert(account, listed);
+                    counts.insert(profile, listed);
                 }
             }
         }
         OlderAnswer::OlderDaemon => older_daemon(known),
+        OlderAnswer::Lost => {
+            known.older_sessions.remove(&profile);
+        }
         OlderAnswer::Failed(message) => {
             known
                 .older_sessions
-                .insert(account, OlderSessions::Failed(message));
+                .insert(profile, OlderSessions::Failed(message));
         }
     }
 }
 
 /// The sessions agents run now, which the tab does not offer.
-fn running_sessions(state: &AppState) -> BTreeSet<&ClaudeSessionId> {
+fn running_sessions(state: &AppState) -> BTreeSet<&SessionId> {
     state
         .agents
         .values()
@@ -693,20 +948,20 @@ pub fn view(state: &AppState, drafts: &Drafts) -> ResumeView {
         return ResumeView::Plain(titled);
     };
     let known = state.machines.get(form.machine);
-    let supported = known.and_then(supports) == Some(true);
+    let supported = searches(state);
     let query = &drafts.new_agent.sessions.query;
     if supported && let Some(lookup) = &form.resume.lookup {
         return ResumeView::Id(id_section(state, form, lookup));
     }
-    let account = accounts::new_agent_account(state, form);
+    let profile = profiles::new_agent_profile(state, form);
     let search = known
         .and_then(|known| known.session_search.as_ref())
-        .filter(|search| search.account == account);
+        .filter(|search| search.profile == profile);
     let (true, Some(_), Some(search)) = (supported, searchable(query), search) else {
         return ResumeView::Plain(titled);
     };
     let running = running_sessions(state);
-    let shown: BTreeSet<&ClaudeSessionId> = titled.iter().map(|session| &session.id).collect();
+    let shown: BTreeSet<&SessionId> = titled.iter().map(|session| &session.id).collect();
     let rows: Vec<SessionMatch> = search
         .found
         .iter()
@@ -766,37 +1021,37 @@ fn id_section(state: &AppState, form: &NewAgentForm, lookup: &SessionLookup) -> 
         Loadable::Loaded(sessions) => sessions,
     };
     let machine = form.machine;
-    let account = accounts::new_agent_account(state, form);
-    if let Some(session) = sessions.iter().find(|session| session.account == account) {
+    let profile = profiles::new_agent_profile(state, form);
+    if let Some(session) = sessions.iter().find(|session| session.profile == profile) {
         if running_sessions(state).contains(&session.id) {
             return IdSection::Running;
         }
         return IdSection::Found(session.clone());
     }
-    let place = match accounts::known(state, machine).map(|known| &known.daemon) {
+    let place = match profiles::known(state, machine).map(|known| &known.daemon) {
         Some(daemon) if daemon.place != DaemonPlace::Ssh => "this computer".to_owned(),
         Some(daemon) => daemon.machine.clone(),
         None => String::new(),
     };
-    let name = |id: AccountId| {
-        accounts::label_of(state, machine, id)
-            .map_or_else(|| "this account".to_owned(), |label| label.name)
+    let name = |id: ProfileId| {
+        profiles::label_of(state, machine, id)
+            .map_or_else(|| "this profile".to_owned(), |label| label.name)
     };
     let other = sessions
         .iter()
-        .find(|session| accounts::account(state, machine, session.account).is_some());
+        .find(|session| profiles::profile(state, machine, session.profile).is_some());
     let text = match other {
         Some(other) => format!(
-            "No session of {} has this ID on {place}. {} has it: switch the account above.",
-            name(account),
-            name(other.account)
+            "No session of {} has this ID on {place}. {} has it: switch the profile above.",
+            name(profile),
+            name(other.profile)
         ),
         None => format!("No session has this ID on {place}."),
     };
     IdSection::Missing(text)
 }
 
-/// The foot under the list, while the account has sessions older than those listed.
+/// The foot under the list, while the profile has sessions older than those listed.
 pub fn foot(state: &AppState, view: &ResumeView) -> Option<Foot> {
     if matches!(view, ResumeView::Id(_)) {
         return None;
@@ -804,16 +1059,16 @@ pub fn foot(state: &AppState, view: &ResumeView) -> Option<Foot> {
     let form = form(state)?;
     let known = state.machines.get(form.machine)?;
     let counts = known.session_counts.as_ref()?;
-    let account = accounts::new_agent_account(state, form);
-    let count = *counts.get(&account)?;
+    let profile = profiles::new_agent_profile(state, form);
+    let count = *counts.get(&profile)?;
     let running = running_sessions(state);
     let (mut shown, mut held) = (0_u32, 0_u32);
-    let of_account = known
+    let of_profile = known
         .sessions
         .loaded()?
         .iter()
-        .filter(|session| session.account == account);
-    for session in of_account {
+        .filter(|session| session.profile == profile);
+    for session in of_profile {
         if running.contains(&session.id) {
             held = held.saturating_add(1);
         } else {
@@ -832,31 +1087,42 @@ pub fn foot(state: &AppState, view: &ResumeView) -> Option<Foot> {
         ),
         older: known
             .older_sessions
-            .get(&account)
+            .get(&profile)
             .cloned()
             .unwrap_or_default(),
     })
 }
 
-/// The counts of `sessions.list`, by account.
-pub type SessionCounts = BTreeMap<AccountId, u32>;
+/// The counts of `sessions.list`, by profile.
+pub type SessionCounts = BTreeMap<ProfileId, u32>;
 
 /// The matched line as one text, for a tooltip: "Claude: …the login form keeps…".
-pub fn matched_text(line: &MatchedLine) -> String {
+pub fn matched_text(harness: HarnessKind, line: &MatchedLine) -> String {
     format!(
         "{}: {}{}{}",
-        speaker_label(line),
+        speaker_label(harness, line),
         line.before,
         line.matched,
         line.after
     )
 }
 
-pub fn speaker_label(line: &MatchedLine) -> &'static str {
+pub fn speaker_label(harness: HarnessKind, line: &MatchedLine) -> &'static str {
     match line.speaker {
         Speaker::User => "You",
-        Speaker::Claude => "Claude",
+        Speaker::Agent => Product::from(harness).speaker(),
     }
+}
+
+/// When the session was last used, unless its program did not say.
+pub fn last_used(session: &PastSession) -> Option<Timestamp> {
+    (session.last_activity != Timestamp::from_unix_millis(0)).then_some(session.last_activity)
+}
+
+/// "12 turns", unless nothing counted them.
+pub fn turns_text(session: &PastSession) -> Option<String> {
+    let turns = usize::try_from(session.turns).unwrap_or(usize::MAX);
+    (turns > 0).then(|| format::count(turns, "turn", "turns"))
 }
 
 /// The line under a session's title in the list: its first prompt, unless the title already
@@ -874,29 +1140,31 @@ pub fn prompt_line(session: &PastSession) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        Account, AgentId, AgentStatus, CredentialSource, SessionResumeParams, Timestamp,
+        AgentId, AgentStatus, CredentialSource, Event, EventRecord, HarnessKind, ResponseBody, Seq,
+        SessionResumeParams,
     };
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
-    use crate::state::AgentEntry;
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, here, state_with, summary, the_machine, the_machine_mut,
+        MACHINE, acp_state, codex_state_on_an_older_daemon, here, profile_of, state_with, summary,
+        the_machine, the_machine_mut,
     };
     use crate::state::pages::PageKey;
+    use crate::state::{AgentEntry, apply, requests};
 
     const LOOKED_UP: &str = "0f9e8d7c-6b5a-4938-8271-605f4e3d2c1b";
 
     fn past(id: &str, title: &str, minutes_ago: u64) -> PastSession {
         PastSession {
-            id: ClaudeSessionId::new(id.to_owned()),
+            id: SessionId::new(id.to_owned()),
             title: title.to_owned(),
             folder: "/work/parser".into(),
             last_activity: Timestamp::from_unix_millis(100_000_000 - minutes_ago * 60_000),
             turns: 4,
             first_prompt: Some(format!("{title}, please")),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }
     }
 
@@ -914,7 +1182,7 @@ mod tests {
 
     fn count(sessions: u32) -> Option<Vec<SessionCount>> {
         Some(vec![SessionCount {
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             sessions,
         }])
     }
@@ -923,7 +1191,7 @@ mod tests {
     /// counts them.
     fn resume_tab(sessions: Vec<PastSession>) -> (AppState, Drafts) {
         let mut running = summary(7, AgentStatus::Idle);
-        running.session = Some(ClaudeSessionId::new("running".to_owned()));
+        running.session = Some(SessionId::new("running".to_owned()));
         let mut state = state_with(vec![running]);
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         let mut drafts = Drafts::default();
@@ -998,6 +1266,381 @@ mod tests {
     }
 
     #[test]
+    fn a_program_without_past_sessions_searches_and_looks_up_nothing() {
+        let (mut state, mut drafts) = resume_tab(Vec::new());
+        the_machine_mut(&mut state).harnesses =
+            the_machine(&codex_state_on_an_older_daemon(Vec::new()))
+                .harnesses
+                .clone();
+        let mut asked = |state: &mut AppState, query: &str| {
+            type_in(state, &mut drafts, query, Instant::now()).len()
+        };
+
+        assert_eq!(unavailable(&state), None);
+        assert_eq!(asked(&mut state, LOOKED_UP), 1);
+        the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 0, "Main")];
+        asked(&mut state, "");
+        assert_eq!(asked(&mut state, LOOKED_UP), 0);
+        assert_eq!(
+            unavailable(&state).as_deref(),
+            Some("Yetack does not list the past sessions of Codex.")
+        );
+    }
+
+    #[test]
+    fn the_tab_says_what_it_lists_and_why_it_lists_nothing() {
+        let (mut state, mut drafts) = resume_tab(Vec::new());
+        let one_profile = (
+            listed_note(&state, "atlas"),
+            nothing_listed(&state, &drafts),
+        );
+        the_machine_mut(&mut state).profiles = vec![
+            profile_of(HarnessKind::ClaudeCode, 0, "Personal"),
+            profile_of(HarnessKind::ClaudeCode, 1, "Work"),
+        ];
+
+        let several = (
+            listed_note(&state, "atlas"),
+            nothing_listed(&state, &drafts),
+        );
+        actions::session_query(&mut drafts, "lexer".to_owned(), Instant::now());
+
+        assert_eq!(
+            one_profile,
+            (
+                "Sessions on atlas that no agent runs now, newest first.".to_owned(),
+                "No past session."
+            )
+        );
+        assert_eq!(
+            several,
+            (
+                "This profile's sessions on atlas that no agent runs now, newest first.".to_owned(),
+                "No past session of this profile."
+            )
+        );
+        assert_eq!(nothing_listed(&state, &drafts), "No session matches.");
+    }
+
+    #[test]
+    fn a_page_without_past_sessions_names_the_program_of_its_profile() {
+        let said = |command: &str| {
+            let (mut state, _) = resume_tab(Vec::new());
+            let known = acp_state(command, Vec::new());
+            the_machine_mut(&mut state).harnesses = the_machine(&known).harnesses.clone();
+            the_machine_mut(&mut state).profiles = the_machine(&known).profiles.clone();
+            for harness in &mut the_machine_mut(&mut state).harnesses {
+                harness.capabilities.clear();
+            }
+            unavailable(&state).unwrap_or_default()
+        };
+
+        assert_eq!(
+            said("opencode acp"),
+            "Yetack does not list the past sessions of opencode."
+        );
+        assert_eq!(
+            said("my-agent acp"),
+            "Yetack does not list the past sessions of the agent."
+        );
+    }
+
+    fn program() -> ProfileId {
+        ProfileId::new(2)
+    }
+
+    /// The tab on the profile of a program that keeps its own sessions, beside one of Claude Code.
+    fn program_tab() -> (AppState, Drafts) {
+        let (mut state, drafts) = resume_tab(sessions());
+        let known = acp_state("opencode acp", Vec::new());
+        let opencode = the_machine(&known).profiles.first().unwrap().clone();
+        the_machine_mut(&mut state).harnesses = the_machine(&known).harnesses.clone();
+        the_machine_mut(&mut state).profiles = vec![
+            profile(ProfileId::DEFAULT, "Personal"),
+            Profile {
+                id: program(),
+                ..opencode
+            },
+        ];
+        form_mut(&mut state).unwrap().profile = Some(program());
+        (state, drafts)
+    }
+
+    fn program_answers(state: &mut AppState, sessions: Vec<PastSession>, total: u32) {
+        let answer = OlderAnswer::Sessions {
+            sessions,
+            totals: Some(vec![SessionCount {
+                profile: program(),
+                sessions: total,
+            }]),
+        };
+        older_answered(state, MACHINE, program(), answer);
+    }
+
+    fn of_program(id: &str, title: &str) -> PastSession {
+        PastSession {
+            profile: program(),
+            ..past(id, title, 40)
+        }
+    }
+
+    #[test]
+    fn a_program_that_keeps_its_own_sessions_is_asked_once_the_tab_opens_on_its_profile() {
+        let (mut state, drafts) = program_tab();
+        form_mut(&mut state).unwrap().tab = NewAgentTab::Start;
+        let elsewhere = needed_requests(&mut state);
+        form_mut(&mut state).unwrap().tab = NewAgentTab::Resume;
+
+        let asked = needed_requests(&mut state);
+        let again = needed_requests(&mut state);
+        let while_asked = listing(&state);
+        program_answers(&mut state, vec![of_program("ses_1", "Fix the lexer")], 130);
+
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+        assert_eq!(
+            asked.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsOlder(SessionsOlderParams {
+                profile: program(),
+                after: None,
+            }))
+        );
+        assert!(again.is_empty(), "{again:?}");
+        assert_eq!(while_asked, Loadable::Loading);
+        assert_eq!(listing(&state), Loadable::Loaded(()));
+        let shown = view(&state, &drafts);
+        assert_eq!(ids(&shown.rows()), ["ses_1"]);
+        assert_eq!(
+            foot(&state, &shown).map(|foot| foot.text),
+            Some("The 1 newest of 130 sessions.".to_owned())
+        );
+        assert!(needed_requests(&mut state).is_empty());
+    }
+
+    #[test]
+    fn a_program_that_keeps_no_session_is_asked_once() {
+        let (mut state, _) = program_tab();
+        needed_requests(&mut state);
+
+        program_answers(&mut state, Vec::new(), 0);
+
+        assert_eq!(listing(&state), Loadable::Loaded(()));
+        assert!(needed_requests(&mut state).is_empty());
+    }
+
+    #[test]
+    fn a_program_that_fails_is_asked_again_by_hand_and_a_lost_connection_by_itself() {
+        let (mut state, _) = program_tab();
+        needed_requests(&mut state);
+        let failed = OlderAnswer::Failed("opencode did not start".to_owned());
+        older_answered(&mut state, MACHINE, program(), failed);
+
+        let shown = listing(&state);
+        let by_itself = needed_requests(&mut state);
+        let by_hand = show_older(&mut state);
+        older_answered(&mut state, MACHINE, program(), OlderAnswer::Lost);
+        let after_the_loss = needed_requests(&mut state);
+
+        assert_eq!(shown, Loadable::Failed("opencode did not start".to_owned()));
+        assert!(by_itself.is_empty(), "{by_itself:?}");
+        assert_eq!(methods(&by_hand), ["sessions.older"]);
+        assert_eq!(methods(&after_the_loss), ["sessions.older"]);
+    }
+
+    /// The page opened again while the program answered.
+    #[test]
+    fn a_new_list_keeps_waiting_for_the_program_asked_before_it() {
+        let (mut state, _) = program_tab();
+        needed_requests(&mut state);
+
+        listed(the_machine_mut(&mut state), count(250));
+
+        assert!(needed_requests(&mut state).is_empty());
+        assert_eq!(listing(&state), Loadable::Loading);
+    }
+
+    /// The page opened again while a later page was on its way: alone, that page would leave out
+    /// the newest sessions.
+    #[test]
+    fn a_later_page_that_arrives_after_a_new_list_starts_again_from_the_newest() {
+        let (mut state, _) = program_tab();
+        needed_requests(&mut state);
+        program_answers(&mut state, vec![of_program("ses_1", "Fix the lexer")], 130);
+        let later = show_older(&mut state).remove(0);
+        let known = the_machine_mut(&mut state);
+        known.sessions = Loadable::Loaded(sessions());
+        listed(known, count(250));
+
+        let older = PastSession {
+            profile: program(),
+            ..past("ses_2", "Rename the parser", 90)
+        };
+        requests::apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            later.request.method(),
+            later.purpose,
+            Ok(ResponseBody::Sessions {
+                sessions: vec![older],
+                totals: Some(vec![SessionCount {
+                    profile: program(),
+                    sessions: 130,
+                }]),
+            }),
+            MACHINE,
+        );
+        let asked = needed_requests(&mut state);
+
+        assert_eq!(
+            asked.first().map(|outgoing| &outgoing.request),
+            Some(&Request::SessionsOlder(SessionsOlderParams {
+                profile: program(),
+                after: None,
+            }))
+        );
+    }
+
+    #[test]
+    fn try_again_without_a_connection_asks_once_it_is_back() {
+        let (mut state, _) = program_tab();
+        needed_requests(&mut state);
+        let failed = OlderAnswer::Failed("opencode did not start".to_owned());
+        older_answered(&mut state, MACHINE, program(), failed);
+        the_machine_mut(&mut state).connection = ConnectionState::Disconnected {
+            error: "the server went away".to_owned(),
+            retry_at: None,
+        };
+
+        list_again(&mut state);
+        let offline = needed_requests(&mut state);
+        let shown = listing(&state);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        let back = needed_requests(&mut state);
+
+        assert!(offline.is_empty(), "{offline:?}");
+        assert_eq!(shown, Loadable::NotRequested);
+        assert_eq!(methods(&back), ["sessions.older"]);
+    }
+
+    #[test]
+    fn a_page_of_the_program_a_profile_had_before_is_dropped() {
+        let (mut state, drafts) = program_tab();
+        let asked = needed_requests(&mut state).remove(0);
+        let mut profiles = the_machine(&state).profiles.clone();
+        let qwen = acp_state("qwen --acp", Vec::new());
+        profiles[1].program = the_machine(&qwen).profiles[0].program.clone();
+        change_profiles(&mut state, profiles);
+
+        requests::apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            asked.request.method(),
+            asked.purpose,
+            Ok(ResponseBody::Sessions {
+                sessions: vec![of_program("ses_1", "Fix the lexer")],
+                totals: None,
+            }),
+            MACHINE,
+        );
+
+        assert!(view(&state, &drafts).rows().is_empty());
+        assert_eq!(methods(&needed_requests(&mut state)), ["sessions.older"]);
+    }
+
+    #[test]
+    fn try_again_asks_once() {
+        let (mut state, _) = program_tab();
+        needed_requests(&mut state);
+        let failed = OlderAnswer::Failed("opencode did not start".to_owned());
+        older_answered(&mut state, MACHINE, program(), failed);
+
+        list_again(&mut state);
+        let asked = needed_requests(&mut state);
+        let again = needed_requests(&mut state);
+
+        assert_eq!(methods(&asked), ["sessions.older"]);
+        assert!(again.is_empty(), "{again:?}");
+        assert_eq!(listing(&state), Loadable::Loading);
+    }
+
+    fn change_profiles(state: &mut AppState, profiles: Vec<Profile>) {
+        let record = EventRecord {
+            seq: Seq::new(1),
+            event: Event::ProfilesChanged { profiles },
+        };
+        apply::apply(state, &mut Drafts::default(), record, MACHINE);
+    }
+
+    #[test]
+    fn a_profile_that_goes_takes_its_sessions_along() {
+        let (mut state, drafts) = program_tab();
+        needed_requests(&mut state);
+        program_answers(&mut state, vec![of_program("ses_1", "Fix the lexer")], 1);
+
+        change_profiles(&mut state, vec![profile(ProfileId::DEFAULT, "Personal")]);
+
+        assert_eq!(ids(&view(&state, &drafts).rows()), ["lexer", "docs"]);
+    }
+
+    #[test]
+    fn a_profile_whose_program_changes_lists_the_sessions_of_the_new_one() {
+        let (mut state, drafts) = program_tab();
+        needed_requests(&mut state);
+        program_answers(&mut state, vec![of_program("ses_1", "Fix the lexer")], 1);
+        let mut profiles = the_machine(&state).profiles.clone();
+        profiles[0].name = "Home".to_owned();
+        profiles[1].name = "Lab".to_owned();
+        change_profiles(&mut state, profiles.clone());
+        let renamed = ids(&view(&state, &drafts).rows());
+
+        let qwen = acp_state("qwen --acp", Vec::new());
+        profiles[1].program = the_machine(&qwen).profiles[0].program.clone();
+        change_profiles(&mut state, profiles);
+
+        assert_eq!(renamed, ["ses_1"]);
+        assert!(view(&state, &drafts).rows().is_empty());
+        assert_eq!(methods(&needed_requests(&mut state)), ["sessions.older"]);
+    }
+
+    #[test]
+    fn a_program_without_a_search_filters_its_sessions_by_title_folder_and_id() {
+        let (mut state, mut drafts) = program_tab();
+        needed_requests(&mut state);
+        let kept = vec![
+            of_program("ses_1", "Fix the lexer"),
+            of_program(LOOKED_UP, "Rewrite the error page"),
+        ];
+        program_answers(&mut state, kept, 2);
+
+        let by_title = search_for(&mut state, &mut drafts, "lexer");
+        let titled = ids(&view(&state, &drafts).rows());
+        search_for(&mut state, &mut drafts, " ses_1 ");
+        let named = ids(&view(&state, &drafts).rows());
+        let by_id = search_for(&mut state, &mut drafts, LOOKED_UP);
+
+        assert!(!searches(&state));
+        assert!(by_title.is_empty(), "{by_title:?}");
+        assert_eq!(titled, ["ses_1"]);
+        assert_eq!(named, ["ses_1"]);
+        assert!(by_id.is_empty(), "{by_id:?}");
+        assert_eq!(ids(&view(&state, &drafts).rows()), [LOOKED_UP]);
+    }
+
+    #[test]
+    fn a_row_leaves_out_the_date_and_the_turns_its_program_does_not_tell() {
+        let known = past("a", "Speed up the lexer", 1);
+        let unknown = PastSession {
+            last_activity: Timestamp::from_unix_millis(0),
+            turns: 0,
+            ..known.clone()
+        };
+
+        assert_eq!(last_used(&known), Some(known.last_activity));
+        assert_eq!(turns_text(&known).as_deref(), Some("4 turns"));
+        assert_eq!(last_used(&unknown), None);
+        assert_eq!(turns_text(&unknown), None);
+    }
+
+    #[test]
     fn the_search_waits_for_a_pause_and_three_characters() {
         let (mut state, mut drafts) = resume_tab(sessions());
         let start = Instant::now();
@@ -1033,7 +1676,7 @@ mod tests {
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsSearch(SessionSearchParams {
                 search: SessionSearchId::new(1),
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 query: "lexe".to_owned(),
                 scope: SearchScope::Prompts,
             }))
@@ -1204,7 +1847,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_tab_closing_the_page_or_another_account_cancels_the_search() {
+    fn leaving_the_tab_closing_the_page_or_another_profile_cancels_the_search() {
         let leave_tab = |state: &mut AppState| {
             if let Some(form) = form_mut(state) {
                 form.tab = NewAgentTab::Start;
@@ -1213,16 +1856,16 @@ mod tests {
         let close = |state: &mut AppState| {
             state.ui.pages.close(PageKey::NewAgent);
         };
-        let other_account = |state: &mut AppState| {
-            the_machine_mut(state).accounts = vec![
-                account(AccountId::DEFAULT, "Personal"),
-                account(AccountId::new(2), "Work"),
+        let other_profile = |state: &mut AppState| {
+            the_machine_mut(state).profiles = vec![
+                profile(ProfileId::DEFAULT, "Personal"),
+                profile(ProfileId::new(2), "Work"),
             ];
             if let Some(form) = form_mut(state) {
-                form.account = Some(AccountId::new(2));
+                form.profile = Some(ProfileId::new(2));
             }
         };
-        let changes: [&dyn Fn(&mut AppState); 3] = [&leave_tab, &close, &other_account];
+        let changes: [&dyn Fn(&mut AppState); 3] = [&leave_tab, &close, &other_profile];
         for change in changes {
             let (mut state, mut drafts) = resume_tab(sessions());
             search_for(&mut state, &mut drafts, "lexer");
@@ -1330,25 +1973,27 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new("docs".to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new("docs".to_owned()),
+                profile: ProfileId::DEFAULT,
             }))
         );
     }
 
-    fn account(id: AccountId, name: &str) -> Account {
-        Account {
+    fn profile(id: ProfileId, name: &str) -> Profile {
+        Profile {
             id,
             name: name.to_owned(),
             folder: format!("/home/dev/.claude-{name}").into(),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 
-    fn with_accounts(state: &mut AppState) {
-        the_machine_mut(state).accounts = vec![
-            account(AccountId::DEFAULT, "Personal"),
-            account(AccountId::new(2), "Work"),
+    fn with_profiles(state: &mut AppState) {
+        the_machine_mut(state).profiles = vec![
+            profile(ProfileId::DEFAULT, "Personal"),
+            profile(ProfileId::new(2), "Work"),
         ];
     }
 
@@ -1366,17 +2011,17 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsLookup(SessionLookupParams {
-                session: ClaudeSessionId::new(LOOKED_UP.to_owned()),
+                session: SessionId::new(LOOKED_UP.to_owned()),
             }))
         );
-        let session = ClaudeSessionId::new(LOOKED_UP.to_owned());
+        let session = SessionId::new(LOOKED_UP.to_owned());
         lookup_answered(state, MACHINE, &session, LookupAnswer::Found(sessions));
         view(state, drafts)
     }
 
-    fn of(account: AccountId) -> PastSession {
+    fn of(profile: ProfileId) -> PastSession {
         PastSession {
-            account,
+            profile,
             ..past(LOOKED_UP, "Found by its id", 900)
         }
     }
@@ -1385,12 +2030,12 @@ mod tests {
     fn a_pasted_id_shows_its_session_alone_and_enter_resumes_it() {
         let (mut state, mut drafts) = resume_tab(sessions());
 
-        let shown = looked_up(&mut state, &mut drafts, vec![of(AccountId::DEFAULT)]);
+        let shown = looked_up(&mut state, &mut drafts, vec![of(ProfileId::DEFAULT)]);
         let requests = actions::session_pick(&mut state, &drafts, None);
 
         assert_eq!(
             shown,
-            ResumeView::Id(IdSection::Found(of(AccountId::DEFAULT)))
+            ResumeView::Id(IdSection::Found(of(ProfileId::DEFAULT)))
         );
         assert!(matches!(
             requests.first().map(|outgoing| &outgoing.request),
@@ -1403,19 +2048,19 @@ mod tests {
     }
 
     #[test]
-    fn an_id_of_another_account_or_of_none_says_so() {
+    fn an_id_of_another_profile_or_of_none_says_so() {
         let (mut state, mut drafts) = resume_tab(sessions());
-        with_accounts(&mut state);
+        with_profiles(&mut state);
         the_machine_mut(&mut state).daemon = here();
 
-        let other = looked_up(&mut state, &mut drafts, vec![of(AccountId::new(2))]);
+        let other = looked_up(&mut state, &mut drafts, vec![of(ProfileId::new(2))]);
         type_in(&mut state, &mut drafts, "", Instant::now());
         let none = looked_up(&mut state, &mut drafts, Vec::new());
 
         assert_eq!(
             other,
             ResumeView::Id(IdSection::Missing(
-                "No session of Personal has this ID on this computer. Work has it: switch the account above."
+                "No session of Personal has this ID on this computer. Work has it: switch the profile above."
                     .to_owned()
             ))
         );
@@ -1430,10 +2075,10 @@ mod tests {
     #[test]
     fn an_id_on_a_server_names_it_and_one_an_agent_runs_is_not_offered() {
         let mut held = summary(9, AgentStatus::Idle);
-        held.session = Some(ClaudeSessionId::new(LOOKED_UP.to_owned()));
+        held.session = Some(SessionId::new(LOOKED_UP.to_owned()));
         let (mut state, mut drafts) = resume_tab(sessions());
         state.agents.insert(held.id, AgentEntry::new(held));
-        let running = looked_up(&mut state, &mut drafts, vec![of(AccountId::DEFAULT)]);
+        let running = looked_up(&mut state, &mut drafts, vec![of(ProfileId::DEFAULT)]);
         state.agents.remove(&AgentId::new(9));
         let devbox = MachineId::new(1);
         let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
@@ -1450,7 +2095,7 @@ mod tests {
         lookup_answered(
             &mut state,
             devbox,
-            &ClaudeSessionId::new(LOOKED_UP.to_owned()),
+            &SessionId::new(LOOKED_UP.to_owned()),
             LookupAnswer::Found(Vec::new()),
         );
 
@@ -1479,7 +2124,7 @@ mod tests {
         older_answered(
             &mut state,
             MACHINE,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             OlderAnswer::Sessions {
                 sessions: vec![
                     past("docs", "Rewrite the error page", 60),
@@ -1492,7 +2137,7 @@ mod tests {
         older_answered(
             &mut state,
             MACHINE,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             OlderAnswer::Sessions {
                 sessions: vec![past("oldest", "Oldest", 900)],
                 totals: count(5),
@@ -1506,10 +2151,10 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsOlder(SessionsOlderParams {
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
                 after: Some(SessionCursor {
                     last_activity: past("docs", "", 60).last_activity,
-                    id: ClaudeSessionId::new("docs".to_owned()),
+                    id: SessionId::new("docs".to_owned()),
                 }),
             }))
         );
@@ -1565,19 +2210,19 @@ mod tests {
         assert_eq!(prompt_line(&unnamed), None);
     }
 
-    /// `sessions.list` gives the newest sessions of all the accounts: another account may have
+    /// `sessions.list` gives the newest sessions of all the profiles: another profile may have
     /// none of them.
     #[test]
-    fn an_account_with_no_listed_session_pages_from_its_newest() {
+    fn a_profile_with_no_listed_session_pages_from_its_newest() {
         let (mut state, drafts) = resume_tab(sessions());
-        with_accounts(&mut state);
-        let work = AccountId::new(2);
+        with_profiles(&mut state);
+        let work = ProfileId::new(2);
         the_machine_mut(&mut state)
             .session_counts
             .as_mut()
             .unwrap()
             .insert(work, 130);
-        form_mut(&mut state).unwrap().account = Some(work);
+        form_mut(&mut state).unwrap().profile = Some(work);
 
         let shown = foot(&state, &view(&state, &drafts)).map(|foot| foot.text);
         let requests = show_older(&mut state);
@@ -1586,7 +2231,7 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsOlder(SessionsOlderParams {
-                account: work,
+                profile: work,
                 after: None,
             }))
         );
@@ -1601,7 +2246,7 @@ mod tests {
         older_answered(
             &mut state,
             MACHINE,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             OlderAnswer::Sessions {
                 sessions: vec![past("docs", "Rewrite the error page", 60)],
                 totals: count(250),
@@ -1674,10 +2319,34 @@ mod tests {
     }
 
     #[test]
-    fn older_sessions_load_and_fail_per_account() {
+    fn the_tab_names_the_program_the_daemon_starts_for_its_sessions() {
+        let (mut state, _) = program_tab();
+        let before = starting_program(&state);
+        needed_requests(&mut state);
+        let started = starting_program(&state);
+        the_machine_mut(&mut state)
+            .older_sessions
+            .insert(ProfileId::DEFAULT, OlderSessions::Loading);
+        form_mut(&mut state).unwrap().profile = Some(ProfileId::DEFAULT);
+
+        assert_eq!(before, None);
+        assert_eq!(
+            started.as_deref(),
+            Some("Starting opencode to list its sessions…")
+        );
+        assert_eq!(starting_program(&state), None, "Claude Code starts nothing");
+        the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 0, "Personal")];
+        assert_eq!(
+            starting_program(&state).as_deref(),
+            Some("Starting Codex to list its sessions…")
+        );
+    }
+
+    #[test]
+    fn older_sessions_load_and_fail_per_profile() {
         let (mut state, drafts) = resume_tab(sessions());
-        with_accounts(&mut state);
-        let work = AccountId::new(2);
+        with_profiles(&mut state);
+        let work = ProfileId::new(2);
         the_machine_mut(&mut state)
             .session_counts
             .as_mut()
@@ -1685,23 +2354,23 @@ mod tests {
             .insert(work, 130);
         show_older(&mut state);
 
-        form_mut(&mut state).unwrap().account = Some(work);
+        form_mut(&mut state).unwrap().profile = Some(work);
         let work_while_loading = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
         let work_requests = show_older(&mut state);
         older_answered(
             &mut state,
             MACHINE,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             OlderAnswer::Failed("the request timed out".to_owned()),
         );
         let work_after_failure = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
-        form_mut(&mut state).unwrap().account = Some(AccountId::DEFAULT);
+        form_mut(&mut state).unwrap().profile = Some(ProfileId::DEFAULT);
         let default_after_failure = foot(&state, &view(&state, &drafts)).map(|foot| foot.older);
 
         assert_eq!(work_while_loading, Some(OlderSessions::Idle));
         assert!(matches!(
             work_requests.first().map(|outgoing| &outgoing.request),
-            Some(Request::SessionsOlder(params)) if params.account == work
+            Some(Request::SessionsOlder(params)) if params.profile == work
         ));
         assert_eq!(work_after_failure, Some(OlderSessions::Loading));
         assert_eq!(

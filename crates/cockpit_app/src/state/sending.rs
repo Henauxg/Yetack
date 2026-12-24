@@ -25,9 +25,9 @@ use cockpit_protocol::{
     PromptParams, Request, Timestamp, TranscriptItem, WaitingPrompt,
 };
 
-use super::accounts;
 use super::app_state::{AgentEntry, AppState};
 use super::drafts::{Draft, Drafts};
+use super::profiles;
 use super::requests::{Outgoing, Purpose};
 use crate::machine::MachineId;
 
@@ -137,7 +137,7 @@ pub fn start(
     let id = SendingId(state.ui.next_sending);
     state.ui.next_sending = state.ui.next_sending.wrapping_add(1);
     let busy = matches!(
-        accounts::turn_status(&entry.summary),
+        profiles::turn_status(&entry.summary),
         AgentStatus::Working | AgentStatus::NeedsYou
     );
     let holding = entry
@@ -823,7 +823,7 @@ mod tests {
             Method::AgentDetails,
             crate::state::Purpose::Details { agent: agent() },
             Ok(ResponseBody::Details {
-                details: waiting(&[]),
+                details: Box::new(waiting(&[])),
                 last_seq: Some(Seq::new(100)),
             }),
             MACHINE,
@@ -869,7 +869,7 @@ mod tests {
             Method::AgentDetails,
             crate::state::Purpose::Details { agent: agent() },
             Ok(cockpit_protocol::ResponseBody::Details {
-                details: waiting(&[(1, "yes")]),
+                details: Box::new(waiting(&[(1, "yes")])),
                 last_seq: None,
             }),
             MACHINE,

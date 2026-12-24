@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use cockpit_client::{SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentSummary, BuildCommit, Catchup, CostUsd, DaemonId,
-    EffortSource, Mark, PermissionMode, Position, ReleaseVersion, SessionUse, SignInWait,
+    AcpProgram, AgentId, AgentStatus, AgentSummary, BuildCommit, Capability, Catchup,
+    ClaudeCommandLine, CostUsd, CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind,
+    Mark, PermissionMode, Position, Profile, ProfileId, ReleaseVersion, SessionUse, SignInWait,
     Timestamp,
 };
 
@@ -38,14 +39,28 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
         session: None,
         session_use: SessionUse::Own,
         position: Position::default(),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
+        harness: HarnessKind::ClaudeCode,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: Mark::Unmarked,
         repository: None,
-        claude_code_version: None,
+        harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
+    }
+}
+
+/// A profile of `harness`, which signs in.
+pub fn profile_of(harness: HarnessKind, id: u32, name: &str) -> Profile {
+    Profile {
+        id: ProfileId::new(id),
+        name: name.to_owned(),
+        folder: PathBuf::from(format!("/home/sam/.config-{id}")),
+        credentials: CredentialSource::SignIn,
+        harness,
+        program: None,
     }
 }
 
@@ -60,6 +75,84 @@ pub fn state_with(summaries: Vec<AgentSummary>) -> AppState {
     for summary in summaries {
         state.agents.insert(summary.id, AgentEntry::new(summary));
     }
+    state
+}
+
+/// As `state_with`, every agent in Codex, on a daemon that says what Codex has.
+pub fn codex_state(summaries: Vec<AgentSummary>) -> AppState {
+    let codex = summaries.into_iter().map(|summary| AgentSummary {
+        harness: HarnessKind::Codex,
+        ..summary
+    });
+    let mut state = state_with(codex.collect());
+    the_machine_mut(&mut state).harnesses = vec![HarnessInfo {
+        kind: HarnessKind::Codex,
+        capabilities: vec![
+            Capability::Fork,
+            Capability::ChangeFolder,
+            Capability::Transfer,
+            Capability::PastSessions,
+            Capability::PlanUsage,
+            Capability::McpServers,
+            Capability::ReloadSkills,
+            Capability::SlashCommands,
+            Capability::CodeSignIn,
+            Capability::ModelList,
+        ],
+    }];
+    state
+}
+
+/// As `codex_state`, on an older daemon, which has neither commands nor past sessions for Codex, and
+/// neither forks nor moves its agents.
+pub fn codex_state_on_an_older_daemon(summaries: Vec<AgentSummary>) -> AppState {
+    let mut state = codex_state(summaries);
+    for harness in &mut the_machine_mut(&mut state).harnesses {
+        harness.capabilities.retain(|capability| {
+            !matches!(
+                capability,
+                Capability::Fork
+                    | Capability::ChangeFolder
+                    | Capability::Transfer
+                    | Capability::PastSessions
+                    | Capability::ReloadSkills
+                    | Capability::SlashCommands
+            )
+        });
+    }
+    state
+}
+
+/// As `state_with`, every agent in the ACP program that `command` starts, on a daemon that says
+/// what such a program has.
+#[expect(
+    clippy::expect_used,
+    reason = "a test fails at once on a command that is none"
+)]
+pub fn acp_state(command: &str, summaries: Vec<AgentSummary>) -> AppState {
+    let acp = summaries.into_iter().map(|summary| AgentSummary {
+        harness: HarnessKind::Acp,
+        ..summary
+    });
+    let mut state = state_with(acp.collect());
+    let command = ClaudeCommandLine::parse(command).ok().flatten();
+    let program = AcpProgram {
+        command: command.expect("a program's command"),
+        folder_variables: Vec::new(),
+    };
+    let machine = the_machine_mut(&mut state);
+    machine.harnesses = vec![HarnessInfo {
+        kind: HarnessKind::Acp,
+        capabilities: vec![
+            Capability::Fork,
+            Capability::PastSessions,
+            Capability::SlashCommands,
+        ],
+    }];
+    machine.profiles = vec![Profile {
+        program: Some(program),
+        ..profile_of(HarnessKind::Acp, ProfileId::DEFAULT.get(), "Local")
+    }];
     state
 }
 
@@ -79,8 +172,19 @@ pub fn connected_update(catchup: Catchup) -> SessionUpdate {
         agent_tools: false,
         agent_session: None,
         claude_command: None,
+        home: None,
         daemon_id: DaemonId::new("this-daemon".to_owned()),
+        harnesses: Vec::new(),
     })
+}
+
+/// The daemon accepted the connection with a replay, and named `home` its user's home folder.
+pub fn connected_with_home(home: &str) -> SessionUpdate {
+    let mut update = connected_update(Catchup::Replay);
+    if let SessionUpdate::Connected(welcome) = &mut update {
+        welcome.home = Some(PathBuf::from(home));
+    }
+    update
 }
 
 pub fn ids(entries: &[&AgentEntry]) -> Vec<u32> {

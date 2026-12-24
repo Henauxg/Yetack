@@ -13,6 +13,10 @@ impl Utf16Offset {
         Self(units)
     }
 
+    pub fn get(self) -> usize {
+        self.0
+    }
+
     /// The end of `text`.
     pub fn end_of(text: &str) -> Self {
         Self(text.encode_utf16().count())

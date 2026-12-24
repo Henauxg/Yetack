@@ -1,0 +1,22 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "compaction_update",
+      "compactionId": "compaction-1",
+      "status": "completed",
+      "summary": [
+        {
+          "type": "text",
+          "text": "The cart counts the tax once."
+        },
+        {
+          "type": "text"
+        }
+      ],
+      "error": 7
+    }
+  }
+}

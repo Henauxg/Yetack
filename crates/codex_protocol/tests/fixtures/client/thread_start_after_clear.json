@@ -1,0 +1,12 @@
+{
+  "id": 1,
+  "method": "thread/start",
+  "params": {
+    "cwd": "/srv/shop",
+    "model": "gpt-example",
+    "approvalPolicy": "on-request",
+    "approvalsReviewer": "auto_review",
+    "sandbox": "workspace-write",
+    "sessionStartSource": "clear"
+  }
+}

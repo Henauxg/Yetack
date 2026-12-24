@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "method": "opencode/session/child_update",
+  "params": {
+    "rootSessionId": "session-1",
+    "childSessionId": "session-2",
+    "parentSessionId": "session-1",
+    "depth": 1,
+    "title": "Check the rates",
+    "type": "update",
+    "update": {
+      "sessionUpdate": "agent_message_chunk",
+      "messageId": "message-8",
+      "content": {
+        "type": "text",
+        "text": "Two rates"
+      }
+    }
+  }
+}

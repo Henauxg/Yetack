@@ -121,7 +121,7 @@ impl Hub {
             None => {}
         }
         match &spec.runs_in {
-            RunsIn::NewAgent { account, .. } => self.account(*account).map(|_| ()),
+            RunsIn::NewAgent { profile, .. } => self.profile(*profile).map(|_| ()),
             RunsIn::Agent { agent, .. } => self.agent(*agent).map(|_| ()),
         }
     }
@@ -299,7 +299,7 @@ impl Hub {
         };
         match spec.runs_in {
             RunsIn::NewAgent {
-                account,
+                profile,
                 folder,
                 if_last_run_works,
                 ..
@@ -318,7 +318,7 @@ impl Hub {
                         text: spec.prompt,
                         images: self.run_images(id),
                     }),
-                    account,
+                    profile,
                 };
                 self.start_run(id, spec.name, at, params, reply);
             }
@@ -471,7 +471,7 @@ impl Hub {
         let answer = match &outcome {
             RunOutcome::Started { .. } | RunOutcome::Skipped { .. } => Ok(ResponseBody::Done),
             RunOutcome::Failed { reason } => {
-                Err(ErrorBody::new(ErrorCode::ClaudeFailed, reason.clone()))
+                Err(ErrorBody::new(ErrorCode::HarnessFailed, reason.clone()))
             }
         };
         if let RunOutcome::Failed { reason } = &outcome {
@@ -538,6 +538,7 @@ impl Hub {
                             || summary.mark.is_to_handle()
                             || agent.starting
                             || agent.moving.is_some()
+                            || agent.restarting.is_some()
                             || !agent.scheduled.prompts.is_empty();
                     !spared
                 })
@@ -599,7 +600,8 @@ impl Hub {
             tracing::error!(error = %errors::chain(&error), "cannot save the tasks");
         }
         let tasks = self.tasks.tasks.clone();
-        self.send_unnumbered(&ServerMessage::TasksChanged { tasks }, 0);
+        self.clients
+            .send_unnumbered(&ServerMessage::TasksChanged { tasks }, 0);
     }
 }
 
@@ -700,18 +702,18 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, Base64, ClaudeSessionId, Frame, ImageMediaType, MAX_TASK_IMAGES, Mark,
-        MissedRun, Position, Schedule, TaskDate, TaskSpec, TaskTime, TaskZone, Weekday,
+        Base64, Frame, HarnessKind, ImageMediaType, MAX_TASK_IMAGES, Mark, MissedRun, Position,
+        ProfileId, Schedule, SessionId, TaskDate, TaskSpec, TaskTime, TaskZone, Weekday,
     };
     #[cfg(unix)]
     use cockpit_protocol::{ItemBody, MessageOrigin, PromptDelivery, Request};
     use tokio::sync::mpsc;
 
+    use crate::harness::ProcessSession;
     use crate::hub::folders::{MoveStage, PendingMove};
     use crate::store::{AgentRecord, AgentsFile, LogName, ResumeAs, StateDir};
     #[cfg(unix)]
     use crate::test_script;
-    use crate::transcript::ProcessSession;
     use crate::windows_path;
 
     use super::*;
@@ -756,7 +758,7 @@ mod tests {
 
     fn new_agent(folder: &Path, if_last_run_works: LastRunWorks, keep: KeepRuns) -> RunsIn {
         RunsIn::NewAgent {
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             folder: folder.to_owned(),
             if_last_run_works,
             keep,
@@ -875,9 +877,7 @@ mod tests {
             id: AgentId::new(id),
             title: format!("Agent {id}"),
             folder: folder.to_owned(),
-            session: Some(ClaudeSessionId::new(format!(
-                "11111111-2222-3333-4444-{id:012}"
-            ))),
+            session: Some(SessionId::new(format!("11111111-2222-3333-4444-{id:012}"))),
             model: None,
             effort: None,
             mode: None,
@@ -886,10 +886,14 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task,
+            named: false,
+            taken_up: None,
+            options: Vec::new(),
         }
     }
 
@@ -929,7 +933,7 @@ mod tests {
             effort: None,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         };
         match hub.ask(inputs, Request::AgentStart(params)).await {
             Ok(ResponseBody::AgentStarted { agent }) => agent,
@@ -1411,8 +1415,11 @@ mod tests {
         tasks_file_with(&state_dir, id, spec(runs_in));
         let mut hub = Hub::for_tests(&state_dir);
         hub.agents.get_mut(&AgentId::new(2)).unwrap().starting = true;
-        let working = &mut hub.agents.get_mut(&AgentId::new(3)).unwrap().view;
-        working.process_started(ProcessSession::Resumed);
+        let agent = hub.agents.get_mut(&AgentId::new(3)).unwrap();
+        agent
+            .harness
+            .process_started(&mut agent.view, ProcessSession::Resumed);
+        let working = &mut agent.view;
         working.add_prompt(
             &Prompt {
                 text: "Go on".to_owned(),
@@ -1655,8 +1662,8 @@ mod tests {
             },
             ..to_agent.clone()
         });
-        let no_account = refusal(spec(RunsIn::NewAgent {
-            account: AccountId::new(9),
+        let no_profile = refusal(spec(RunsIn::NewAgent {
+            profile: ProfileId::new(9),
             folder: temp.path().to_owned(),
             if_last_run_works: LastRunWorks::Skip,
             keep: KeepRuns::All,
@@ -1682,8 +1689,8 @@ mod tests {
         assert_eq!(passed, invalid("that time has passed"));
         assert_eq!(no_day, invalid("pick at least one day of the week"));
         assert_eq!(
-            no_account,
-            Err((ErrorCode::NotFound, "no account 9".to_owned()))
+            no_profile,
+            Err((ErrorCode::NotFound, "no profile 9".to_owned()))
         );
         assert_eq!(
             no_agent,

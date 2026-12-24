@@ -1,19 +1,18 @@
-//! The daemon's control requests to Claude Code, and their answers.
+//! The daemon's requests to an agent's harness, and their answers.
 
-use claude_protocol::{
-    ContextUsage as ClaudeContextUsage, ControlRequest, InitializeResponse, McpSignInStart,
-    McpStatus, ParseError, ReloadPluginsResponse, ReloadSkillsResponse, SettingsAnswer,
-};
 use cockpit_protocol::{
-    AgentId, ErrorBody, ErrorCode, McpSignIn, ResponseBody, SetModeParams, SetModelParams,
+    AgentId, AgentOptionValue, ErrorBody, ErrorCode, ResponseBody, SetModeParams, SetModelParams,
+    SetOptionParams,
 };
 use serde_json::Value;
 
+use crate::harness::{ChosenOption, HarnessKind, HarnessRequest, PluginsReloaded, SkillsReloaded};
 use crate::hub::input::{ControlPurpose, Reply};
 use crate::hub::state::Hub;
-use crate::hub::{agents, errors};
+use crate::hub::{agents, errors, state};
 use crate::process::ControlFailure;
-use crate::transcript::words;
+use crate::store::{AgentRecord, TakenUp};
+use crate::transcript::AgentView;
 
 impl ControlPurpose {
     /// Answers the client waiting for this request, if any, with `error`.
@@ -22,6 +21,7 @@ impl ControlPurpose {
             Self::Done(reply)
             | Self::Interrupt(reply)
             | Self::SetModel { reply, .. }
+            | Self::SetOption { reply, .. }
             | Self::ContextUsage(reply)
             | Self::McpChanged(reply)
             | Self::McpSignIn(reply)
@@ -44,12 +44,12 @@ impl ControlPurpose {
 }
 
 impl Hub {
-    /// Sends a control request to an agent's `claude`. The answer comes back to
+    /// Sends a request to an agent's harness. The answer comes back to
     /// [`Hub::control_answered`].
     pub(super) fn control(
         &mut self,
         id: AgentId,
-        request: ControlRequest,
+        request: HarnessRequest,
         purpose: ControlPurpose,
     ) {
         let Some(agent) = self.agents.get(&id) else {
@@ -75,13 +75,17 @@ impl Hub {
             purpose.fail(errors::agent_not_found(id));
             return;
         };
+        let kind = agent.harness.kind();
+        let harness = &mut agent.harness;
         let view = &mut agent.view;
         let mut record_changed = false;
+        let mut past_shown = false;
         let mut refresh_mcp = false;
         let mut refresh_context = false;
         let mut rename_session = false;
         let mut refresh_effort = false;
         let mut send_queued = false;
+        let mut rests = false;
         let mut reconnect_after_sign_in = None;
         let mut arrival = None;
         match purpose {
@@ -90,67 +94,102 @@ impl Hub {
                     Ok(_) => Some(Ok(())),
                     // The exit that follows takes a moving agent back.
                     Err(ControlFailure::Exited) => None,
-                    Err(failure) => Some(Err(errors::control_failed(id, failure.clone()))),
+                    Err(failure) => Some(Err(errors::control_failed(id, kind, failure.clone()))),
                 };
-                rename_session = view.initialized();
+                rename_session = harness.opened(view);
                 refresh_effort = agent.record.effort.is_none();
-                match parse::<InitializeResponse>(result) {
-                    Ok(response) => view.set_commands(&response),
-                    Err(error) => tracing::warn!(agent = id.get(), error, "initialize failed"),
+                // The process's exit tells its own notice.
+                let exited = matches!(result, Err(ControlFailure::Exited));
+                let late = matches!(result, Err(ControlFailure::TimedOut));
+                let read = parse(result, |body| harness.read_opened(view, body));
+                past_shown = read.is_ok() && agent.record.taken_up == Some(TakenUp::ToShow);
+                if past_shown {
+                    agent.record.taken_up = Some(TakenUp::Shown);
                 }
+                if let Err(error) = read {
+                    tracing::warn!(agent = id.get(), error, "initialize failed");
+                    if harness.must_open() && !exited {
+                        view.add_notice(if late {
+                            format!("{} did not answer in time", harness.kind().name())
+                        } else {
+                            error
+                        });
+                        if let Some(process) = &agent.process {
+                            process.stop();
+                        }
+                    }
+                }
+                record_changed = agents::record_session(agent) || past_shown;
                 // Claude Code answers both before the first prompt.
                 refresh_mcp = true;
                 refresh_context = true;
             }
-            ControlPurpose::ContextRefresh => match parse::<ClaudeContextUsage>(result) {
-                Ok(usage) => {
-                    view.set_context(&usage);
+            ControlPurpose::ContextRefresh => {
+                if let Err(error) = parse(result, |body| harness.read_context(view, body)) {
+                    tracing::debug!(agent = id.get(), error, "no context usage");
                 }
-                Err(error) => tracing::debug!(agent = id.get(), error, "no context usage"),
-            },
+            }
             // An effort given to the agent meanwhile stays.
             ControlPurpose::DefaultEffort if agent.record.effort.is_some() => {}
-            ControlPurpose::DefaultEffort => match parse::<SettingsAnswer>(result) {
-                Ok(answer) => {
-                    let effort = answer.applied.effort.as_deref();
-                    view.set_default_effort(effort.and_then(words::effort_from_word));
+            ControlPurpose::DefaultEffort => {
+                match parse(result, |body| harness.kind().read_applied_settings(body)) {
+                    Ok(applied) => view.set_default_effort(applied.effort),
+                    Err(error) => {
+                        tracing::debug!(agent = id.get(), error, "no settings");
+                        view.set_default_effort(None);
+                    }
                 }
-                Err(error) => {
-                    tracing::debug!(agent = id.get(), error, "no settings");
-                    view.set_default_effort(None);
-                }
-            },
+            }
             ControlPurpose::Done(reply) => {
                 let result = result
                     .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, failure));
+                    .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
             }
             ControlPurpose::Interrupt(reply) => {
                 // When Claude Code holds no prompt, no turn reads a sent prompt the daemon missed
                 // in an echo. Releasing it lets the agent go idle.
-                let holds_none = result.as_ref().is_ok_and(|body| {
-                    body.get("still_queued")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty)
-                });
+                let holds_none = result
+                    .as_ref()
+                    .is_ok_and(|body| harness.read_holds_no_prompt(body));
                 send_queued = holds_none && view.release_unheld_prompts();
+                rests = result
+                    .as_ref()
+                    .is_ok_and(|body| harness.read_interrupted(view, body, state::now()));
                 let result = result
                     .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, failure));
+                    .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
             }
             ControlPurpose::SetModel { model, reply } => match result {
-                Ok(_) => {
+                Ok(body) => {
                     view.set_model(model.clone());
+                    harness.read_options(view, body);
                     agent.record.model = Some(model);
+                    drop_undone_choices(&mut agent.record, view);
                     record_changed = true;
                     // The model has its own default effort.
                     refresh_effort = agent.record.effort.is_none();
                     agents::respond(reply, Ok(ResponseBody::Done));
                 }
-                Err(failure) => agents::respond(reply, Err(errors::control_failed(id, failure))),
+                Err(failure) => {
+                    agents::respond(reply, Err(errors::control_failed(id, kind, failure)))
+                }
             },
+            ControlPurpose::SetOption { choice, reply } => {
+                let result = match result {
+                    Ok(body) => {
+                        view.set_option(&choice);
+                        record_choice(&mut agent.record, choice);
+                        harness.read_options(view, body);
+                        drop_undone_choices(&mut agent.record, view);
+                        record_changed = true;
+                        Ok(ResponseBody::Done)
+                    }
+                    Err(failure) => Err(errors::control_failed(id, kind, failure)),
+                };
+                agents::respond(reply, result);
+            }
             ControlPurpose::SetMode { mode, reply } => {
                 let result = match result {
                     Ok(_) => {
@@ -159,7 +198,7 @@ impl Hub {
                         record_changed = true;
                         Ok(ResponseBody::Done)
                     }
-                    Err(failure) => Err(errors::control_failed(id, failure)),
+                    Err(failure) => Err(errors::control_failed(id, kind, failure)),
                 };
                 match reply {
                     Some(reply) => agents::respond(reply, result),
@@ -171,16 +210,15 @@ impl Hub {
                 }
             }
             ControlPurpose::ContextUsage(reply) => {
-                let result = parse_for_client::<ClaudeContextUsage>(id, result)
-                    .map(|usage| ResponseBody::ContextUsage(view.set_context(&usage)));
+                let result =
+                    parse_for_client(id, kind, result, |body| harness.read_context(view, body))
+                        .map(ResponseBody::ContextUsage);
                 agents::respond(reply, result);
             }
             ControlPurpose::McpStatus(reply) => {
-                let result = parse_for_client::<McpStatus>(id, result).map(|status| {
-                    ResponseBody::McpServers {
-                        servers: view.set_mcp_status(&status),
-                    }
-                });
+                let result =
+                    parse_for_client(id, kind, result, |body| harness.read_mcp_status(view, body))
+                        .map(|servers| ResponseBody::McpServers { servers });
                 match reply {
                     Some(reply) => agents::respond(reply, result),
                     None => {
@@ -194,17 +232,20 @@ impl Hub {
                 refresh_mcp = result.is_ok();
                 let result = result
                     .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, failure));
+                    .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
             }
             ControlPurpose::McpSignIn(reply) => {
-                let result = parse_for_client::<McpSignInStart>(id, result)
-                    .map(|start| ResponseBody::McpSignIn(sign_in_of(start)));
+                let result =
+                    parse_for_client(id, kind, result, |body| harness.read_mcp_sign_in(body))
+                        .map(ResponseBody::McpSignIn);
                 agents::respond(reply, result);
             }
             ControlPurpose::McpSignInFinished { server, reply } => match result {
                 Ok(_) => reconnect_after_sign_in = Some((server, reply)),
-                Err(failure) => agents::respond(reply, Err(errors::control_failed(id, failure))),
+                Err(failure) => {
+                    agents::respond(reply, Err(errors::control_failed(id, kind, failure)))
+                }
             },
             ControlPurpose::McpSignInReconnect(reply) => {
                 if let Err(failure) = result {
@@ -214,22 +255,22 @@ impl Hub {
                 agents::respond(reply, Ok(ResponseBody::Done));
             }
             ControlPurpose::ReloadSkills { reply, before } => {
-                let result = parse_for_client::<ReloadSkillsResponse>(id, result).map(|answer| {
-                    let changes = view.reload_skills(&answer, &before);
-                    ResponseBody::SkillsReloaded {
-                        skills: count(view.skill_count()),
-                        changes,
-                    }
+                let result = parse_for_client(id, kind, result, |body| {
+                    harness.read_skills_reload(view, body, &before)
+                })
+                .map(|SkillsReloaded { skills, changes }| {
+                    ResponseBody::SkillsReloaded { skills, changes }
                 });
                 agents::respond(reply, result);
             }
             ControlPurpose::ReloadPlugins { reply, before } => {
-                let result = parse_for_client::<ReloadPluginsResponse>(id, result).map(|answer| {
-                    ResponseBody::PluginsReloaded {
-                        plugins: count(answer.plugins.len()),
-                        errors: answer.error_count,
-                        changes: view.reload_plugins(&answer, &before),
-                    }
+                let result = parse_for_client(id, kind, result, |body| {
+                    harness.read_plugins_reload(view, body, &before)
+                })
+                .map(|reloaded: PluginsReloaded| ResponseBody::PluginsReloaded {
+                    plugins: reloaded.plugins,
+                    errors: reloaded.errors,
+                    changes: reloaded.changes,
                 });
                 agents::respond(reply, result);
             }
@@ -244,14 +285,20 @@ impl Hub {
         if let Some((server, reply)) = reconnect_after_sign_in {
             self.control(
                 id,
-                ControlRequest::McpReconnect {
-                    server_name: server,
-                },
+                HarnessRequest::McpReconnect { server },
                 ControlPurpose::McpSignInReconnect(reply),
             );
         }
         if send_queued {
             self.send_next_queued(id);
+        }
+        if rests {
+            self.send_queued_to_idle(id);
+        }
+        if past_shown {
+            // Its log has the past before the record says so: a daemon that dies between the two
+            // asks for it again.
+            self.publish(id);
         }
         if record_changed {
             self.save_agents();
@@ -262,29 +309,29 @@ impl Hub {
         if refresh_effort {
             self.control(
                 id,
-                ControlRequest::GetSettings,
+                HarnessRequest::AppliedSettings,
                 ControlPurpose::DefaultEffort,
             );
         }
         if refresh_mcp {
             self.control(
                 id,
-                ControlRequest::McpStatus,
+                HarnessRequest::McpStatus,
                 ControlPurpose::McpStatus(None),
             );
         }
         if refresh_context {
             self.control(
                 id,
-                ControlRequest::GetContextUsage,
+                HarnessRequest::ContextUsage,
                 ControlPurpose::ContextRefresh,
             );
         }
         self.publish(id);
     }
 
-    /// Asks the running `claude`, or records the model for the next start. While `claude` starts,
-    /// the request fails as other control requests do: the start has the model it had.
+    /// Asks the running harness, or records the model for the next start. While its process starts,
+    /// the request fails as other requests do: the start has the model it had.
     pub(super) fn set_model(&mut self, params: SetModelParams, reply: Reply) {
         if let Err(error) = agents::check_model(&params.model) {
             agents::respond(reply, Err(error));
@@ -296,9 +343,7 @@ impl Hub {
             return;
         };
         if agent.process.is_some() || agent.starting {
-            let request = ControlRequest::SetModel {
-                model: Some(params.model.clone()),
-            };
+            let request = HarnessRequest::SetModel(params.model.clone());
             let purpose = ControlPurpose::SetModel {
                 model: params.model,
                 reply,
@@ -317,8 +362,8 @@ impl Hub {
         agents::respond(reply, Ok(ResponseBody::Done));
     }
 
-    /// Asks the running `claude`, or records the mode for the next start. While `claude` starts,
-    /// the request fails as other control requests do.
+    /// Asks the running harness, or records the mode for the next start. While its process starts,
+    /// the request fails as other requests do.
     pub(super) fn set_mode(&mut self, params: SetModeParams, reply: Reply) {
         let id = params.agent;
         let Some(agent) = self.agents.get_mut(&id) else {
@@ -326,9 +371,7 @@ impl Hub {
             return;
         };
         if agent.process.is_some() || agent.starting {
-            let request = ControlRequest::SetPermissionMode {
-                mode: words::mode_to_claude(params.mode),
-            };
+            let request = HarnessRequest::SetMode(params.mode);
             let purpose = ControlPurpose::SetMode {
                 mode: params.mode,
                 reply: Some(reply),
@@ -336,39 +379,99 @@ impl Hub {
             self.control(id, request, purpose);
             return;
         }
+        let harness = agent.harness.kind();
+        if !harness.has_mode(params.mode) {
+            return agents::respond(reply, Err(errors::no_mode(harness, params.mode)));
+        }
         agent.view.set_mode(params.mode);
         agent.record.mode = Some(params.mode);
         self.save_agents();
         self.publish(id);
         agents::respond(reply, Ok(ResponseBody::Done));
     }
-}
 
-fn sign_in_of(start: McpSignInStart) -> McpSignIn {
-    match start {
-        McpSignInStart::NotNeeded => McpSignIn::NotNeeded,
-        McpSignInStart::InBrowser { url } => McpSignIn::InBrowser { url },
-        McpSignInStart::Callback { url, port } => McpSignIn::Callback { url, port },
+    /// Asks the running program, or records the choice for the next start. The option that chooses
+    /// the model is [`Hub::set_model`], so that an agent has one model. While its process
+    /// starts, the request fails as other requests do.
+    pub(super) fn set_option(&mut self, params: SetOptionParams, reply: Reply) {
+        let id = params.agent;
+        let Some(agent) = self.agents.get_mut(&id) else {
+            agents::respond(reply, Err(errors::agent_not_found(id)));
+            return;
+        };
+        let mut options = agent.view.details().options.iter();
+        let Some(option) = options.find(|option| option.id == params.option) else {
+            let error = format!(
+                "agent {} has no option {:?}",
+                id.get(),
+                params.option.as_str()
+            );
+            return agents::respond(reply, Err(errors::invalid(error)));
+        };
+        if !option.takes(&params.value) {
+            let error = format!("the option {} does not take this value", option.name);
+            return agents::respond(reply, Err(errors::invalid(error)));
+        }
+        if let AgentOptionValue::Choice(model) = &params.value
+            && agent.view.is_model_option(&params.option)
+        {
+            let model = model.clone();
+            return self.set_model(SetModelParams { agent: id, model }, reply);
+        }
+        let choice = ChosenOption {
+            option: params.option,
+            value: params.value,
+        };
+        if agent.process.is_some() || agent.starting {
+            let request = HarnessRequest::SetOption(choice.clone());
+            self.control(id, request, ControlPurpose::SetOption { choice, reply });
+            return;
+        }
+        agent.view.set_option(&choice);
+        record_choice(&mut agent.record, choice);
+        self.save_agents();
+        self.publish(id);
+        agents::respond(reply, Ok(ResponseBody::Done));
     }
 }
 
+/// Keeps `choice` for the next starts.
+fn record_choice(record: &mut AgentRecord, choice: ChosenOption) {
+    record
+        .options
+        .retain(|earlier| earlier.option != choice.option);
+    record.options.push(choice);
+}
+
+/// Forgets what the program put back with a later change, as another model can: the next start
+/// then has the options the user last saw.
+fn drop_undone_choices(record: &mut AgentRecord, view: &AgentView) {
+    let shown = &view.details().options;
+    record.options.retain(|kept| {
+        shown
+            .iter()
+            .any(|option| option.id == kept.option && option.current == kept.value)
+    });
+}
+
 /// Reads an answer's body, or says why there is none.
-fn parse<T>(result: Result<Value, ControlFailure>) -> Result<T, String>
-where
-    T: for<'body> TryFrom<&'body Value, Error = ParseError>,
-{
-    let body = result.map_err(|failure| format!("{failure:?}"))?;
-    T::try_from(&body).map_err(|error| error.to_string())
+fn parse<T>(
+    result: Result<Value, ControlFailure>,
+    read: impl FnOnce(&Value) -> Result<T, String>,
+) -> Result<T, String> {
+    let body = result.map_err(|failure| match failure {
+        ControlFailure::Refused(error) => error,
+        ControlFailure::TimedOut | ControlFailure::Exited => format!("{failure:?}"),
+    })?;
+    read(&body)
 }
 
-fn count(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
-
-fn parse_for_client<T>(id: AgentId, result: Result<Value, ControlFailure>) -> Result<T, ErrorBody>
-where
-    T: for<'body> TryFrom<&'body Value, Error = ParseError>,
-{
-    let body = result.map_err(|failure| errors::control_failed(id, failure))?;
-    T::try_from(&body).map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, error.to_string()))
+fn parse_for_client<T>(
+    id: AgentId,
+    kind: HarnessKind,
+    result: Result<Value, ControlFailure>,
+    read: impl FnOnce(&Value) -> Result<T, String>,
+) -> Result<T, ErrorBody> {
+    let body = result.map_err(|failure| errors::control_failed(id, kind, failure))?;
+    read(&body).map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, error))
 }

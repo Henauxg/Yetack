@@ -8,12 +8,15 @@
 use std::time::Duration;
 
 use cockpit_app::keymap::{Command, Keymap};
-use cockpit_app::prefs::{AccountColor, NotificationLevel};
+use cockpit_app::prefs::{NotificationLevel, ProfileColor};
 use cockpit_app::state::actions::Direction;
+use cockpit_app::state::git::{MenuBranch, MenuGit};
 use cockpit_app::state::menu_keys::{self, MenuKey};
+use cockpit_app::state::product::Product;
+use cockpit_app::state::stop_session::{self, STOP};
 use cockpit_app::state::{
-    AgentEntry, AppState, Loadable, Popover, RelocateAction, actions, file_tree, git,
-    notification_levels, projects, relocate, settings, stop_session, to_handle, unread,
+    AgentEntry, AppState, Popover, RelocateAction, actions, file_tree, git, notification_levels,
+    projects, relocate, settings, to_handle, unread,
 };
 use cockpit_protocol::{AgentId, Mark};
 use dioxus::prelude::*;
@@ -202,7 +205,7 @@ fn project_choices(state: &AppState, entry: &AgentEntry) -> Vec<ProjectChoice> {
             let look = projects::look(state, &key);
             ProjectChoice {
                 name: look.name,
-                color: look.color.map(AccountColor::css),
+                color: look.color.map(ProfileColor::css),
                 temporary: look.temporary,
                 chosen: key == current,
             }
@@ -220,6 +223,7 @@ struct RowMenuShown {
     /// The mark the menu's mark row gives, as the shortcut would.
     next_mark: Mark,
     unread: bool,
+    program: Product,
     /// The agent's project, and the ones it can move to.
     project: String,
     projects: Vec<ProjectChoice>,
@@ -227,30 +231,41 @@ struct RowMenuShown {
     notifications: Option<NotificationLevel>,
     /// The app's level, which "Like the app" gives.
     app_notifications: NotificationLevel,
+    /// The agent's program can fork a conversation, and move one: the menu has a row for each.
+    forks: bool,
+    moves: bool,
     /// Why the fork or the move cannot run now.
     fork_blocked: Option<&'static str>,
     move_blocked: Option<&'static str>,
     /// Why the session cannot stop: it ended.
     stop_blocked: Option<&'static str>,
-    git: RowGit,
+    git: MenuGit,
 }
 
-/// The agent's branch, as the menu's Git row shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RowGit {
-    Reading,
-    Outside,
-    /// The daemon answered with an error, as one older than the git requests does: the menu has
-    /// no Git row, as before.
-    Unavailable,
-    Branch {
-        branch: String,
-        words: String,
-        /// On a branch, not on a detached HEAD.
-        named: bool,
-        uncommitted: bool,
-        on_github: bool,
-    },
+impl RowMenuShown {
+    /// The menu of `agent`'s row, at a place in the window.
+    fn of(state: &AppState, agent: AgentId, x: i32, y: i32) -> Option<Self> {
+        let entry = state.agents.get(&agent)?;
+        Some(Self {
+            agent,
+            x,
+            y,
+            mark: entry.summary.mark,
+            next_mark: to_handle::next(entry.summary.mark, state.prefs.sidebar.first_mark),
+            unread: state.is_unread(agent),
+            program: Product::of_summary(state, &entry.summary),
+            project: projects::look(state, &projects::project_of(state, entry)).name,
+            projects: project_choices(state, entry),
+            notifications: notification_levels::agent_override(state, agent),
+            app_notifications: notification_levels::app_level(state),
+            forks: relocate::offered(state, agent, RelocateAction::Fork),
+            moves: relocate::offered(state, agent, RelocateAction::Move),
+            fork_blocked: relocate::blocked(state, agent, RelocateAction::Fork),
+            move_blocked: relocate::blocked(state, agent, RelocateAction::Move),
+            stop_blocked: stop_session::blocked(&entry.summary),
+            git: MenuGit::of(entry),
+        })
+    }
 }
 
 impl RowMenuShown {
@@ -274,29 +289,19 @@ impl RowMenuShown {
                 })
                 .collect(),
             Submenu::Git => {
-                let (branch, uncommitted, on_github) = match &self.git {
-                    RowGit::Branch {
-                        named,
-                        uncommitted,
-                        on_github,
-                        ..
-                    } => (*named, *uncommitted, *on_github),
-                    RowGit::Reading | RowGit::Outside | RowGit::Unavailable => {
-                        (false, false, false)
-                    }
-                };
+                let branch = self.git.branch();
                 vec![
                     SubRow {
                         pick: Pick::CopyBranch,
-                        enabled: branch,
+                        enabled: branch.is_some_and(|branch| branch.name.is_some()),
                     },
                     SubRow {
                         pick: Pick::ShowUncommitted,
-                        enabled: uncommitted,
+                        enabled: branch.is_some_and(|branch| branch.uncommitted.is_some()),
                     },
                     SubRow {
                         pick: Pick::OpenBranch,
-                        enabled: on_github,
+                        enabled: branch.is_some_and(|branch| branch.github.is_some()),
                     },
                 ]
             }
@@ -319,17 +324,31 @@ impl RowMenuShown {
         }
     }
 
-    /// What the row does when picked, unless it cannot run now.
-    fn pick(&self, item: Item) -> Option<Pick> {
-        item.pick().filter(|_| self.blocked(item).is_none())
+    /// Whether the menu has the row.
+    fn has(&self, item: Item) -> bool {
+        match item {
+            Item::Git => self.git != MenuGit::Unavailable,
+            Item::Fork => self.forks,
+            Item::Move => self.moves,
+            Item::Mark
+            | Item::Unread
+            | Item::Rename
+            | Item::Project
+            | Item::Notifications
+            | Item::Stop
+            | Item::Close => true,
+        }
     }
 
-    /// The menu's rows the arrows reach: all but a Git row the menu does not show, and those that
-    /// cannot run.
+    /// What the row does when picked, unless the menu has none or it cannot run now.
+    fn pick(&self, item: Item) -> Option<Pick> {
+        item.pick()
+            .filter(|_| self.has(item) && self.blocked(item).is_none())
+    }
+
+    /// The menu's rows the arrows reach: those the menu has, but for those that cannot run.
     fn items_shown(&self) -> [bool; ITEMS.len()] {
-        ITEMS.map(|item| {
-            (item != Item::Git || self.git != RowGit::Unavailable) && self.blocked(item).is_none()
-        })
+        ITEMS.map(|item| self.has(item) && self.blocked(item).is_none())
     }
 }
 
@@ -467,7 +486,7 @@ fn enabled(rows: &[SubRow]) -> Vec<bool> {
 }
 
 /// The tooltip of a row whose action also has a shortcut outside the menu.
-fn shortcut_title(item: Item, keys: &Keymap) -> String {
+fn shortcut_title(item: Item, program: Product, keys: &Keymap) -> String {
     let command = match item {
         Item::Mark => Command::MarkToHandle,
         Item::Rename => Command::Rename,
@@ -476,11 +495,13 @@ fn shortcut_title(item: Item, keys: &Keymap) -> String {
             return "A new agent carries on this conversation, here or elsewhere".to_owned();
         }
         Item::Move => {
-            return "This conversation goes to another machine, account or folder".to_owned();
+            return "This conversation goes to another machine, profile or folder".to_owned();
         }
         Item::Stop => {
-            return "Its claude ends, with the commands it started. Resume brings it back"
-                .to_owned();
+            return format!(
+                "Its {} ends, with the commands it started. Resume brings it back",
+                program.process()
+            );
         }
         Item::Unread | Item::Project | Item::Notifications | Item::Git => {
             return String::new();
@@ -497,25 +518,7 @@ pub fn RowMenu() -> Element {
     let open = {
         let state = cockpit.state.read();
         match state.ui.popover {
-            Some(Popover::RowMenu { agent, x, y }) => {
-                state.agents.get(&agent).map(|entry| RowMenuShown {
-                    agent,
-                    x,
-                    y,
-                    mark: entry.summary.mark,
-                    next_mark: to_handle::next(entry.summary.mark, state.prefs.sidebar.first_mark),
-                    unread: state.is_unread(agent),
-                    project: projects::look(&state, &projects::project_of(&state, entry)).name,
-                    projects: project_choices(&state, entry),
-                    notifications: notification_levels::agent_override(&state, agent),
-                    app_notifications: notification_levels::app_level(&state),
-                    fork_blocked: relocate::blocked(&state, agent, RelocateAction::Fork),
-                    move_blocked: relocate::blocked(&state, agent, RelocateAction::Move),
-                    stop_blocked: (!stop_session::can_stop(&entry.summary))
-                        .then_some("Its session has ended: Resume starts it again"),
-                    git: row_git(entry),
-                })
-            }
+            Some(Popover::RowMenu { agent, x, y }) => RowMenuShown::of(&state, agent, x, y),
             _ => None,
         }
     };
@@ -555,6 +558,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         mark,
         next_mark,
         unread,
+        program,
         ref project,
         ref projects,
         notifications,
@@ -622,7 +626,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         let blocked = shown_for_rows.blocked(item);
         let title = match blocked {
             Some(reason) => reason.to_owned(),
-            None => shortcut_title(item, &keys),
+            None => shortcut_title(item, program, &keys),
         };
         rsx! {
             button {
@@ -742,11 +746,12 @@ fn MenuBody(shown: RowMenuShown) -> Element {
         }
     };
     let git_value = match &git {
-        RowGit::Reading => "…".to_owned(),
-        RowGit::Outside | RowGit::Unavailable => "none".to_owned(),
-        RowGit::Branch { branch, .. } => branch.clone(),
+        MenuGit::Reading => "…".to_owned(),
+        MenuGit::Outside | MenuGit::Unavailable => "none".to_owned(),
+        MenuGit::Branch(branch) => branch.branch.clone(),
     };
-    let git_shown = git != RowGit::Unavailable;
+    let git_shown = shown.has(Item::Git);
+    let (has_fork, has_move) = (shown.has(Item::Fork), shown.has(Item::Move));
     let git_rows = shown.rows(Submenu::Git);
     let git_row = move |index: usize, pick: Pick, label: &'static str| {
         let enabled = git_rows.get(index).is_some_and(|row| row.enabled);
@@ -783,8 +788,8 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                     act(pick);
                 }
             },
-            {action_row(Item::Mark, mark_action_label(mark, next_mark), "")}
-            {action_row(Item::Unread, if unread { "Mark as read" } else { "Mark as unread" }, "")}
+            {action_row(Item::Mark, to_handle::action_label(mark, next_mark), "")}
+            {action_row(Item::Unread, unread::action_label(unread), "")}
             {action_row(Item::Rename, "Rename", "")}
             div { class: "menu-divider" }
             div { class: "submenu-anchor",
@@ -834,7 +839,7 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                             class: "popover menu submenu",
                             role: "menu",
                             aria_label: "Git",
-                            if let RowGit::Branch { words, .. } = &git {
+                            if let MenuGit::Branch(MenuBranch { words, .. }) = &git {
                                 span { class: "menu-folder menu-git", title: "{words}", "{words}" }
                                 div { class: "menu-divider" }
                             }
@@ -845,24 +850,19 @@ fn MenuBody(shown: RowMenuShown) -> Element {
                     }
                 }
             }
+            if has_fork || has_move {
+                div { class: "menu-divider" }
+            }
+            if has_fork {
+                {action_row(Item::Fork, "Fork to…", "")}
+            }
+            if has_move {
+                {action_row(Item::Move, "Move to…", "")}
+            }
             div { class: "menu-divider" }
-            {action_row(Item::Fork, "Fork to…", "")}
-            {action_row(Item::Move, "Move to…", "")}
-            div { class: "menu-divider" }
-            {action_row(Item::Stop, "Stop the session", "")}
+            {action_row(Item::Stop, STOP, "")}
             {action_row(Item::Close, "Close", " danger")}
         }
-    }
-}
-
-/// The mark row's label, from the agent's mark and the one the row gives.
-fn mark_action_label(mark: Mark, next: Mark) -> &'static str {
-    match (mark, next) {
-        (_, Mark::Unmarked) => "Done handling",
-        (Mark::Unmarked, Mark::ToHandleKept) => "Mark to handle",
-        (Mark::Unmarked, Mark::ToHandle) => "Mark to handle until a message",
-        (_, Mark::ToHandleKept) => "Keep the mark after a message",
-        (_, Mark::ToHandle) => "Clear the mark at the next message",
     }
 }
 
@@ -925,50 +925,13 @@ fn run(cockpit: Cockpit, agent: AgentId, next_mark: Mark, unread: bool, pick: Pi
     }
 }
 
-/// The agent's branch for the Git row: reading while the daemon has not said.
-fn row_git(entry: &AgentEntry) -> RowGit {
-    match (git::branch_summary(entry), &entry.git.status.value) {
-        (Some(summary), _) => RowGit::Branch {
-            named: summary.checkout.branch.name.is_some(),
-            uncommitted: !summary.checkout.files.is_empty(),
-            on_github: summary.github.is_some(),
-            branch: summary.branch,
-            words: summary.words,
-        },
-        (None, Loadable::NotRequested | Loadable::Loading) => RowGit::Reading,
-        (None, Loadable::Loaded(_)) => RowGit::Outside,
-        (None, Loadable::Failed(_)) => RowGit::Unavailable,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::Loadable;
+    use cockpit_app::state::fixtures::{acp_state, summary};
+    use cockpit_protocol::AgentStatus;
+
     use super::*;
-
-    #[test]
-    fn the_mark_row_says_what_its_pick_does() {
-        let labels: Vec<&str> = [
-            (Mark::Unmarked, Mark::ToHandleKept),
-            (Mark::Unmarked, Mark::ToHandle),
-            (Mark::ToHandle, Mark::ToHandleKept),
-            (Mark::ToHandleKept, Mark::ToHandle),
-            (Mark::ToHandleKept, Mark::Unmarked),
-        ]
-        .into_iter()
-        .map(|(mark, next)| mark_action_label(mark, next))
-        .collect();
-
-        assert_eq!(
-            labels,
-            [
-                "Mark to handle",
-                "Mark to handle until a message",
-                "Keep the mark after a message",
-                "Clear the mark at the next message",
-                "Done handling",
-            ]
-        );
-    }
 
     fn shown() -> RowMenuShown {
         RowMenuShown {
@@ -978,20 +941,23 @@ mod tests {
             mark: Mark::Unmarked,
             next_mark: Mark::ToHandleKept,
             unread: false,
+            program: Product::ClaudeCode,
             project: "billing".to_owned(),
             projects: Vec::new(),
             notifications: None,
             app_notifications: NotificationLevel::All,
+            forks: true,
+            moves: true,
             fork_blocked: None,
             move_blocked: None,
             stop_blocked: None,
-            git: RowGit::Branch {
+            git: MenuGit::Branch(MenuBranch {
                 branch: "fix/columns".to_owned(),
                 words: "fix/columns · 2 to push".to_owned(),
-                named: true,
-                uncommitted: false,
-                on_github: true,
-            },
+                name: Some("fix/columns".to_owned()),
+                uncommitted: None,
+                github: Some("https://github.com/acme/app/tree/fix/columns".to_owned()),
+            }),
         }
     }
 
@@ -1014,7 +980,7 @@ mod tests {
         );
         let rows = enabled(&shown.rows(Submenu::Git));
         let outside = RowMenuShown {
-            git: RowGit::Outside,
+            git: MenuGit::Outside,
             ..shown
         };
 
@@ -1060,7 +1026,7 @@ mod tests {
         let mut entry = checkout_entry(Some("main"));
         entry.git.status.value = Loadable::Failed("unknown method `agent.git_status`".to_owned());
         let shown = RowMenuShown {
-            git: row_git(&entry),
+            git: MenuGit::of(&entry),
             ..shown()
         };
 
@@ -1075,9 +1041,26 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_cannot_fork_or_move_has_neither_row_nor_key() {
+        let shown = RowMenuShown {
+            forks: false,
+            moves: false,
+            ..shown()
+        };
+
+        let up = [const { MenuKey::Up }; 3];
+        let (cursor, _) = press(Cursor::default(), &up, &shown);
+        let (_, fork) = press(Cursor::default(), &[MenuKey::Char('f')], &shown);
+        let (_, moved) = press(Cursor::default(), &[MenuKey::Char('m')], &shown);
+
+        assert_eq!(cursor.item, Some(Item::Git.index()), "the arrows skip them");
+        assert_eq!((fork, moved), (None, None));
+    }
+
+    #[test]
     fn a_detached_head_has_no_branch_name_to_copy() {
         let shown = RowMenuShown {
-            git: row_git(&checkout_entry(None)),
+            git: MenuGit::of(&checkout_entry(None)),
             ..shown()
         };
 
@@ -1284,5 +1267,17 @@ mod tests {
         assert_eq!(on_move.sub, Some(1));
         assert_eq!(on_blocked_fork.sub, None);
         assert_eq!(crossing.followed().open, None);
+    }
+
+    #[test]
+    fn the_stop_of_an_acp_agent_names_its_program() {
+        let title = |command: &str| {
+            let state = acp_state(command, vec![summary(1, AgentStatus::Idle)]);
+            let shown = RowMenuShown::of(&state, AgentId::new(1), 0, 0).unwrap();
+            shortcut_title(Item::Stop, shown.program, &Keymap::default())
+        };
+
+        assert!(title("opencode acp").starts_with("Its opencode ends,"));
+        assert!(title("my-agent acp").starts_with("Its program ends,"));
     }
 }

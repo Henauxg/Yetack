@@ -1,5 +1,5 @@
-//! The "Resume a session" tab's requests beyond `sessions.list`: a search in the text of an
-//! account's sessions (`sessions.search`), a session by its id (`sessions.lookup`), and the
+//! The "Resume a session" tab's requests beyond `sessions.list`: a search in the text of a
+//! profile's sessions (`sessions.search`), a session by its id (`sessions.lookup`), and the
 //! sessions older than those listed (`sessions.older`).
 //!
 //! A search sends its progress to the client that asked, and to no other, as
@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::ids::{AccountId, ClaudeSessionId};
+use crate::ids::{ProfileId, SessionId};
 use crate::response::PastSession;
 use crate::time::Timestamp;
 
@@ -56,8 +56,8 @@ pub enum SearchScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSearchParams {
     pub search: SessionSearchId,
-    /// The account whose sessions are searched: all of them, newest first.
-    pub account: AccountId,
+    /// The profile whose sessions are searched: all of them, newest first.
+    pub profile: ProfileId,
     /// Matched without regard to case, once trimmed and with its whitespace collapsed. The daemon
     /// refuses one shorter than [`MIN_SEARCH_QUERY_CHARS`] or longer than
     /// [`MAX_SEARCH_QUERY_CHARS`].
@@ -70,7 +70,7 @@ pub struct SessionSearchParams {
 #[serde(rename_all = "snake_case")]
 pub enum Speaker {
     User,
-    Claude,
+    Agent,
 }
 
 /// The part of a message around a match, on one line: its whitespace collapsed, cut around the
@@ -97,7 +97,7 @@ pub struct SessionSearchProgress {
     pub search: SessionSearchId,
     /// The sessions read so far.
     pub searched: u32,
-    /// The account's sessions.
+    /// The profile's sessions.
     pub total: u32,
     /// The matches found since the last progress, newest session first.
     pub found: Vec<SessionMatch>,
@@ -131,7 +131,7 @@ pub enum SearchOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionLookupParams {
     /// The daemon refuses an id that is not a UUID.
-    pub session: ClaudeSessionId,
+    pub session: SessionId,
 }
 
 /// Where a list of sessions stops: its oldest session. The sessions go newest first, by their
@@ -139,22 +139,22 @@ pub struct SessionLookupParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCursor {
     pub last_activity: Timestamp,
-    pub id: ClaudeSessionId,
+    pub id: SessionId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionsOlderParams {
-    pub account: AccountId,
-    /// The sessions come after this one. `None` starts from the account's newest session.
+    pub profile: ProfileId,
+    /// The sessions come after this one. `None` starts from the profile's newest session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<SessionCursor>,
 }
 
-/// How many sessions an account has: every session file of its folder, each copy of a session
+/// How many sessions a profile has: every session file of its folder, each copy of a session
 /// counted once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionCount {
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub sessions: u32,
 }
 

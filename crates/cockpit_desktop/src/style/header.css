@@ -1,0 +1,820 @@
+/* Center pane. */
+
+.center {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+/* A query container: the header shrinks its chips by its own width. Containment makes it a
+   stacking context, so it sits above the backdrop that closes its popovers. */
+.center-header {
+  position: relative;
+  z-index: 6;
+  container-type: inline-size;
+  container-name: header;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 8px 14px 8px 20px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.header-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* A click on the title renames the agent. The title gives way first down to 12em, then the status
+   and the profile tag do. */
+.header-title h1 {
+  flex: 1 1 12em;
+  margin: 0;
+  min-width: 0;
+  max-width: max-content;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+}
+
+/* The pencil shows on the title line under the pointer, and on keyboard focus. */
+.rename-button {
+  margin-left: -4px;
+  opacity: 0;
+}
+
+.title-line:hover .rename-button,
+.rename-button:focus-visible,
+.rename-button.active {
+  opacity: 1;
+}
+
+/* A click on the title's emoji opens the emoji picker. */
+.title-emoji {
+  cursor: pointer;
+}
+
+.header-title {
+  position: relative;
+}
+
+/* The selected agent's notification level, when it is not "All". A click opens its choices. */
+.tag-anchor {
+  position: relative;
+  display: inline-flex;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.presence.leaving > .tag-anchor {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.notification-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.notification-tag:hover,
+.notification-tag.open {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Under the title: the grid of emoji, then "No emoji". Rust sets the grid's columns. */
+.emoji-picker {
+  left: 0;
+  top: calc(100% + 6px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  transform-origin: top left;
+}
+
+.emoji-grid {
+  display: grid;
+  gap: 2px;
+}
+
+.emoji-choice {
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 19px;
+  line-height: 1;
+}
+
+.emoji-none {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.emoji-choice:hover,
+.emoji-choice:focus-visible,
+.emoji-none:hover,
+.emoji-none:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.emoji-choice.chosen,
+.emoji-none.chosen {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.title-field {
+  flex: 0 1 360px;
+  min-width: 0;
+  margin: -2px 0;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(45, 212, 191, 0.55);
+  background: var(--bg);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+  font-size: 15px;
+  font-weight: 600;
+  outline: none;
+}
+
+.status-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--status-bg);
+  color: var(--status);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.status-pill .status-dot {
+  width: 7px;
+  height: 7px;
+}
+
+/* Below the title's 12em, the status and the profile tag shrink before the title does: the pill
+   down to its dot, the tag down to a letter. */
+.title-line > .status-pill,
+.title-line > .acct-tag {
+  flex: 0 1000 auto;
+}
+
+/* The notification override tag shrinks too, down to its bell. Its menu opens inside `.tag-anchor`,
+   so the button cuts, not the anchor. Like the status's label, a text with no room for a letter
+   and "…" wraps to a second line, which the button hides. */
+.title-line .tag-anchor {
+  flex: 0 1000 auto;
+  min-width: 30px;
+}
+
+.title-line .notification-tag {
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.title-line .notification-tag > :first-child {
+  margin: 4px 0;
+}
+
+.notification-tag-text {
+  flex: 1 1 0;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A label with no room for a letter and "…" wraps to a second line, which the pill hides: a cut
+   letter would show as a mark beside the dot. */
+.title-line > .status-pill {
+  flex-wrap: wrap;
+  justify-content: center;
+  height: 22px;
+  min-width: 23px;
+  overflow: hidden;
+}
+
+.title-line > .status-pill > .status-dot {
+  margin: 7.5px 0;
+}
+
+.title-line .pill-label {
+  flex: 1 1 0;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-folder {
+  font-size: 11.5px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* After the folder, which keeps its room: the line cuts the note first. */
+.untested-note {
+  color: var(--muted);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.untested-note.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.chip-anchor {
+  position: relative;
+  flex: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0;
+  background: #232323;
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.chip.open {
+  background: var(--line-divider);
+}
+
+.chip-full {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chip-full.mono {
+  font-size: 12px;
+  gap: 4px;
+}
+
+.chip-key {
+  color: var(--dim);
+}
+
+.chip-separator {
+  width: 1px;
+  height: 14px;
+  background: #3e3e3e;
+}
+
+.chip-compact {
+  display: none;
+}
+
+.chip-count {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+}
+
+@container header (max-width: 620px) {
+  .chip-full,
+  .pill-label {
+    display: none;
+  }
+
+  .chip-compact {
+    display: inline-flex;
+  }
+
+  .chip {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .status-pill {
+    padding: 0;
+    background: transparent;
+  }
+
+  /* The pill is its dot alone: no room kept for the label. */
+  .title-line > .status-pill {
+    flex: none;
+    min-width: 0;
+  }
+}
+
+.usage-card {
+  right: 0;
+  top: calc(100% + 6px);
+  width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+
+.card-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.section-title {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.card-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-divider {
+  height: 1px;
+  background: var(--line-divider);
+}
+
+.bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-divider);
+}
+
+.bar.small {
+  height: 4px;
+  border-radius: 2px;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--text-soft);
+}
+
+.bar-fill.accent {
+  background: var(--teal);
+}
+
+.bar-fill.warning {
+  background: var(--amber);
+}
+
+.bar-fill.rejected {
+  background: var(--red);
+}
+
+.bar-fill.done {
+  background: var(--green);
+}
+
+/* The machine's load: the header's chip and its card. A value or a bar is teal, amber from 75 %
+   of the server's cores and red from 95 % (state/machine_load.rs). */
+.load-value.load-busy {
+  color: var(--amber);
+}
+
+.load-value.load-saturated {
+  color: var(--red);
+}
+
+.load-value.load-unknown {
+  color: var(--dim);
+}
+
+.bar-fill.load-normal {
+  background: var(--teal);
+}
+
+.bar-fill.load-busy {
+  background: var(--amber);
+}
+
+.bar-fill.load-saturated {
+  background: var(--red);
+}
+
+.load-card {
+  right: 0;
+  top: calc(100% + 6px);
+  width: 520px;
+  /* A short window scrolls the card, whose stop buttons stay in reach. */
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.load-line {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 128px;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.load-label {
+  color: var(--muted);
+}
+
+.load-figure {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.load-line .load-figure {
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.load-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* An agent's line, the folded idle agents, and everything else: its name, its turn, its share of
+   the server's cores, then its cores and its memory. */
+.load-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 78px 64px 72px 60px;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.load-row .load-figure {
+  color: var(--muted);
+}
+
+.load-agent:hover {
+  background: var(--hover);
+}
+
+.load-agent:active {
+  background: var(--pressed);
+}
+
+/* The idle list's scroll cuts a focus ring drawn outside a row. */
+.load-agent:focus-visible {
+  outline-offset: -2px;
+}
+
+/* An agent's line and its detail, and the idle line and its list, sit in the card's list as its
+   other rows do. */
+.load-agent-group,
+.load-idle-group {
+  display: contents;
+}
+
+/* A chevron opens the line: the idle agents' list, or the selected agent's detail. It turns down
+   while open. */
+.load-agent-title,
+.load-idle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.load-chevron {
+  display: inline-flex;
+  transition: transform var(--motion-out) var(--ease-in);
+}
+
+.load-agent.open .load-chevron,
+.load-idle.open .load-chevron {
+  transform: rotate(90deg);
+  transition: transform var(--motion-in) var(--ease-out);
+}
+
+/* The list folds open and shut by its height, so the card's next sections move with it. */
+.load-idle-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.load-idle-fold.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.load-idle-fold.instant {
+  animation: none;
+}
+
+/* The rows reach past the list's sides, as the card's other rows do: the clip reaches as far,
+   so that it cuts neither them nor the list's scrollbar. */
+.load-idle-clip {
+  min-height: 0;
+  margin: 0 -6px;
+  overflow: hidden;
+}
+
+/* About 8 agents show, the others scroll. */
+.load-idle-list {
+  max-height: 216px;
+  padding: 0 6px 0 22px;
+}
+
+.load-row-title,
+.load-command-line {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.load-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 60px 26px;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.load-command .load-figure {
+  color: var(--muted);
+}
+
+.load-command-line {
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.load-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* An agent's turn. An idle agent whose claude keeps using CPU shows in amber, outlined; an agent
+   that waits for you is filled with amber, as in the sidebar. */
+.load-pill {
+  justify-self: start;
+  padding: 1px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.load-pill.working {
+  border-color: rgba(45, 212, 191, 0.45);
+  color: var(--teal);
+}
+
+.load-pill.needs-you {
+  border-color: transparent;
+  background: rgba(245, 165, 36, 0.14);
+  color: var(--amber);
+}
+
+.load-pill.busy-idle {
+  border-color: rgba(245, 165, 36, 0.5);
+  color: var(--amber);
+}
+
+.load-figure.busy-idle {
+  color: var(--amber);
+}
+
+/* The selected agent's detail, under its line: its own process, its commands, and the stop of its
+   session. */
+.load-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 6px 8px 22px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-divider);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.load-own-process .load-command-line {
+  font-weight: 600;
+}
+
+.load-process-facts {
+  margin-bottom: 4px;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.load-busy-idle {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.load-detail-title {
+  margin-top: 4px;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.load-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-divider);
+}
+
+.load-detail-actions .stop-button {
+  margin-left: auto;
+}
+
+/* The card's foot: what the idle sessions use, and the button that stops them. */
+.load-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Each part's share of the window, from its token count in an inline flex-grow. A gap of the
+   card's color parts neighbors. */
+.context-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--line-divider);
+}
+
+.context-part,
+.context-rest {
+  flex: 0 1 0;
+}
+
+.context-part {
+  min-width: 2px;
+  background: var(--part);
+}
+
+/* The context's parts: a categorical palette checked for color vision deficiencies, in the bar's
+   order, on the card's #212121. Free space and the autocompact buffer are no content: they stay
+   neutral, the buffer hatched. */
+.context-system-prompt {
+  --part: #d95926;
+}
+
+.context-system-tools {
+  --part: #9085e9;
+}
+
+.context-mcp-tools {
+  --part: #199e70;
+}
+
+.context-mcp-instructions {
+  --part: #c98500;
+}
+
+.context-custom-agents {
+  --part: #d55181;
+}
+
+.context-memory-files {
+  --part: #008300;
+}
+
+.context-skills {
+  --part: #e66767;
+}
+
+.context-messages {
+  --part: #3987e5;
+}
+
+.context-autocompact {
+  --part: repeating-linear-gradient(135deg, #5a5a5a 0 1.5px, #303030 1.5px 4px);
+}
+
+.context-free {
+  --part: #3a3a3a;
+}
+
+.context-other {
+  --part: #7a7a7a;
+}
+
+.context-legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.context-legend > span {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* One line per part: a longer name ends in an ellipsis, its full text in the tooltip. */
+.legend-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legend-swatch {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--part);
+}
+
+.connection-banner {
+  flex: none;
+  padding: 6px 20px;
+  border-bottom: 1px solid #52302e;
+  background: rgba(244, 112, 103, 0.08);
+  color: #f6a49c;
+  font-size: 12.5px;
+}

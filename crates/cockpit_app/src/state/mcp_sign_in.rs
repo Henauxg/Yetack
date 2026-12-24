@@ -1,19 +1,22 @@
 //! A server's OAuth sign-in, from its page in the MCP block.
 //!
 //! 1. The app sends `agent.mcp_sign_in`. Claude Code answers with the link of the server's sign-in
-//!    page, which the app opens in the browser.
+//!    page. The app names the page's site, and opens it in the browser once the user goes on.
 //! 2. Once the user approves, the browser goes to `http://localhost:<port>/callback?code=…`.
 //!    - For an agent on this computer, Claude Code listens there and takes the code itself.
 //!    - For an agent on another machine, that address points to this computer. The app listens on
 //!      the port and passes the address on with `agent.mcp_sign_in_callback`. When the port is
 //!      taken here, the user pastes the address from the browser instead.
+//!    - When the connection to the agent's machine is away, the app keeps the address, and sends it
+//!      once the machine is back.
 //! 3. Claude Code then connects to the server. The app asks for the servers' status every few
-//!    seconds until the server connects.
+//!    seconds until the server connects. While the app itself waits for the address, it asks far
+//!    less often: only a sign-in made elsewhere can connect the server meanwhile.
 //!
-//! The sign-in stays in the account's folder on the agent's machine. New agents of the account
+//! The sign-in stays in the profile's folder on the agent's machine. New agents of the profile
 //! use it, and running ones once they reconnect.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use cockpit_protocol::{
@@ -23,14 +26,21 @@ use cockpit_protocol::{
 use url::Url;
 
 use super::app_state::AppState;
+use super::mcp_sign_in_page::SignInPage;
 use super::requests::{Outgoing, Purpose};
 use crate::daemon_label::DaemonPlace;
 use crate::machine::MachineId;
 
 /// How often the app asks for the servers' status while it waits for the server to connect.
 const POLL_EVERY: Duration = Duration::from_secs(2);
-/// How long the app waits for the user in the browser.
+/// As `POLL_EVERY`, while the address comes back to the app, which ends the wait itself. The answer
+/// holds every tool of every server.
+const SLOW_POLL_EVERY: Duration = Duration::from_secs(30);
+/// How long the app waits for the user in the browser, and then for the machine that takes the
+/// address.
 const BROWSER_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long the app offers the sign-in page before it opens. The user then starts again.
+const PAGE_WAIT: Duration = Duration::from_secs(10 * 60);
 /// How long the server may take to connect once Claude Code holds the token.
 const CONNECT_WAIT: Duration = Duration::from_secs(30);
 /// How long "Signed in" shows: the status chip says the rest.
@@ -43,10 +53,12 @@ const STATE_PARAM: &str = "state";
 pub enum SignIn {
     /// Claude Code prepares the sign-in page.
     Starting,
+    /// The page's address came. Nothing opens before the user has seen the site.
+    ToOpen(Waiting),
     /// The browser shows the server's sign-in page.
     InBrowser(Waiting),
     /// The app passes the browser's address to Claude Code, which asks the server for the token.
-    Finishing,
+    Finishing(Finishing),
     /// Claude Code holds the token and connects to the server, since `since`.
     Connecting {
         since: Instant,
@@ -75,6 +87,40 @@ impl SignIn {
     }
 }
 
+/// The browser's address, on its way to Claude Code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finishing {
+    /// Kept until Claude Code answers: the connection may break on the way.
+    pub callback_url: String,
+    /// When the wait for the browser started: the machine has as long to come back.
+    pub since: Instant,
+    pub step: FinishStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishStep {
+    /// The address left, and its answer has not come.
+    Sent { again: bool },
+    /// The address never left: it goes once the machine is connected.
+    ToSend { again: bool },
+    /// The connection broke after the address left. Its code works once, so the server's status
+    /// says first whether Claude Code used it. `refusal` is what Claude Code answered to an address
+    /// sent again.
+    ToCheck { poll: Poll, refusal: Option<String> },
+}
+
+/// What came of the browser's address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallbackAnswer {
+    /// Claude Code holds the token, and connects.
+    Taken,
+    Refused(String),
+    /// No connection: the address did not leave.
+    NotSent,
+    /// The connection closed before the answer.
+    Unanswered,
+}
+
 /// Who reconnects the server once Claude Code holds the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectBy {
@@ -84,12 +130,13 @@ pub enum ReconnectBy {
     Claude,
 }
 
-/// The sign-in page is open, and the app waits for the user.
+/// The sign-in page, open or to open, for which the app waits for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
-    pub url: String,
+    pub page: SignInPage,
     pub finish: Finish,
-    /// When the link came. It names this attempt, so a listener of an earlier one stops.
+    /// When the link came, then when the user went on to the page. It names this attempt, so a
+    /// listener of an earlier one stops.
     pub since: Instant,
     /// Whether the app opened the link in the browser.
     pub opened: bool,
@@ -109,6 +156,25 @@ pub enum Finish {
     Paste { reason: String },
 }
 
+impl Finish {
+    /// The browser's address comes to the app, so that no status has to end the wait.
+    fn comes_to_app(&self) -> bool {
+        match self {
+            Self::Connector | Self::ClaudeListens => false,
+            Self::AppListens { .. } | Self::Paste { .. } => true,
+        }
+    }
+
+    /// How often the app asks for the servers' status until the sign-in comes back.
+    fn poll_every(&self) -> Duration {
+        if self.comes_to_app() {
+            SLOW_POLL_EVERY
+        } else {
+            POLL_EVERY
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listener {
     ToStart,
@@ -123,10 +189,18 @@ pub struct Poll {
 }
 
 impl Poll {
-    fn due(&self, now: Instant) -> bool {
+    /// As if the status came at `now`: the next request waits its time.
+    fn answered_at(now: Instant) -> Self {
+        Self {
+            last: Some(now),
+            answered: true,
+        }
+    }
+
+    fn due(&self, now: Instant, every: Duration) -> bool {
         match self.last {
             None => true,
-            Some(last) => self.answered && now.saturating_duration_since(last) >= POLL_EVERY,
+            Some(last) => self.answered && now.saturating_duration_since(last) >= every,
         }
     }
 }
@@ -178,6 +252,25 @@ pub fn start(state: &mut AppState, agent: AgentId, server: &str) -> Vec<Outgoing
     }]
 }
 
+/// "Continue on login.example.com": the page opens, and the wait for the browser starts.
+pub fn go_on(state: &mut AppState, agent: AgentId, server: &str, now: Instant) {
+    let Some(sign_in) = state.ui.mcp_sign_ins.get_mut(&(agent, server.to_owned())) else {
+        return;
+    };
+    if let SignIn::ToOpen(waiting) = sign_in {
+        let poll = if waiting.finish.comes_to_app() {
+            Poll::answered_at(now)
+        } else {
+            Poll::default()
+        };
+        *sign_in = SignIn::InBrowser(Waiting {
+            since: now,
+            poll,
+            ..waiting.clone()
+        });
+    }
+}
+
 /// Claude Code's answer to the start, or why there is none.
 pub fn started(
     state: &mut AppState,
@@ -197,14 +290,15 @@ pub fn started(
     if *sign_in != SignIn::Starting {
         return;
     }
-    let waiting = |url, finish| {
-        SignIn::InBrowser(Waiting {
-            url,
+    let waiting = |url: String, finish| match SignInPage::of(&url) {
+        Some(page) => SignIn::ToOpen(Waiting {
+            page,
             finish,
             since: now,
             opened: false,
-            poll: Poll::default(),
-        })
+            poll: Poll::answered_at(now),
+        }),
+        None => SignIn::Failed(format!("{server} gave an address that is not a web page.")),
     };
     *sign_in = match answer {
         Err(reason) => SignIn::Failed(reason),
@@ -233,7 +327,12 @@ pub fn started(
 /// Whether [`tick`] has something to do at `now`. A loop calls it often, and `tick` only when it
 /// says so, as a change of the state renders the views again.
 pub fn is_due(state: &AppState, now: Instant) -> bool {
-    state.ui.mcp_sign_ins.values().any(|sign_in| match sign_in {
+    let sign_ins = &state.ui.mcp_sign_ins;
+    sign_ins.iter().any(|((agent, _), sign_in)| match sign_in {
+        SignIn::ToOpen(waiting) => {
+            waiting.poll.due(now, SLOW_POLL_EVERY)
+                || now.saturating_duration_since(waiting.since) >= PAGE_WAIT
+        }
         SignIn::InBrowser(waiting) => {
             !waiting.opened
                 || matches!(
@@ -243,14 +342,22 @@ pub fn is_due(state: &AppState, now: Instant) -> bool {
                         ..
                     }
                 )
-                || waiting.poll.due(now)
+                || waiting.poll.due(now, waiting.finish.poll_every())
                 || now.saturating_duration_since(waiting.since) >= BROWSER_WAIT
         }
         SignIn::Connecting { since, poll, .. } => {
-            poll.due(now) || now.saturating_duration_since(*since) >= CONNECT_WAIT
+            poll.due(now, POLL_EVERY) || now.saturating_duration_since(*since) >= CONNECT_WAIT
+        }
+        SignIn::Finishing(finishing) => {
+            let due = match &finishing.step {
+                FinishStep::Sent { .. } => return false,
+                FinishStep::ToSend { .. } => true,
+                FinishStep::ToCheck { poll, .. } => poll.due(now, POLL_EVERY),
+            };
+            now.saturating_duration_since(finishing.since) >= BROWSER_WAIT
+                || (due && state.reaches_agent(*agent))
         }
         SignIn::Starting
-        | SignIn::Finishing
         | SignIn::SignedIn { .. }
         | SignIn::NotConnected { .. }
         | SignIn::Failed(_) => false,
@@ -267,6 +374,12 @@ pub fn any_running(state: &AppState) -> bool {
 pub fn tick(state: &mut AppState, now: Instant) -> (Vec<Outgoing>, Effects) {
     let mut requests = Vec::new();
     let mut effects = Effects::default();
+    state.ui.mcp_sign_ins.retain(|_, sign_in| {
+        !matches!(
+            sign_in,
+            SignIn::ToOpen(waiting) if now.saturating_duration_since(waiting.since) >= PAGE_WAIT
+        )
+    });
     // Read before the loop, which borrows the sign-ins mutably.
     let mut not_connected_outcomes: BTreeMap<(AgentId, String), SignIn> = state
         .ui
@@ -277,8 +390,12 @@ pub fn tick(state: &mut AppState, now: Instant) -> (Vec<Outgoing>, Effects) {
             ((*agent, server.clone()), not_connected(listed))
         })
         .collect();
+    let agents = state.ui.mcp_sign_ins.keys().map(|(agent, _)| *agent);
+    let reached: BTreeSet<AgentId> = agents.filter(|agent| state.reaches_agent(*agent)).collect();
     for ((agent, server), sign_in) in &mut state.ui.mcp_sign_ins {
-        let poll = match sign_in {
+        let (poll, every) = match sign_in {
+            // Only a sign-in made elsewhere can connect the server meanwhile.
+            SignIn::ToOpen(waiting) => (&mut waiting.poll, SLOW_POLL_EVERY),
             SignIn::InBrowser(waiting) => {
                 if now.saturating_duration_since(waiting.since) >= BROWSER_WAIT {
                     *sign_in = SignIn::Failed(
@@ -288,7 +405,7 @@ pub fn tick(state: &mut AppState, now: Instant) -> (Vec<Outgoing>, Effects) {
                 }
                 if !waiting.opened {
                     waiting.opened = true;
-                    effects.open.push(waiting.url.clone());
+                    effects.open.push(waiting.page.url.clone());
                 }
                 if let Finish::AppListens { port, listener } = &mut waiting.finish
                     && *listener == Listener::ToStart
@@ -299,10 +416,34 @@ pub fn tick(state: &mut AppState, now: Instant) -> (Vec<Outgoing>, Effects) {
                         server: server.clone(),
                         port: *port,
                         since: waiting.since,
-                        state: state_of(&waiting.url),
+                        state: state_of(&waiting.page.url),
                     });
                 }
-                &mut waiting.poll
+                let every = waiting.finish.poll_every();
+                (&mut waiting.poll, every)
+            }
+            SignIn::Finishing(finishing) => {
+                if matches!(finishing.step, FinishStep::Sent { .. }) {
+                    continue;
+                }
+                if now.saturating_duration_since(finishing.since) >= BROWSER_WAIT {
+                    *sign_in = SignIn::Failed(
+                        "The connection to the machine did not come back in time.".to_owned(),
+                    );
+                    continue;
+                }
+                if !reached.contains(agent) {
+                    continue;
+                }
+                if let FinishStep::ToSend { again } = finishing.step {
+                    finishing.step = FinishStep::Sent { again };
+                    let address = finishing.callback_url.clone();
+                    requests.push(callback_request(*agent, server, address));
+                }
+                let FinishStep::ToCheck { poll, .. } = &mut finishing.step else {
+                    continue;
+                };
+                (poll, POLL_EVERY)
             }
             SignIn::Connecting { since, .. }
                 if now.saturating_duration_since(*since) >= CONNECT_WAIT =>
@@ -312,16 +453,15 @@ pub fn tick(state: &mut AppState, now: Instant) -> (Vec<Outgoing>, Effects) {
                     .unwrap_or_else(|| not_connected(None));
                 continue;
             }
-            SignIn::Connecting { poll, .. } => poll,
+            SignIn::Connecting { poll, .. } => (poll, POLL_EVERY),
             SignIn::Starting
-            | SignIn::Finishing
             | SignIn::SignedIn { .. }
             | SignIn::NotConnected { .. }
             | SignIn::Failed(_) => {
                 continue;
             }
         };
-        if poll.due(now) {
+        if poll.due(now, every) {
             *poll = Poll {
                 last: Some(now),
                 answered: false,
@@ -359,12 +499,17 @@ pub fn polled(
         return;
     };
     let (poll, reconnect) = match sign_in {
-        SignIn::InBrowser(waiting) => (&mut waiting.poll, None),
+        SignIn::Finishing(finishing) => {
+            if let Some(next) = address_checked(finishing, server, servers, now) {
+                *sign_in = next;
+            }
+            return;
+        }
+        SignIn::ToOpen(waiting) | SignIn::InBrowser(waiting) => (&mut waiting.poll, None),
         SignIn::Connecting {
             poll, reconnect, ..
         } => (poll, Some(*reconnect)),
         SignIn::Starting
-        | SignIn::Finishing
         | SignIn::SignedIn { .. }
         | SignIn::NotConnected { .. }
         | SignIn::Failed(_) => {
@@ -382,6 +527,37 @@ pub fn polled(
         *sign_in = SignIn::SignedIn { at: now };
     } else if reconnect == Some(ReconnectBy::Daemon) && status != Some(McpServerStatus::Pending) {
         *sign_in = not_connected(listed);
+    }
+}
+
+/// The status that says whether Claude Code used an address whose answer was lost. Returns how the
+/// sign-in goes on, `None` when it waits as it is.
+fn address_checked(
+    finishing: &mut Finishing,
+    server: &str,
+    servers: Result<&[McpServer], String>,
+    now: Instant,
+) -> Option<SignIn> {
+    let FinishStep::ToCheck { poll, refusal } = &mut finishing.step else {
+        return None;
+    };
+    poll.answered = true;
+    // A failed status request leaves the check as it is: the next one may work.
+    let servers = servers.ok()?;
+    let listed = servers.iter().find(|listed| listed.name == server);
+    match listed.map(|listed| listed.status) {
+        Some(McpServerStatus::Connected) => Some(SignIn::SignedIn { at: now }),
+        Some(McpServerStatus::Pending) => None,
+        Some(McpServerStatus::NeedsAuth) => match refusal.take() {
+            Some(reason) => Some(SignIn::Failed(reason)),
+            None => {
+                finishing.step = FinishStep::ToSend { again: true };
+                None
+            }
+        },
+        Some(McpServerStatus::Failed | McpServerStatus::Disabled) | None => {
+            Some(not_connected(listed))
+        }
     }
 }
 
@@ -431,27 +607,33 @@ pub fn pasted(
     server: &str,
     callback_url: String,
 ) -> Vec<Outgoing> {
-    let waiting = matches!(
-        state.ui.mcp_sign_ins.get(&(agent, server.to_owned())),
-        Some(SignIn::InBrowser(waiting)) if waiting.finish != Finish::Connector
-    );
-    if !waiting {
-        return Vec::new();
-    }
     finish(state, agent, server, callback_url)
 }
 
+/// Sends the address on. Nothing for a sign-in that waits for none.
 fn finish(
     state: &mut AppState,
     agent: AgentId,
     server: &str,
     callback_url: String,
 ) -> Vec<Outgoing> {
-    state
-        .ui
-        .mcp_sign_ins
-        .insert((agent, server.to_owned()), SignIn::Finishing);
-    vec![Outgoing {
+    let Some(sign_in) = state.ui.mcp_sign_ins.get_mut(&(agent, server.to_owned())) else {
+        return Vec::new();
+    };
+    let since = match sign_in {
+        SignIn::InBrowser(waiting) if waiting.finish != Finish::Connector => waiting.since,
+        _ => return Vec::new(),
+    };
+    *sign_in = SignIn::Finishing(Finishing {
+        callback_url: callback_url.clone(),
+        since,
+        step: FinishStep::Sent { again: false },
+    });
+    vec![callback_request(agent, server, callback_url)]
+}
+
+fn callback_request(agent: AgentId, server: &str, callback_url: String) -> Outgoing {
+    Outgoing {
         request: Request::AgentMcpSignInCallback(McpCallbackParams {
             agent,
             server: server.to_owned(),
@@ -462,7 +644,7 @@ fn finish(
             server: server.to_owned(),
         },
         to: MachineId::of(agent),
-    }]
+    }
 }
 
 /// The `state` of a sign-in link or of the address the browser goes back to, if it has one.
@@ -489,28 +671,42 @@ pub fn check_pasted(text: &str) -> Result<String, &'static str> {
     Ok(text.to_owned())
 }
 
-/// Claude Code's answer to the address: it holds the token and connects, or it refused.
+/// Claude Code's answer to the address, or why none came. An address that did not leave goes again
+/// once the machine is connected.
 pub fn callback_answered(
     state: &mut AppState,
     agent: AgentId,
     server: &str,
-    refusal: Option<String>,
+    answer: CallbackAnswer,
     now: Instant,
 ) {
     let Some(sign_in) = state.ui.mcp_sign_ins.get_mut(&(agent, server.to_owned())) else {
         return;
     };
-    if *sign_in != SignIn::Finishing {
+    let SignIn::Finishing(finishing) = sign_in else {
         return;
-    }
-    *sign_in = match refusal {
-        Some(reason) => SignIn::Failed(reason),
-        None => SignIn::Connecting {
-            since: now,
-            poll: Poll::default(),
-            reconnect: ReconnectBy::Daemon,
-        },
     };
+    let FinishStep::Sent { again } = finishing.step else {
+        return;
+    };
+    let to_check = |refusal| FinishStep::ToCheck {
+        poll: Poll::default(),
+        refusal,
+    };
+    match answer {
+        CallbackAnswer::Taken => {
+            *sign_in = SignIn::Connecting {
+                since: now,
+                poll: Poll::default(),
+                reconnect: ReconnectBy::Daemon,
+            };
+        }
+        // Claude Code may have used the code the first time, and refuses it now.
+        CallbackAnswer::Refused(reason) if again => finishing.step = to_check(Some(reason)),
+        CallbackAnswer::Refused(reason) => *sign_in = SignIn::Failed(reason),
+        CallbackAnswer::NotSent => finishing.step = FinishStep::ToSend { again },
+        CallbackAnswer::Unanswered => finishing.step = to_check(None),
+    }
 }
 
 /// "Cancel": the app stops waiting, and its listener stops. Claude Code drops the sign-in it
@@ -566,13 +762,17 @@ fn listed_server<'state>(
 #[cfg(test)]
 mod tests {
     use cockpit_client::RequestError;
-    use cockpit_protocol::{AgentDetails, AgentStatus, ErrorBody, ErrorCode, Method, ResponseBody};
+    use cockpit_protocol::{
+        AgentDetails, AgentStatus, AgentSummary, ErrorBody, ErrorCode, Method, ResponseBody,
+    };
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::drafts::Drafts;
     use crate::state::fixtures::{MACHINE, here, the_machine_mut};
-    use crate::state::{Loadable, apply_response, state_with, summary};
+    use crate::state::{
+        AgentEntry, ConnectionState, Loadable, MachineState, apply_response, state_with, summary,
+    };
 
     const SERVER: &str = "wiki";
     const URL: &str = "https://wiki.example/authorize?state=s1";
@@ -613,11 +813,18 @@ mod tests {
         state
     }
 
-    /// A state whose sign-in for `agent` shows the page since `at`.
-    fn in_browser(agent: AgentId, at: Instant) -> AppState {
+    /// A state whose sign-in for `agent` offers the page since `at`.
+    fn to_open(agent: AgentId, at: Instant) -> AppState {
         let mut state = local_state();
         start(&mut state, agent, SERVER);
         started(&mut state, agent, SERVER, Ok(callback_answer()), at);
+        state
+    }
+
+    /// A state whose sign-in for `agent` shows the page since `at`.
+    fn in_browser(agent: AgentId, at: Instant) -> AppState {
+        let mut state = to_open(agent, at);
+        go_on(&mut state, agent, SERVER, at);
         state
     }
 
@@ -633,6 +840,80 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn nothing_opens_or_listens_before_the_user_goes_on_to_the_page() {
+        let at = Instant::now();
+        let mut state = to_open(remote(), at);
+
+        let due = is_due(&state, at);
+        let before = tick(&mut state, at);
+        let offered = sign_in(&state, remote()).cloned();
+        let later = at + Duration::from_secs(20);
+        go_on(&mut state, remote(), SERVER, later);
+        let (_, after) = tick(&mut state, later);
+
+        assert!(!due);
+        assert_eq!(before, (Vec::new(), Effects::default()));
+        assert!(matches!(
+            offered,
+            Some(SignIn::ToOpen(Waiting { page, .. })) if page.site == "wiki.example"
+        ));
+        assert_eq!(after.open, [URL.to_owned()]);
+        assert_eq!(after.listen.len(), 1, "{after:?}");
+        assert!(still_listening(&state, remote(), SERVER, later));
+    }
+
+    #[test]
+    fn an_address_that_is_no_web_page_never_opens() {
+        let at = Instant::now();
+        let mut state = local_state();
+        let answer = McpSignIn::InBrowser {
+            url: "file:///home/dev/run.desktop".to_owned(),
+        };
+        start(&mut state, local(), SERVER);
+        started(&mut state, local(), SERVER, Ok(answer), at);
+
+        go_on(&mut state, local(), SERVER, at);
+
+        assert_eq!(tick(&mut state, at), (Vec::new(), Effects::default()));
+        assert_eq!(
+            sign_in(&state, local()),
+            Some(&SignIn::Failed(
+                "wiki gave an address that is not a web page.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_page_left_unopened_goes_back_to_the_offer() {
+        let at = Instant::now();
+        let mut state = to_open(local(), at);
+        let end = at + PAGE_WAIT;
+
+        let due = is_due(&state, end);
+        tick(&mut state, end);
+
+        assert!(due);
+        assert_eq!(sign_in(&state, local()), None);
+    }
+
+    #[test]
+    fn a_sign_in_made_elsewhere_ends_the_one_whose_page_is_not_open() {
+        let at = Instant::now();
+        let mut state = to_open(local(), at);
+        let later = at + SLOW_POLL_EVERY;
+
+        let (requests, _) = tick(&mut state, later);
+        let connected = listed(McpServerStatus::Connected);
+        polled(&mut state, local(), SERVER, Ok(&[connected]), later);
+
+        assert!(asks_status(&requests), "{requests:?}");
+        assert_eq!(
+            sign_in(&state, local()),
+            Some(&SignIn::SignedIn { at: later })
+        );
     }
 
     #[test]
@@ -653,13 +934,7 @@ mod tests {
                 state: Some("s1".to_owned()),
             }]
         );
-        assert!(matches!(
-            requests.as_slice(),
-            [Outgoing {
-                request: Request::AgentMcpStatus(_),
-                ..
-            }]
-        ));
+        assert_eq!(requests, [], "the address ends the wait");
         assert_eq!(tick(&mut state, at), (Vec::new(), Effects::default()));
     }
 
@@ -688,6 +963,7 @@ mod tests {
         the_machine_mut(&mut state).daemon = DaemonLabel::ssh("build-box".to_owned());
         start(&mut state, local(), SERVER);
         started(&mut state, local(), SERVER, Ok(callback_answer()), at);
+        go_on(&mut state, local(), SERVER, at);
 
         let (_, effects) = tick(&mut state, at);
 
@@ -726,6 +1002,47 @@ mod tests {
         assert!(!any_running(&state));
     }
 
+    /// Its answer holds every tool of every server.
+    #[test]
+    fn the_status_is_asked_seldom_while_the_app_waits_for_the_address() {
+        let at = Instant::now();
+        let asked_in_a_minute = |state: &mut AppState, agent: AgentId| {
+            let mut asked = 0;
+            for second in 0..60 {
+                let now = at + Duration::from_secs(second);
+                asked += tick(state, now).0.len();
+                polled(
+                    state,
+                    agent,
+                    SERVER,
+                    Ok(&[listed(McpServerStatus::NeedsAuth)]),
+                    now,
+                );
+            }
+            asked
+        };
+        let mut listening = in_browser(remote(), at);
+        let mut pasting = in_browser(remote(), at);
+        listen_failed(&mut pasting, remote(), SERVER, at, "Port taken.".to_owned());
+        let mut connector = local_state();
+        let page = McpSignIn::InBrowser {
+            url: URL.to_owned(),
+        };
+        start(&mut connector, remote(), SERVER);
+        started(&mut connector, remote(), SERVER, Ok(page), at);
+        go_on(&mut connector, remote(), SERVER, at);
+
+        assert_eq!(asked_in_a_minute(&mut listening, remote()), 1);
+        assert_eq!(asked_in_a_minute(&mut pasting, remote()), 1);
+        assert_eq!(asked_in_a_minute(&mut connector, remote()), 30);
+        let mut local_claude = in_browser(local(), at);
+        assert_eq!(
+            asked_in_a_minute(&mut local_claude, local()),
+            30,
+            "Claude Code takes the address, and says nothing of it"
+        );
+    }
+
     #[test]
     fn the_listener_passes_the_browsers_address_to_claude_code() {
         let at = Instant::now();
@@ -735,8 +1052,11 @@ mod tests {
         let requests = received(&mut state, remote(), SERVER, at, CALLBACK.to_owned());
 
         assert_eq!(callbacks(&requests), [CALLBACK]);
-        assert_eq!(sign_in(&state, remote()), Some(&SignIn::Finishing));
-        callback_answered(&mut state, remote(), SERVER, None, at);
+        assert!(matches!(
+            sign_in(&state, remote()),
+            Some(SignIn::Finishing(_))
+        ));
+        callback_answered(&mut state, remote(), SERVER, CallbackAnswer::Taken, at);
         assert!(matches!(
             sign_in(&state, remote()),
             Some(SignIn::Connecting { .. })
@@ -751,6 +1071,7 @@ mod tests {
         cancel(&mut state, remote(), SERVER);
         start(&mut state, remote(), SERVER);
         started(&mut state, remote(), SERVER, Ok(callback_answer()), later);
+        go_on(&mut state, remote(), SERVER, later);
 
         let requests = received(&mut state, remote(), SERVER, earlier, CALLBACK.to_owned());
 
@@ -809,7 +1130,7 @@ mod tests {
             &mut state,
             local(),
             SERVER,
-            Some("OAuth state mismatch.".to_owned()),
+            CallbackAnswer::Refused("OAuth state mismatch.".to_owned()),
             at,
         );
 
@@ -817,6 +1138,134 @@ mod tests {
             sign_in(&state, local()),
             Some(&SignIn::Failed("OAuth state mismatch.".to_owned()))
         );
+    }
+
+    /// The browser came back while the link to the agent's machine may be down.
+    fn finishing(at: Instant) -> AppState {
+        let mut state = local_state();
+        let server = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        state.machines.insert(MachineId::of(remote()), server);
+        let entry = AgentEntry::new(AgentSummary {
+            id: remote(),
+            ..summary(1, AgentStatus::Idle)
+        });
+        state.agents.insert(remote(), entry);
+        start(&mut state, remote(), SERVER);
+        started(&mut state, remote(), SERVER, Ok(callback_answer()), at);
+        go_on(&mut state, remote(), SERVER, at);
+        tick(&mut state, at);
+        received(&mut state, remote(), SERVER, at, CALLBACK.to_owned());
+        state
+    }
+
+    fn connect(state: &mut AppState, connection: ConnectionState) {
+        let known = state.machines.get_mut(MachineId::of(remote())).unwrap();
+        known.connection = connection;
+    }
+
+    fn answer_callback(state: &mut AppState, result: Result<ResponseBody, RequestError>) {
+        apply_response(
+            state,
+            &mut Drafts::default(),
+            Method::AgentMcpSignInCallback,
+            Purpose::McpSignInCallback {
+                agent: remote(),
+                server: SERVER.to_owned(),
+            },
+            result,
+            MachineId::of(remote()),
+        );
+    }
+
+    fn asks_status(requests: &[Outgoing]) -> bool {
+        matches!(
+            requests,
+            [Outgoing {
+                request: Request::AgentMcpStatus(_),
+                ..
+            }]
+        )
+    }
+
+    #[test]
+    fn an_address_that_did_not_leave_goes_once_the_machine_is_back() {
+        let at = Instant::now();
+        let mut state = finishing(at);
+
+        answer_callback(&mut state, Err(RequestError::NotConnected));
+        let away = (is_due(&state, at), tick(&mut state, at));
+        connect(&mut state, ConnectionState::Connected);
+        let due = is_due(&state, at);
+        let (back, _) = tick(&mut state, at);
+
+        assert_eq!(away, (false, (Vec::new(), Effects::default())));
+        assert!(due);
+        assert_eq!(callbacks(&back), [CALLBACK]);
+        assert_eq!(tick(&mut state, at).0, [], "it goes once");
+        answer_callback(&mut state, Ok(ResponseBody::Done));
+        assert!(matches!(
+            sign_in(&state, remote()),
+            Some(SignIn::Connecting { .. })
+        ));
+    }
+
+    #[test]
+    fn an_address_whose_answer_is_lost_goes_again_only_if_claude_code_did_not_use_it() {
+        let at = Instant::now();
+        let status_after = |status| {
+            let mut state = finishing(at);
+            answer_callback(&mut state, Err(RequestError::Disconnected));
+            connect(&mut state, ConnectionState::Connected);
+            let (first, _) = tick(&mut state, at);
+            assert!(asks_status(&first), "the code works once: {first:?}");
+            polled(&mut state, remote(), SERVER, Ok(&[listed(status)]), at);
+            let (next, _) = tick(&mut state, at + POLL_EVERY);
+            (state, next)
+        };
+
+        let (used, _) = status_after(McpServerStatus::Connected);
+        let (_, reconnecting) = status_after(McpServerStatus::Pending);
+        let (failed, _) = status_after(McpServerStatus::Failed);
+        let (mut unused, again) = status_after(McpServerStatus::NeedsAuth);
+
+        assert_eq!(sign_in(&used, remote()), Some(&SignIn::SignedIn { at }));
+        assert!(asks_status(&reconnecting));
+        assert!(matches!(
+            sign_in(&failed, remote()),
+            Some(SignIn::NotConnected { .. })
+        ));
+        assert_eq!(callbacks(&again), [CALLBACK]);
+        // The first one was on its way after all.
+        let refusal = ErrorBody::new(ErrorCode::Internal, "No sign-in runs.".to_owned());
+        answer_callback(&mut unused, Err(RequestError::Failed(refusal)));
+        let (check, _) = tick(&mut unused, at + 2 * POLL_EVERY);
+        assert!(asks_status(&check));
+        let mut refused = unused.clone();
+        let (connected, needs_auth) = (
+            listed(McpServerStatus::Connected),
+            listed(McpServerStatus::NeedsAuth),
+        );
+        polled(&mut unused, remote(), SERVER, Ok(&[connected]), at);
+        polled(&mut refused, remote(), SERVER, Ok(&[needs_auth]), at);
+        assert_eq!(sign_in(&unused, remote()), Some(&SignIn::SignedIn { at }));
+        assert_eq!(
+            sign_in(&refused, remote()),
+            Some(&SignIn::Failed("No sign-in runs.".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_machine_that_stays_away_ends_the_sign_in_after_the_browsers_wait() {
+        let at = Instant::now();
+        let mut state = finishing(at);
+        answer_callback(&mut state, Err(RequestError::NotConnected));
+
+        let before = is_due(&state, at + BROWSER_WAIT / 2);
+        assert!(is_due(&state, at + BROWSER_WAIT));
+        tick(&mut state, at + BROWSER_WAIT);
+
+        assert!(!before);
+        assert!(matches!(sign_in(&state, remote()), Some(SignIn::Failed(_))));
     }
 
     #[test]
@@ -862,7 +1311,7 @@ mod tests {
         let at = Instant::now();
         let mut state = in_browser(remote(), at);
         received(&mut state, remote(), SERVER, at, CALLBACK.to_owned());
-        callback_answered(&mut state, remote(), SERVER, None, at);
+        callback_answered(&mut state, remote(), SERVER, CallbackAnswer::Taken, at);
         tick(&mut state, at);
 
         polled(

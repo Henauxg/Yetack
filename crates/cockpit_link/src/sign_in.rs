@@ -21,8 +21,9 @@ static DRIVING: AtomicBool = AtomicBool::new(false);
 
 /// Runs the loop until no sign-in runs, unless it runs already. Call it after a sign-in starts.
 /// `send` takes a request to its machine, as `change`'s does. `open_url` opens a sign-in page in
-/// the browser, and reports its own failure.
-pub fn drive_sign_ins<S, O>(state: Signal<AppState>, send: S, open_url: O)
+/// the browser, and reports its own failure. `device` names what the app runs on, as "this
+/// computer", in the reason of a listener that could not start.
+pub fn drive_sign_ins<S, O>(state: Signal<AppState>, send: S, device: &'static str, open_url: O)
 where
     S: FnMut(Outgoing) + Clone + 'static,
     O: Fn(String) + 'static,
@@ -62,7 +63,7 @@ where
                     open_url(url);
                 }
                 for listen in effects.listen {
-                    spawn_forever(listen_for_callback(state, send.clone(), listen));
+                    spawn_forever(listen_for_callback(state, send.clone(), device, listen));
                 }
             }
         }
@@ -70,8 +71,12 @@ where
 }
 
 /// Listens until the browser comes back, or until the sign-in stops waiting for it.
-async fn listen_for_callback<S>(state: Signal<AppState>, send: S, listen: Listen)
-where
+async fn listen_for_callback<S>(
+    state: Signal<AppState>,
+    send: S,
+    device: &'static str,
+    listen: Listen,
+) where
     S: FnMut(Outgoing) + Clone + 'static,
 {
     let Listen {
@@ -92,7 +97,7 @@ where
         Ok(listener) => listener,
         Err(error) => {
             failed(format!(
-                "The app cannot listen on port {port} of this computer: {error}."
+                "The app cannot listen on port {port} of {device}: {error}."
             ));
             return;
         }

@@ -60,7 +60,7 @@ impl Sampler {
                 memory_bytes: agent.memory_bytes,
                 processes: agent.processes,
                 heaviest,
-                claude: agent.claude,
+                harness: agent.harness,
             });
         }
         MachineLoad {

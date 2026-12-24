@@ -64,6 +64,8 @@ pub enum IconKind {
     Image,
     /// A server, in the sidebar's machine headers.
     Server,
+    /// A newer version is out: an arrow up, in a circle.
+    Newer,
     /// This computer, in the sidebar's machine headers.
     Laptop,
     /// More actions, in a menu.
@@ -84,6 +86,8 @@ pub enum IconKind {
     Keyboard,
     /// Back to the default.
     Undo,
+    /// A count that starts again from zero: a counter-clockwise arrow.
+    Reset,
     /// A setting that does not change.
     Lock,
     /// A speech bubble, for the messages the user sent.
@@ -208,6 +212,9 @@ impl IconKind {
             Self::Map => {
                 r#"<rect x="9" y="3" width="6" height="5" rx="1"></rect><rect x="3" y="16" width="6" height="5" rx="1"></rect><rect x="15" y="16" width="6" height="5" rx="1"></rect><path d="M12 8v4"></path><path d="M6 16v-2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"></path>"#
             }
+            Self::Newer => {
+                r#"<circle cx="12" cy="12" r="9"></circle><path d="M12 16V8"></path><path d="M8.5 11.5 12 8l3.5 3.5"></path>"#
+            }
             Self::Server => {
                 r#"<rect x="3" y="4" width="18" height="7" rx="2"></rect><rect x="3" y="13" width="18" height="7" rx="2"></rect><path d="M7 7.5h.01M7 16.5h.01"></path>"#
             }
@@ -241,6 +248,7 @@ impl IconKind {
             Self::Keyboard => {
                 r#"<rect x="2" y="6" width="20" height="12" rx="2"></rect><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"></path>"#
             }
+            Self::Reset => r#"<path d="M3 12a9 9 0 1 0 2.6-6.4"></path><path d="M3 4v5h5"></path>"#,
             Self::Undo => {
                 r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>"#
             }

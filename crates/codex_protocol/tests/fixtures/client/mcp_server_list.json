@@ -1,0 +1,8 @@
+{
+  "id": 1,
+  "method": "mcpServerStatus/list",
+  "params": {
+    "threadId": "thread-1",
+    "detail": "toolsAndAuthOnly"
+  }
+}

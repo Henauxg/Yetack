@@ -8,12 +8,12 @@ use cockpit_protocol::{
     Timestamp,
 };
 
+use crate::harness::HarnessKind;
+use crate::harness::claude::InterruptedTurn;
 use crate::hub::start::AfterStart;
 use crate::hub::state::{Agent, Hub};
 use crate::hub::{errors, state};
-use crate::process::InterruptedTurn;
 use crate::store::StoredPrompt;
-use crate::transcript::prompts;
 
 /// The longest text of a scheduled prompt, written as JSON. Every details event carries the texts
 /// of all of them, which must stay well under a frame.
@@ -39,7 +39,12 @@ impl Hub {
             at,
             trigger,
         } = params;
-        check_prompt(&prompt)?;
+        // An agent that does not exist gets its error further on.
+        let harness = self
+            .agents
+            .get(&id)
+            .map_or(HarnessKind::default(), |agent| agent.harness.kind());
+        check_prompt(harness, &prompt)?;
         let ahead = u64::try_from(MAX_SCHEDULE_AHEAD.as_millis()).unwrap_or(u64::MAX);
         let latest = now.unix_millis().saturating_add(ahead);
         if at.unix_millis() > latest {
@@ -230,12 +235,15 @@ impl Hub {
     }
 }
 
-/// Why the agent's scheduled prompts wait for a later check: it moves, or its `claude` starts or
-/// stops.
+/// Why the agent's scheduled prompts wait for a later check: it moves or restarts, or its
+/// `claude` starts or stops.
 fn must_wait(agent: &Agent) -> Option<ErrorBody> {
     let id = agent.record.id;
     if agent.moving.is_some() {
         return Some(errors::agent_moving(id));
+    }
+    if agent.restarting.is_some() {
+        return Some(errors::agent_restarting(id));
     }
     if agent.starting {
         return Some(ErrorBody::new(
@@ -252,9 +260,9 @@ fn must_wait(agent: &Agent) -> Option<ErrorBody> {
     })
 }
 
-/// The checks of a prompt the daemon keeps: it goes to `claude` as any prompt does, and its text
-/// travels in every details event.
-fn check_prompt(prompt: &Prompt) -> Result<(), ErrorBody> {
+/// The checks of a prompt the daemon keeps: it goes to the agent's harness as any prompt does, and
+/// its text travels in every details event.
+fn check_prompt(harness: HarnessKind, prompt: &Prompt) -> Result<(), ErrorBody> {
     if prompt.text.trim().is_empty() && prompt.images.is_empty() {
         return Err(errors::invalid("the message is empty".to_owned()));
     }
@@ -264,7 +272,8 @@ fn check_prompt(prompt: &Prompt) -> Result<(), ErrorBody> {
             "a scheduled message holds at most {MAX_TEXT_BYTES} bytes of text"
         )));
     }
-    prompts::prompt_line(prompt)
+    harness
+        .prompt_line(prompt)
         .map(|_| ())
         .ok_or_else(|| errors::internal("cannot encode the prompt".to_owned()))
 }
@@ -287,7 +296,7 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AccountId, Base64, ClaudeSessionId, Image, ImageMediaType, Mark, Position, SendTrigger,
+        Base64, Image, ImageMediaType, Mark, Position, ProfileId, SendTrigger, SessionId,
     };
     #[cfg(unix)]
     use cockpit_protocol::{ItemBody, MessageOrigin, Request, StartParams};
@@ -295,7 +304,9 @@ mod tests {
     use tokio::sync::mpsc;
 
     #[cfg(unix)]
-    use crate::hub::agents::STOPPED_WHILE_STARTING;
+    use crate::harness::HarnessKind;
+    #[cfg(unix)]
+    use crate::hub::agents::stopped_while_starting;
     use crate::hub::folders::{MoveStage, PendingMove};
     #[cfg(unix)]
     use crate::hub::input::HubInput;
@@ -344,8 +355,8 @@ mod tests {
         }
     }
 
-    /// A state folder at `state_dir` with one stopped agent, 1, in `folder`, on `account`.
-    fn state_with_agent(state_dir: &Path, folder: &Path, account: AccountId) -> AgentId {
+    /// A state folder at `state_dir` with one stopped agent, 1, in `folder`, on `profile`.
+    fn state_with_agent(state_dir: &Path, folder: &Path, profile: ProfileId) -> AgentId {
         let state = StateDir::create(state_dir).unwrap();
         let agent = AgentId::new(1);
         AgentsFile {
@@ -355,7 +366,7 @@ mod tests {
                 id: agent,
                 title: "Fix the cart".to_owned(),
                 folder: folder.to_owned(),
-                session: Some(ClaudeSessionId::new(
+                session: Some(SessionId::new(
                     "11111111-2222-3333-4444-555555555555".to_owned(),
                 )),
                 model: None,
@@ -366,10 +377,14 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process: None,
-                account,
+                profile,
+                harness: cockpit_protocol::HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
+                taken_up: None,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -401,7 +416,7 @@ mod tests {
             effort: None,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         };
         match hub.ask(inputs, Request::AgentStart(params)).await {
             Ok(ResponseBody::AgentStarted { agent }) => agent,
@@ -515,7 +530,7 @@ mod tests {
     fn scheduled_prompts_survive_a_restart_with_their_images() {
         let temp = tempfile::tempdir().unwrap();
         let state_dir = temp.path().join("state");
-        let agent = state_with_agent(&state_dir, temp.path(), AccountId::DEFAULT);
+        let agent = state_with_agent(&state_dir, temp.path(), ProfileId::DEFAULT);
         let mut hub = Hub::for_tests(&state_dir);
         let now = state::now();
         let later = at(now.unix_millis() + HOUR);
@@ -552,7 +567,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("app");
         std::fs::create_dir_all(&folder).unwrap();
-        let agent = state_with_agent(&temp.path().join("state"), &folder, AccountId::DEFAULT);
+        let agent = state_with_agent(&temp.path().join("state"), &folder, ProfileId::DEFAULT);
         let (mut hub, mut inputs) = recording_hub(temp.path());
 
         // A time already past: it fires at once.
@@ -582,7 +597,7 @@ mod tests {
     fn a_cancel_answers_the_prompt_with_its_images() {
         let temp = tempfile::tempdir().unwrap();
         let state_dir = temp.path().join("state");
-        let agent = state_with_agent(&state_dir, temp.path(), AccountId::DEFAULT);
+        let agent = state_with_agent(&state_dir, temp.path(), ProfileId::DEFAULT);
         let mut hub = Hub::for_tests(&state_dir);
         hub.schedule_prompt_at(
             schedule(agent, with_image("Look at this"), at(NOON + HOUR)),
@@ -634,7 +649,7 @@ mod tests {
     fn too_many_too_far_too_large_or_empty_prompts_are_refused() {
         let temp = tempfile::tempdir().unwrap();
         let state_dir = temp.path().join("state");
-        let agent = state_with_agent(&state_dir, temp.path(), AccountId::DEFAULT);
+        let agent = state_with_agent(&state_dir, temp.path(), ProfileId::DEFAULT);
         let mut hub = Hub::for_tests(&state_dir);
         let in_a_day = at(NOON + 24 * HOUR);
         let code = |result: Result<ResponseBody, ErrorBody>| result.map_err(|error| error.code);
@@ -683,7 +698,7 @@ mod tests {
     fn a_moving_agent_keeps_its_prompt_until_the_move_ends() {
         let temp = tempfile::tempdir().unwrap();
         let state_dir = temp.path().join("state");
-        let agent = state_with_agent(&state_dir, temp.path(), AccountId::DEFAULT);
+        let agent = state_with_agent(&state_dir, temp.path(), ProfileId::DEFAULT);
         let mut hub = Hub::for_tests(&state_dir);
         hub.schedule_prompt_at(schedule(agent, text("continue"), at(NOON + HOUR)), at(NOON))
             .unwrap();
@@ -729,12 +744,12 @@ mod tests {
             .collect()
     }
 
-    /// The agent's account is gone, so its `claude` cannot start.
+    /// The agent's profile is gone, so its `claude` cannot start.
     #[test]
     fn a_prompt_that_cannot_go_stays_scheduled_as_failed_and_the_tick_leaves_it() {
         let temp = tempfile::tempdir().unwrap();
         let state_dir = temp.path().join("state");
-        let agent = state_with_agent(&state_dir, temp.path(), AccountId::new(9));
+        let agent = state_with_agent(&state_dir, temp.path(), ProfileId::new(9));
         let mut hub = Hub::for_tests(&state_dir);
 
         hub.schedule_prompt_at(schedule(agent, text("continue"), at(NOON)), at(NOON))
@@ -770,12 +785,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("app");
         std::fs::create_dir_all(&folder).unwrap();
-        let agent = state_with_agent(&temp.path().join("state"), &folder, AccountId::new(9));
+        let agent = state_with_agent(&temp.path().join("state"), &folder, ProfileId::new(9));
         let (mut hub, mut inputs) = recording_hub(temp.path());
         hub.schedule_prompt_at(schedule(agent, text("continue"), at(NOON)), at(NOON))
             .unwrap();
         let prompt = hub.agents[&agent].view.details().scheduled_prompts[0].id;
-        hub.agents.get_mut(&agent).unwrap().record.account = AccountId::DEFAULT;
+        hub.agents.get_mut(&agent).unwrap().record.profile = ProfileId::DEFAULT;
 
         let retried = hub.send_scheduled(ScheduledPromptParams { agent, prompt });
         let while_starting = failures(&hub, agent);
@@ -794,7 +809,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("app");
         std::fs::create_dir_all(&folder).unwrap();
-        let agent = state_with_agent(&temp.path().join("state"), &folder, AccountId::DEFAULT);
+        let agent = state_with_agent(&temp.path().join("state"), &folder, ProfileId::DEFAULT);
         let (mut hub, mut inputs) = recording_hub(temp.path());
         hub.schedule_prompt_at(schedule(agent, text("continue"), at(NOON - 1)), at(NOON))
             .unwrap();
@@ -805,7 +820,7 @@ mod tests {
         let starting_again = hub.agents[&agent].starting;
         process_started(&mut hub, &mut inputs).await;
 
-        let failed = [Some(STOPPED_WHILE_STARTING.to_owned())];
+        let failed = [Some(stopped_while_starting(HarnessKind::Claude))];
         assert_eq!(after_stop, failed);
         assert!(!starting_again, "the tick left the stopped agent");
         assert_eq!(failures(&hub, agent), failed);
@@ -818,7 +833,7 @@ mod tests {
     fn a_discarded_agent_takes_its_file_with_it() {
         let temp = tempfile::tempdir().unwrap();
         let state_dir = temp.path().join("state");
-        let agent = state_with_agent(&state_dir, temp.path(), AccountId::DEFAULT);
+        let agent = state_with_agent(&state_dir, temp.path(), ProfileId::DEFAULT);
         let mut hub = Hub::for_tests(&state_dir);
         hub.schedule_prompt_at(schedule(agent, text("continue"), at(NOON + HOUR)), at(NOON))
             .unwrap();

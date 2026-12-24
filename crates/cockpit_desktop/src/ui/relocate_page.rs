@@ -5,39 +5,42 @@ use std::rc::Rc;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style;
-use cockpit_app::state::accounts::{self, AccountLabel};
 use cockpit_app::state::actions::Direction;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::move_progress::{self, Phase, Run, StepLine, StepState};
-use cockpit_app::state::relocate::{self, AccountChoice, Changed, Line, WhatHappens};
+use cockpit_app::state::move_page::{self, COPY_MEMORY, FactTitles, GIVE_UP, Mode};
+use cockpit_app::state::move_progress::{self, Run, StepLine, StepState};
+use cockpit_app::state::profiles::{self, ProfileLabel};
+use cockpit_app::state::relocate::{self, Changed, Line, ProfileChoice, WhatHappens};
 use cockpit_app::state::{RelocateAction, RelocateForm, RelocateMenu};
-use cockpit_protocol::{AccountId, AgentId};
+use cockpit_protocol::{AgentId, ProfileId};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList, MOVE_FOLDER_ID};
 use crate::connection::Cockpit;
-use crate::ui::accounts::AccountDot;
 use crate::ui::folder_field::{self, FolderRows};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::{self, MachinePicker, MenuSpot};
 use crate::ui::machines::machine_icon;
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profiles::ProfileDot;
 
 const MACHINE_PICKER_ID: &str = "relocate-machine";
-const ACCOUNT_LIST_ID: &str = "relocate-accounts";
+const PROFILE_LIST_ID: &str = "relocate-profiles";
 
 /// What the page shows, read once per render.
 struct Shown {
     title: String,
     from_machine: MachineName,
-    from_account: Option<AccountLabel>,
-    to_account: Option<AccountLabel>,
+    from_profile: Option<ProfileLabel>,
+    to_profile: Option<ProfileLabel>,
     from_folder: PathBuf,
     several_machines: bool,
-    has_accounts: bool,
+    has_profiles: bool,
     changed: Changed,
-    suggestion: Option<String>,
+    folder_hint: Option<String>,
+    /// Whether the folder shows and cannot change.
+    folder_stays: bool,
     what: WhatHappens,
     submit_blocked: Option<&'static str>,
     /// The fork or the move under way, or failed, once it has a step.
@@ -57,59 +60,24 @@ fn shown(cockpit: Cockpit, form: &RelocateForm) -> Option<Shown> {
     Some(Shown {
         title: summary.title.clone(),
         from_machine: MachineName::of(&state, own),
-        from_account: accounts::label_of(&state, own, summary.account),
-        to_account: form
-            .account
-            .and_then(|account| accounts::label_of(&state, form.machine, account)),
+        from_profile: profiles::label_of(&state, own, summary.profile),
+        to_profile: form
+            .profile
+            .and_then(|profile| profiles::label_of(&state, form.machine, profile)),
         from_folder: summary.folder.clone(),
         several_machines: state.machines.several(),
-        has_accounts: accounts::shows_labels(&state, own)
-            || accounts::shows_labels(&state, form.machine)
-            // The machine's only account is signed out: its row says why the button waits.
-            || form.account.is_none(),
+        has_profiles: profiles::shows_labels(&state, own)
+            || profiles::shows_labels(&state, form.machine)
+            // The machine's only profile is signed out: its row says why the button waits.
+            || form.profile.is_none(),
         changed: relocate::changed(&state, form, &form.folder),
-        suggestion: relocate::suggestion(&state, form),
+        folder_hint: relocate::folder_hint(&state, form),
+        folder_stays: relocate::stays_in_place(&state, form.agent),
         what: relocate::what_happens(&state, form, &form.folder),
         submit_blocked: relocate::submit_blocked(&state, form, &form.folder),
         run,
         lines,
     })
-}
-
-/// What the page's buttons do, from what it shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// The form, before the fork or the move is sent.
-    Form,
-    /// Under way: it can be hidden, and maybe given up.
-    Running {
-        can_give_up: bool,
-        giving_up: bool,
-    },
-    Failed {
-        unsure: bool,
-    },
-}
-
-impl Mode {
-    fn of(form: &RelocateForm, run: Option<&Run>) -> Self {
-        match run.map(|run| &run.phase) {
-            Some(Phase::Failed { unsure, .. }) => Self::Failed { unsure: *unsure },
-            Some(Phase::GivingUp) => Self::Running {
-                can_give_up: false,
-                giving_up: true,
-            },
-            Some(Phase::Running { can_give_up }) => Self::Running {
-                can_give_up: *can_give_up,
-                giving_up: false,
-            },
-            None if form.sending => Self::Running {
-                can_give_up: false,
-                giving_up: false,
-            },
-            None => Self::Form,
-        }
-    }
 }
 
 #[component]
@@ -123,13 +91,11 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
         return rsx! {};
     };
     let mode = Mode::of(&form, shown.run.as_ref());
-    let confirm = match form.action {
-        RelocateAction::Fork => "Fork",
-        RelocateAction::Move => "Move",
-    };
-    let doing = move_progress::doing_word(form.action);
-    let heading = heading(form.action, mode);
+    let confirm = move_page::confirm_word(form.action);
+    let doing = move_page::doing_words(form.action);
+    let heading = mode.heading(form.action);
     let submit = move || {
+        folder_field::show_resolved(cockpit, FieldOwner::Relocate(agent));
         cockpit.change_with_drafts(|state, drafts| relocate::submit(state, drafts, agent));
     };
     let menu_open = form.menu.is_some();
@@ -154,6 +120,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
     let folder_tooltip = path_style::shown(&shown.from_folder);
     let folder_short = relocate::short_folder(&shown.from_folder);
     let steps_open = shown.run.is_some();
+    let folder_stays = shown.folder_stays;
     // The folder list takes its place: both would outgrow a small window.
     let facts_open = !steps_open && form.folders.is_none();
     rsx! {
@@ -161,29 +128,9 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
             class: "page-form relocate",
             aria_label: heading,
             // A click beside a dropdown, or beside the list of folders, closes it.
-            onclick: move |event| {
-                event.stop_propagation();
-                cockpit.update(move |state| relocate::close_lists(state, agent));
-            },
+            onclick: move |_| cockpit.update(move |state| relocate::close_lists(state, agent)),
             div { class: "page-head",
                 h2 { "{heading}" }
-                button {
-                    class: "icon-button small",
-                    aria_label: match mode {
-                        Mode::Running { .. } => "Hide",
-                        Mode::Form | Mode::Failed { .. } => "Close",
-                    },
-                    title: match mode {
-                        Mode::Running { .. } => "Hide: the conversation goes on its way",
-                        Mode::Form | Mode::Failed { .. } => "",
-                    },
-                    onclick: move |event| match mode {
-                        Mode::Form => cancel(event),
-                        Mode::Running { .. } => hide(event),
-                        Mode::Failed { .. } => dismiss(event),
-                    },
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
             }
             div {
                 class: "page-body",
@@ -210,18 +157,18 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                             Arrow { on: shown.changed.machine }
                             RelocateMachine { form: form.clone() }
                         }
-                        if shown.has_accounts {
-                            span { class: "relocate-row", "Account" }
-                            if let Some(label) = shown.from_account.clone() {
+                        if shown.has_profiles {
+                            span { class: "relocate-row", "Profile" }
+                            if let Some(label) = shown.from_profile.clone() {
                                 span { class: "name-badge", title: "{label.name}",
-                                    AccountDot { color: label.color }
+                                    ProfileDot { color: label.color }
                                     span { class: "name-badge-text", "{label.name}" }
                                 }
                             } else {
                                 span {}
                             }
-                            Arrow { on: shown.changed.account }
-                            RelocateAccount { form: form.clone(), label: shown.to_account.clone() }
+                            Arrow { on: shown.changed.profile }
+                            RelocateProfile { form: form.clone(), label: shown.to_profile.clone() }
                         }
                         label { class: "relocate-row", r#for: MOVE_FOLDER_ID, "Folder" }
                         span { class: "relocate-path mono", title: "{folder_tooltip}", "{folder_short}" }
@@ -236,16 +183,22 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                                     r#type: "text",
                                     spellcheck: false,
                                     disabled: form.sending,
+                                    readonly: folder_stays,
                                     initial_value: "{seed}",
                                     onmounted: move |_| bridge::focus_field_at_end(MOVE_FOLDER_ID),
                                     oninput: move |event: FormEvent| folder_field::type_folder(cockpit, owner, event.value()),
                                     onkeydown: move |event: KeyboardEvent| {
-                                        folder_field::folder_key(cockpit, owner, &event, submit);
+                                        if !folder_stays {
+                                            folder_field::folder_key(cockpit, owner, &event, submit);
+                                        } else if event.key() == Key::Enter {
+                                            event.prevent_default();
+                                            submit();
+                                        }
                                     },
                                 }
                             }
-                            if let Some(suggestion) = &shown.suggestion {
-                                span { class: "relocate-hint", "{suggestion}" }
+                            if let Some(hint) = &shown.folder_hint {
+                                span { class: "relocate-hint", "{hint}" }
                             }
                         }
                     }
@@ -276,7 +229,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                                         }
                                     },
                                 }
-                                span { "Copy the project’s memory too" }
+                                span { "{COPY_MEMORY}" }
                                 span { class: "relocate-about", "{about}" }
                             }
                         }
@@ -319,7 +272,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
                             if !steps_open || giving_up {
                                 span { class: "spinner", aria_hidden: true }
                             }
-                            if giving_up { "Giving up…" } else { "{doing}…" }
+                            if giving_up { "Giving up…" } else { "{doing}" }
                         }
                     },
                     Mode::Failed { .. } => rsx! {
@@ -339,18 +292,7 @@ pub fn RelocatePage(form: RelocateForm) -> Element {
     }
 }
 
-/// The page's title: what it asks, what it does, or how it ended.
-fn heading(action: RelocateAction, mode: Mode) -> &'static str {
-    match (mode, action) {
-        (Mode::Form, RelocateAction::Fork) => "Fork a conversation",
-        (Mode::Form, RelocateAction::Move) => "Move a conversation",
-        (Mode::Running { .. }, RelocateAction::Fork) => "Forking the conversation",
-        (Mode::Running { .. }, RelocateAction::Move) => "Moving the conversation",
-        (Mode::Failed { unsure }, _) => relocate::not_done_words(action, unsure),
-    }
-}
-
-/// "Esc gives the move up until Claude Code starts.", while it can.
+/// "Esc gives the move up until the agent starts there.", while it can.
 #[component]
 fn GiveUpHint(open: bool, action: RelocateAction) -> Element {
     let Some(shown) = use_presence(open.then_some(())) else {
@@ -359,7 +301,7 @@ fn GiveUpHint(open: bool, action: RelocateAction) -> Element {
     let noun = move_progress::noun(action);
     rsx! {
         span { class: if shown.leaving { "relocate-esc leaving" } else { "relocate-esc" },
-            "Esc gives the {noun} up until Claude Code starts."
+            "Esc gives the {noun} up until the agent starts there."
         }
     }
 }
@@ -383,7 +325,7 @@ pub(super) fn GiveUp(
                 button {
                     class: if small { "button small" } else { "button" },
                     onclick: move |event| onclick.call(event),
-                    "Give up"
+                    "{GIVE_UP}"
                 }
             }
         }
@@ -524,8 +466,8 @@ fn choose_machine(cockpit: Cockpit, agent: AgentId, machine: MachineId) {
     }
 }
 
-fn choose_account(cockpit: Cockpit, agent: AgentId, account: AccountId) {
-    cockpit.update(|state| relocate::pick_account(state, account, agent));
+fn choose_profile(cockpit: Cockpit, agent: AgentId, profile: ProfileId) {
+    cockpit.update(|state| relocate::pick_profile(state, profile, agent));
     focus_after_pick(cockpit, agent);
 }
 
@@ -544,10 +486,10 @@ fn focus_after_pick(cockpit: Cockpit, agent: AgentId) {
 }
 
 #[component]
-fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
+fn RelocateProfile(form: RelocateForm, label: Option<ProfileLabel>) -> Element {
     let cockpit: Cockpit = use_context();
     let agent = form.agent;
-    let open = form.menu == Some(RelocateMenu::Account);
+    let open = form.menu == Some(RelocateMenu::Profile);
     let mut picker = use_signal(|| None::<Rc<MountedData>>);
     let spot = use_signal(MenuSpot::default);
     rsx! {
@@ -556,46 +498,46 @@ fn RelocateAccount(form: RelocateForm, label: Option<AccountLabel>) -> Element {
                 class: if open { "menu-button relocate-picker open" } else { "menu-button relocate-picker" },
                 aria_haspopup: "listbox",
                 aria_expanded: open,
-                aria_label: "Account",
-                title: label.as_ref().map(|label| format!("Account: {}", label.name)),
+                aria_label: "Profile",
+                title: label.as_ref().map(|label| format!("Profile: {}", label.name)),
                 disabled: form.sending,
                 onmounted: move |event| picker.set(Some(event.data())),
                 onclick: move |event| {
                     event.stop_propagation();
-                    toggle_menu(cockpit, agent, RelocateMenu::Account, picker(), spot);
+                    toggle_menu(cockpit, agent, RelocateMenu::Profile, picker(), spot);
                 },
                 if let Some(label) = &label {
-                    AccountDot { color: label.color }
+                    ProfileDot { color: label.color }
                     span { class: "name-badge-text", "{label.name}" }
                 } else {
-                    "Pick an account"
+                    "Pick a profile"
                 }
                 Icon { kind: IconKind::ChevronDown, size: 12 }
             }
-            Presence { open, AccountList { form: form.clone(), spot: spot() } }
+            Presence { open, ProfileList { form: form.clone(), spot: spot() } }
         }
     }
 }
 
 #[component]
-fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
+fn ProfileList(form: RelocateForm, spot: MenuSpot) -> Element {
     let cockpit: Cockpit = use_context();
     let agent = form.agent;
     let mut lit = use_signal(|| None::<usize>);
-    let choices: Vec<AccountChoice> = relocate::account_choices(&cockpit.state.read(), &form);
+    let choices: Vec<ProfileChoice> = relocate::profile_choices(&cockpit.state.read(), &form);
     let current = lit().or_else(|| {
         choices
             .iter()
-            .position(|choice| Some(choice.label.id) == form.account)
+            .position(|choice| Some(choice.label.id) == form.profile)
     });
     let for_keys = choices.clone();
     rsx! {
         div {
-            id: ACCOUNT_LIST_ID,
+            id: PROFILE_LIST_ID,
             class: "popover menu picker-menu scroll",
             style: "--menu-x: {spot.x}px; --menu-y: {spot.y}px",
             role: "listbox",
-            aria_label: "Accounts",
+            aria_label: "Profiles",
             tabindex: -1,
             onclick: move |event| event.stop_propagation(),
             onmounted: move |event| async move {
@@ -631,7 +573,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                         event.prevent_default();
                         event.stop_propagation();
                         if let Some(choice) = current.and_then(|at| for_keys.get(at)) {
-                            choose_account(cockpit, agent, choice.label.id);
+                            choose_profile(cockpit, agent, choice.label.id);
                         }
                     }
                     Key::Tab => event.prevent_default(),
@@ -645,7 +587,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                     class: row_class(current == Some(index)),
                     role: "option",
                     tabindex: -1,
-                    aria_selected: Some(choice.label.id) == form.account,
+                    aria_selected: Some(choice.label.id) == form.profile,
                     title: "{choice.label.name}",
                     disabled: choice.blocked.is_some(),
                     onmousemove: move |_| {
@@ -653,8 +595,8 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
                             lit.set(Some(index));
                         }
                     },
-                    onclick: move |_| choose_account(cockpit, agent, choice.label.id),
-                    AccountDot { color: choice.label.color }
+                    onclick: move |_| choose_profile(cockpit, agent, choice.label.id),
+                    ProfileDot { color: choice.label.color }
                     span { class: "menu-label", "{choice.label.name}" }
                     span { class: "menu-value", "{row_note(choice.own, choice.blocked)}" }
                 }
@@ -665,10 +607,7 @@ fn AccountList(form: RelocateForm, spot: MenuSpot) -> Element {
 
 #[component]
 fn Facts(what: WhatHappens, action: RelocateAction) -> Element {
-    let (goes, stays) = match action {
-        RelocateAction::Fork => ("Copied", "Not copied"),
-        RelocateAction::Move => ("Moves", "Does not move"),
-    };
+    let FactTitles { goes, stays } = FactTitles::of(action);
     rsx! {
         div { class: "relocate-facts",
             FactGroup { class: "goes", title: goes, icon: IconKind::Check, lines: what.goes }

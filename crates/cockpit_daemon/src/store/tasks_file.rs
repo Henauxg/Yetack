@@ -76,7 +76,7 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        AccountId, AgentId, Effort, KeepRuns, LastRunWorks, MissedRun, PermissionMode, RunOutcome,
+        AgentId, Effort, KeepRuns, LastRunWorks, MissedRun, PermissionMode, ProfileId, RunOutcome,
         RunsIn, Schedule, TaskRun, TaskSpec, TaskTime, TaskZone, Timestamp, Weekday,
     };
 
@@ -97,7 +97,7 @@ mod tests {
         "mode": "acceptEdits",
         "runs_in": {
           "kind": "new_agent",
-          "account": 2,
+          "profile": 2,
           "folder": "/srv/shop",
           "if_last_run_works": "skip",
           "keep": "last_five"
@@ -176,7 +176,7 @@ mod tests {
                     effort: Some(Effort::High),
                     mode: Some(PermissionMode::AcceptEdits),
                     runs_in: RunsIn::NewAgent {
-                        account: AccountId::new(2),
+                        profile: ProfileId::new(2),
                         folder: PathBuf::from("/srv/shop"),
                         if_last_run_works: LastRunWorks::Skip,
                         keep: KeepRuns::LastFive,

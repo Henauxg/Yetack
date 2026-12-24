@@ -4,27 +4,29 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use claude_protocol::{ControlRequest, TaskId};
 use cockpit_protocol::{
     AgentId, ErrorBody, ErrorCode, Event, FindFilesParams, FoldersListParams, HistoryParams,
-    ListDirParams, MAX_LINE_BYTES, McpRemoveParams, McpToggleAction, ReadFileParams, Request,
-    ResponseBody, SessionResumeParams, Settings, SlashCommand, SpeechHintsParams,
-    StopProcessParams,
+    ListDirParams, LocateFilesParams, MAX_LINE_BYTES, MAX_LOCATED_FILES, McpRemoveParams,
+    McpToggleAction, ReadFileParams, Request, ResponseBody, SessionResumeParams, Settings,
+    SlashCommand, SpeechHintsParams, StopProcessParams,
 };
 use tokio::time;
 
-use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, Scope};
 use crate::daemon_config::HOME_ENV;
 use crate::git::GitError;
-use crate::hub::input::{ControlPurpose, HubInput, Reply};
-use crate::hub::state::{Agent, Hub};
-use crate::hub::{agents, errors, history, start};
+use crate::harness::HarnessRequest;
+use crate::harness::claude::words;
+use crate::hub::clients::ClientId;
+use crate::hub::input::{ControlPurpose, Reply};
+use crate::hub::state::{Agent, HistoryWait, Hub};
+use crate::hub::{agents, errors, history, past_sessions, start};
 use crate::machine_load::AgentRoot;
+use crate::profiles::ClaudeEnv;
 use crate::read_file::{Content, Found};
-use crate::sessions::AccountFolder;
+use crate::sessions::ProfileFolder;
 use crate::store::{DaemonSettings, LogName};
-use crate::transcript::{finished_edits, touched_files, words};
+use crate::transcript::finished_edits;
 use crate::{browse, git, machine_load, mcp_remove, read_file, sessions, speech_hints};
 
 /// The most JSON bytes of edits a file's answer holds.
@@ -40,6 +42,30 @@ struct FileAccess {
 }
 
 impl Hub {
+    /// Acts on a request from `client`: a terminal's depends on who shows it.
+    pub(super) fn client_request(&mut self, client: ClientId, request: Request, reply: Reply) {
+        match request {
+            Request::AgentTerminalOpen(params) => self.open_terminal(client, params, reply),
+            Request::MachineTerminalOpen(params) => {
+                self.open_machine_terminal(client, params, reply);
+            }
+            Request::TerminalAttach(params) => {
+                agents::respond(reply, self.attach_terminal(client, params));
+            }
+            Request::TerminalDetach(params) => {
+                agents::respond(reply, Ok(self.detach_terminal(client, params)));
+            }
+            Request::TerminalInput(params) => {
+                agents::respond(reply, self.type_in_terminal(client, params));
+            }
+            Request::TerminalResize(params) => {
+                agents::respond(reply, self.resize_terminal(client, params));
+            }
+            request => self.request(request, reply),
+        }
+    }
+
+    /// Acts on a request that is the same whoever sends it.
     pub(super) fn request(&mut self, request: Request, reply: Reply) {
         match request {
             Request::AgentStart(params) => self.start_agent(params, reply),
@@ -63,21 +89,22 @@ impl Hub {
             Request::AgentAnswer(params) => agents::respond(reply, self.answer(params)),
             Request::AgentInterrupt(params) => self.control(
                 params.agent,
-                ControlRequest::Interrupt,
+                HarnessRequest::Interrupt,
                 ControlPurpose::Interrupt(reply),
             ),
             Request::AgentStop(params) => agents::respond(reply, self.stop(params.agent)),
             Request::AgentResume(params) => self.resume(params.agent, ResponseBody::Done, reply),
+            Request::AgentRestart(params) => self.restart(params.agent, reply),
             Request::AgentRemove(params) => agents::respond(reply, self.remove(params.agent)),
             Request::AgentClose(params) => agents::respond(reply, self.close(params.agent)),
-            Request::AgentHistory(params) => agents::respond(reply, self.history(params)),
+            Request::AgentHistory(params) => self.history(params, reply),
             Request::AgentDetails(params) => {
                 // The answer holds what the clients hold, so a change held for the spacing goes
                 // out first.
                 self.send_held_details(params.agent);
                 let last_seq = self.last_seq;
                 let details = self.agent(params.agent).map(|agent| ResponseBody::Details {
-                    details: agent.sent_details().clone(),
+                    details: Box::new(agent.sent_details().clone()),
                     last_seq,
                 });
                 agents::respond(reply, details);
@@ -85,6 +112,7 @@ impl Hub {
             Request::AgentSetModel(params) => self.set_model(params, reply),
             Request::AgentSetEffort(params) => agents::respond(reply, self.set_effort(params)),
             Request::AgentSetMode(params) => self.set_mode(params, reply),
+            Request::AgentSetOption(params) => self.set_option(params, reply),
             Request::AgentRename(params) => agents::respond(reply, self.rename(params)),
             Request::AgentMark(params) => agents::respond(reply, self.mark(params)),
             Request::AgentFork(params) => self.fork(params, reply),
@@ -100,49 +128,47 @@ impl Hub {
             Request::AgentMove(params) => agents::respond(reply, self.move_agent(params)),
             Request::AgentContextUsage(params) => self.control(
                 params.agent,
-                ControlRequest::GetContextUsage,
+                HarnessRequest::ContextUsage,
                 ControlPurpose::ContextUsage(reply),
             ),
             Request::AgentStopTask(params) => self.control(
                 params.agent,
-                ControlRequest::StopTask {
-                    task_id: TaskId::new(params.task.as_str().to_owned()),
-                },
+                HarnessRequest::StopTask(params.task),
                 ControlPurpose::Done(reply),
             ),
             Request::AgentStopProcess(params) => self.stop_process(params, reply),
             Request::AgentMcpStatus(params) => self.control(
                 params.agent,
-                ControlRequest::McpStatus,
+                HarnessRequest::McpStatus,
                 ControlPurpose::McpStatus(Some(reply)),
             ),
             Request::AgentMcpReconnect(params) => self.control(
                 params.agent,
-                ControlRequest::McpReconnect {
-                    server_name: params.server,
+                HarnessRequest::McpReconnect {
+                    server: params.server,
                 },
                 ControlPurpose::McpChanged(reply),
             ),
             Request::AgentMcpToggle(params) => self.control(
                 params.agent,
-                ControlRequest::McpToggle {
-                    server_name: params.server,
+                HarnessRequest::McpToggle {
+                    server: params.server,
                     enabled: params.action == McpToggleAction::Enable,
                 },
                 ControlPurpose::McpChanged(reply),
             ),
             Request::AgentMcpSignIn(params) => self.control(
                 params.agent,
-                ControlRequest::McpAuthenticate {
-                    server_name: params.server,
+                HarnessRequest::McpSignIn {
+                    server: params.server,
                 },
                 ControlPurpose::McpSignIn(reply),
             ),
             Request::AgentMcpSignInCallback(params) => self.control(
                 params.agent,
-                ControlRequest::McpOauthCallbackUrl {
-                    server_name: params.server.clone(),
-                    callback_url: params.callback_url,
+                HarnessRequest::McpSignInCallback {
+                    server: params.server.clone(),
+                    url: params.callback_url,
                 },
                 ControlPurpose::McpSignInFinished {
                     server: params.server,
@@ -153,7 +179,7 @@ impl Hub {
                 let before = self.commands_of(params.agent);
                 self.control(
                     params.agent,
-                    ControlRequest::ReloadSkills,
+                    HarnessRequest::ReloadSkills,
                     ControlPurpose::ReloadSkills { reply, before },
                 );
             }
@@ -161,15 +187,11 @@ impl Hub {
                 let before = self.commands_of(params.agent);
                 self.control(
                     params.agent,
-                    ControlRequest::ReloadPlugins,
+                    HarnessRequest::ReloadPlugins,
                     ControlPurpose::ReloadPlugins { reply, before },
                 );
             }
-            Request::AgentTerminalOpen(params) => self.open_terminal(params, reply),
             Request::AgentTerminals(params) => self.list_terminals(params.agent, reply),
-            Request::TerminalAttach(params) => agents::respond(reply, self.attach_terminal(params)),
-            Request::TerminalInput(params) => agents::respond(reply, self.type_in_terminal(params)),
-            Request::TerminalResize(params) => agents::respond(reply, self.resize_terminal(params)),
             Request::TerminalClose(params) => agents::respond(reply, self.close_terminal(params)),
             Request::TerminalShare(params) => agents::respond(reply, self.share_terminal(params)),
             Request::TerminalRename(params) => agents::respond(reply, self.rename_terminal(params)),
@@ -188,6 +210,7 @@ impl Hub {
             Request::AgentReadFile(params) => self.read_file(params, reply),
             Request::AgentListDir(params) => self.list_dir(params, reply),
             Request::AgentFindFiles(params) => self.find_files(params, reply),
+            Request::AgentLocateFiles(params) => self.locate_files(params, reply),
             Request::AgentSpeechHints(params) => self.speech_hints(params, reply),
             Request::AgentGitFile(params) => {
                 self.git_request(params.agent, reply, |access| async move {
@@ -243,19 +266,43 @@ impl Hub {
                     "a search goes through a client's connection".to_owned(),
                 )),
             ),
+            Request::AgentTerminalOpen(_)
+            | Request::MachineTerminalOpen(_)
+            | Request::TerminalAttach(_)
+            | Request::TerminalDetach(_)
+            | Request::TerminalInput(_)
+            | Request::TerminalResize(_) => agents::respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::InvalidRequest,
+                    "a terminal goes through a client's connection".to_owned(),
+                )),
+            ),
             Request::FoldersList(params) => list_folders(params, reply),
             Request::ClaudeDefaults(params) => self.claude_defaults(params, reply),
             Request::MachineLoad => {
                 let roots = self.agent_roots();
                 self.load.query(roots, reply);
             }
-            Request::MachineTerminalOpen(params) => self.open_machine_terminal(params, reply),
+            Request::MachineHarnesses => self.list_harnesses(reply),
+            Request::MachineUpdateHarness(params) => self.update_harness(params, reply),
             Request::MachineTerminals => self.list_machine_terminals(reply),
-            Request::AccountsList => self.accounts_list(reply),
-            Request::AccountsAdd(params) => self.accounts_add(params, reply),
-            Request::AccountsChange(params) => self.accounts_change(params, reply),
-            Request::AccountsRemove(params) => {
-                agents::respond(reply, self.accounts_remove(params.account));
+            Request::ProfilesList => self.profiles_list(reply),
+            Request::ProfilesAdd(params) => self.profiles_add(params, reply),
+            Request::ProfilesChange(params) => self.profiles_change(params, reply),
+            Request::ProfilesRemove(params) => {
+                agents::respond(reply, self.profiles_remove(params.profile));
+            }
+            Request::ProfilesRefreshUsage(params) => {
+                self.profiles_refresh_usage(params.profile, reply);
+            }
+            Request::ProfilesResetSpend(params) => {
+                agents::respond(reply, self.reset_spend(params.profile));
+            }
+            Request::ProfilesModels(params) => self.profiles_models(params.profile, reply),
+            Request::ProfilesSignIn(params) => self.profiles_sign_in(params.profile, reply),
+            Request::ProfilesSignInCancel(params) => {
+                agents::respond(reply, Ok(self.profiles_sign_in_cancel(params.profile)));
             }
             Request::TasksList => agents::respond(reply, Ok(self.list_tasks())),
             Request::TasksSave(params) => self.save_task(params, reply),
@@ -280,10 +327,32 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    fn history(&self, params: HistoryParams) -> Result<ResponseBody, ErrorBody> {
-        let agent = self.agent(params.agent)?;
-        let page = history::page(agent.view.items(), params.before, params.limit);
-        Ok(ResponseBody::History(page))
+    /// While the agent's program has yet to repeat the conversation, the answer waits: a page
+    /// without it would read as an empty conversation.
+    fn history(&mut self, params: HistoryParams, reply: Reply) {
+        let Some(agent) = self.agents.get_mut(&params.agent) else {
+            return agents::respond(reply, Err(errors::agent_not_found(params.agent)));
+        };
+        if agent.awaits_past() {
+            // Those of clients that left meanwhile go.
+            agent.history_waits.retain(|wait| !wait.reply.is_closed());
+            agent.history_waits.push(HistoryWait { params, reply });
+            return;
+        }
+        agents::respond(reply, Ok(history_page(agent, &params)));
+    }
+
+    /// Answers the requests that waited for the conversation, once it came or will not come.
+    pub(super) fn answer_history_waits(&mut self, id: AgentId) {
+        let Some(agent) = self.agents.get_mut(&id) else {
+            return;
+        };
+        if agent.awaits_past() {
+            return;
+        }
+        for HistoryWait { params, reply } in std::mem::take(&mut agent.history_waits) {
+            agents::respond(reply, Ok(history_page(agent, &params)));
+        }
     }
 
     /// What the requests that read the agent's files need: its folder, the files it read or
@@ -292,7 +361,7 @@ impl Hub {
         let agent = self.agent(agent)?;
         Ok(FileAccess {
             folder: agent.record.folder.clone(),
-            touched: touched_files(agent.view.items(), &agent.view.details().changed_files),
+            touched: agent.view.touched_files(),
             home: std::env::var_os(HOME_ENV).map(PathBuf::from),
         })
     }
@@ -322,6 +391,7 @@ impl Hub {
                 home,
                 params.path,
                 params.ignored,
+                params.origin,
             )
             .await;
             let result = match found {
@@ -442,6 +512,24 @@ impl Hub {
         });
     }
 
+    fn locate_files(&self, params: LocateFilesParams, reply: Reply) {
+        let access = match self.file_access(params.agent) {
+            Ok(access) => access,
+            Err(error) => return agents::respond(reply, Err(error)),
+        };
+        let mut paths = params.paths;
+        paths.truncate(MAX_LOCATED_FILES);
+        tokio::spawn(async move {
+            let FileAccess {
+                folder,
+                touched,
+                home,
+            } = access;
+            let locations = read_file::locate_changed(folder, touched, home, paths).await;
+            agents::respond(reply, Ok(ResponseBody::FileLocations { locations }));
+        });
+    }
+
     fn speech_hints(&self, params: SpeechHintsParams, reply: Reply) {
         let folder = match self.agent(params.agent) {
             Ok(agent) => agent.record.folder.clone(),
@@ -479,8 +567,8 @@ impl Hub {
 
     fn mcp_remove(&self, params: McpRemoveParams, reply: Reply) {
         let found = self.agent(params.agent).and_then(|agent| {
-            let account = self.account(agent.record.account)?;
-            Ok((agent.record.folder.clone(), ClaudeEnv::new(&account)))
+            let profile = self.claude_profile(agent.record.profile)?;
+            Ok((agent.record.folder.clone(), ClaudeEnv::new(&profile)))
         });
         let (folder, env) = match found {
             Ok(found) => found,
@@ -515,21 +603,24 @@ impl Hub {
     /// Finds the session on disk, reads its transcript and resolves its folder in a task, which
     /// hands them back to the hub before the agent exists.
     fn sessions_resume(&mut self, params: SessionResumeParams, reply: Reply) {
-        let account = match self.account(params.account) {
-            Ok(account) => account,
+        let profile = match self.profile(params.profile) {
+            Ok(profile) => profile,
             Err(error) => return agents::respond(reply, Err(error)),
         };
-        if let Some(agent) = self.agent_with_session(&params.session, account.id) {
+        if let Some(agent) = self.agent_with_session(&params.session, profile.id) {
             return self.resume_for_session(agent, reply);
         }
-        let folder = AccountFolder {
-            account: account.id,
-            folder: account.folder,
+        if past_sessions::keeps_sessions(profile.harness) {
+            return self.resume_program_session(&profile, params.session, reply);
+        }
+        let folder = ProfileFolder {
+            profile: profile.id,
+            folder: profile.folder,
         };
         let asked_at = Instant::now();
         let closed_in = self
             .closed_choices
-            .folder(&params.session, account.id)
+            .folder(&params.session, profile.id)
             .map(Path::to_owned);
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
@@ -543,25 +634,9 @@ impl Hub {
                 Ok(Some(found)) => {
                     let folder = closed_in.unwrap_or_else(|| found.session.folder.clone());
                     let folder = start::resolve(folder).await;
-                    let input = HubInput::SessionFound {
-                        found: Box::new(found),
-                        folder,
-                        asked_at,
-                        reply,
-                    };
-                    if let Err(unsent) = inputs.send(input).await
-                        && let HubInput::SessionFound { reply, .. } = unsent.0
-                    {
-                        agents::respond(reply, Err(errors::stopping()));
-                    }
+                    past_sessions::hand_over(&inputs, found, folder, asked_at, reply).await;
                 }
-                Ok(None) => agents::respond(
-                    reply,
-                    Err(ErrorBody::new(
-                        ErrorCode::NotFound,
-                        "no such Claude session".to_owned(),
-                    )),
-                ),
+                Ok(None) => agents::respond(reply, Err(past_sessions::no_such_session())),
                 Err(error) => agents::respond(reply, Err(error.to_error_body())),
             }
         });
@@ -594,9 +669,16 @@ fn list_folders(params: FoldersListParams, reply: Reply) {
     });
 }
 
+fn history_page(agent: &Agent, params: &HistoryParams) -> ResponseBody {
+    let items = agent.view.items();
+    ResponseBody::History(history::page(items, params.before, params.limit))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+
+    use cockpit_protocol::HarnessKind;
 
     use super::*;
 
@@ -651,7 +733,7 @@ mod tests {
     #[tokio::test]
     async fn speech_hints_answer_the_agents_nearest_file_or_that_it_does_not_exist() {
         use cockpit_protocol::{
-            AccountId, Mark, Position, ResponseResult, SPEECH_HINTS_FILE, SPEECH_HINTS_FOLDER,
+            Mark, Position, ProfileId, ResponseResult, SPEECH_HINTS_FILE, SPEECH_HINTS_FOLDER,
             SpeechHintsFile, Timestamp,
         };
         use tokio::sync::oneshot;
@@ -680,10 +762,14 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
+            taken_up: None,
+            options: Vec::new(),
         };
         hub.add_agent(record, None, None);
         let mut ask = |agent: AgentId| {

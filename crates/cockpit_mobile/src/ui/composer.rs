@@ -1,61 +1,61 @@
-//! The composer under an agent's chat: the message, when Claude reads it, the slash button's
-//! menu, the model and the mode, and Send or Stop.
+//! The composer under an agent's chat: the message and its images, when the agent reads it, the
+//! slash button's menu, the model and the mode, and Send or Stop.
 
 use cockpit_app::format;
-use cockpit_app::state::actions;
+use cockpit_app::machine::MachineId;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
-use cockpit_protocol::{AgentId, PermissionMode, PromptDelivery};
+use cockpit_app::state::{Utf16Offset, actions, agent_options, model_menu};
+use cockpit_protocol::{AgentId, HarnessKind, PermissionMode, PromptDelivery};
 use dioxus::prelude::*;
 
+use super::attachments::{AttachButton, AttachmentList};
 use super::icons::{Icon, IconKind};
 use super::parts::Fold;
-use crate::composer_view::{self, ComposerView};
+use super::quotes::QuoteRows;
+use super::slash_list::SlashList;
+use crate::composer_view::{self, ComposerView, Holds};
 use crate::phone::Phone;
 use crate::phone_state::Picker;
+use crate::quotes_view;
 
-/// Writes the text it receives into the field it names, where the caret goes to the end. The
+/// Writes the text it receives into the field it names, and puts the caret where it says, else at
+/// the end. The
 /// field keeps the focus, so the keyboard stays up.
-const FIELD_TEXT_SCRIPT: &str = r#"
-const [id, text] = await dioxus.recv();
-const field = document.getElementById(id);
-if (field && field.value !== text) {
-  field.value = text;
-  field.setSelectionRange(text.length, text.length);
-}
-"#;
+const FIELD_TEXT_SCRIPT: &str = include_str!("composer_field_text.js");
 
-/// Gives the field it receives the focus, which opens the keyboard. The page under a menu stays
-/// inert until the render that closes the menu. An inert field takes no focus, so the script
-/// waits up to ten frames.
-const FOCUS_SCRIPT: &str = r#"
-const id = await dioxus.recv();
-const focus = (frames) => {
-  const field = document.getElementById(id);
-  if (!field) return;
-  if (field.closest("[inert]")) {
-    if (frames > 0) requestAnimationFrame(() => focus(frames - 1));
-    return;
-  }
-  field.focus();
-};
-focus(10);
-"#;
+/// Gives the field it receives the focus, at the end of its text, which opens the keyboard. The
+/// page under a menu stays inert until the render that closes the menu. An inert field takes no
+/// focus, so the script waits up to ten frames.
+const FOCUS_SCRIPT: &str = include_str!("composer_focus.js");
 
 /// The id of `agent`'s message field.
-fn field_id(agent: AgentId) -> String {
+pub fn field_id(agent: AgentId) -> String {
     format!("composer-{}", agent.get())
 }
 
 /// Puts the caret in `agent`'s message, for what follows a command the menu wrote there.
 pub fn focus_message(agent: AgentId) {
-    if let Err(error) = document::eval(FOCUS_SCRIPT).send(field_id(agent)) {
-        tracing::warn!("cannot focus the message field: {error}");
+    focus_field(field_id(agent));
+}
+
+/// Gives the focus to the field `id` names, which opens the keyboard.
+pub fn focus_field(id: String) {
+    if let Err(error) = document::eval(FOCUS_SCRIPT).send(id) {
+        tracing::warn!("cannot focus a field: {error}");
+    }
+}
+
+/// Writes `text` into the field `id` names, with the caret at `caret`, else at the end.
+pub fn write_field(id: String, text: String, caret: Option<Utf16Offset>) {
+    if let Err(error) = document::eval(FIELD_TEXT_SCRIPT).send((id, text, caret)) {
+        tracing::warn!("cannot write a field: {error}");
     }
 }
 
 #[component]
 pub fn Composer(agent: AgentId) -> Element {
     let phone: Phone = use_context();
+    let commenting = use_memo(move || quotes_view::field(&phone.drafts.read(), agent).is_some());
     let mut delivery = use_signal(|| PromptDelivery::Steer);
     // The number of the button's last send while it rests, so that the timer of an earlier send
     // does not cut a later send's rest short.
@@ -68,21 +68,22 @@ pub fn Composer(agent: AgentId) -> Element {
     let written_id = field_id.clone();
     use_effect(move || {
         writes();
-        let text = phone
-            .drafts
-            .peek()
-            .draft(agent)
-            .map(|draft| draft.text.clone())
-            .unwrap_or_default();
-        if let Err(error) = document::eval(FIELD_TEXT_SCRIPT).send((written_id.clone(), text)) {
-            tracing::warn!("cannot write the message field: {error}");
-        }
+        let drafts = phone.drafts.peek();
+        let text = drafts.draft(agent).map(|draft| draft.text.clone());
+        write_field(
+            written_id.clone(),
+            text.unwrap_or_default(),
+            drafts.written_caret(agent),
+        );
     });
     let view = composer_view::view(
         &phone.state.read(),
         &phone.drafts.read(),
         agent,
-        just_sent().is_some(),
+        Holds {
+            just_sent: just_sent().is_some(),
+            attaching: phone.phone.read().is_attaching(agent),
+        },
     );
     let Some(ComposerView {
         placeholder,
@@ -91,6 +92,8 @@ pub fn Composer(agent: AgentId) -> Element {
         can_send,
         steers,
         model,
+        program,
+        options,
         mode,
         exited,
     }) = view
@@ -125,87 +128,125 @@ pub fn Composer(agent: AgentId) -> Element {
         phone.change_with_drafts(|state, drafts| actions::start_menu(state, drafts, agent));
         pick(Picker::Commands(agent));
     };
-    let mode_label = format::mode_label(mode);
+    let harness = program.harness();
+    // The label and the icon of the mode button: none for a program that lists no mode.
+    let mode_button = match &options {
+        Some(options) => {
+            let own = options.mode.as_ref();
+            own.map(|own| (agent_options::current_name(own), IconKind::Bolt))
+        }
+        None => Some((
+            format::mode_label(harness, mode).to_owned(),
+            mode_icon(mode),
+        )),
+    };
+    let speaker = program.named();
+    let steered = match harness {
+        HarnessKind::ClaudeCode => "At its next step",
+        HarnessKind::Codex => "At once",
+        // The choice does not show.
+        HarnessKind::Acp => "After this turn",
+    };
+    let commands = actions::has_commands(&phone.state.read(), agent);
     rsx! {
-        div { class: "composer-wrap",
-            div { class: if exited { "composer exited" } else { "composer" },
-                textarea {
-                    id: "{field_id}",
-                    class: "composer-input",
-                    rows: "1",
-                    aria_label: "Message",
-                    placeholder,
-                    disabled: exited,
-                    oninput: move |event: FormEvent| {
-                        let mut drafts = phone.drafts;
-                        let mut drafts = drafts.write();
-                        drafts.draft_mut(agent).text = event.value();
-                        drafts.draft_typed(agent);
-                    },
-                }
-                Fold { open: steers,
-                    div { class: "segmented steer", role: "group", aria_label: "When Claude reads it",
-                        for (choice , words) in [
-                            (PromptDelivery::Steer, "At its next step"),
-                            (PromptDelivery::Queue, "After this turn"),
-                        ]
-                        {
-                            button {
-                                key: "{words}",
-                                class: if delivery() == choice { "segment chosen" } else { "segment" },
-                                r#type: "button",
-                                aria_pressed: delivery() == choice,
-                                onmousedown: keep_focus,
-                                onclick: move |_| delivery.set(choice),
-                                "{words}"
+        // The comment field takes its place, and it keeps its message meanwhile.
+        div {
+            class: if commenting() { "composer-dock away" } else { "composer-dock" },
+            inert: commenting().then_some(true),
+            SlashList { agent }
+            div { class: "composer-wrap",
+                div { class: if exited { "composer exited" } else { "composer" },
+                    QuoteRows { agent }
+                    AttachmentList { agent }
+                    textarea {
+                        id: "{field_id}",
+                        class: "composer-input",
+                        rows: "1",
+                        aria_label: "Message",
+                        placeholder,
+                        disabled: exited,
+                        oninput: move |event: FormEvent| {
+                            let mut drafts = phone.drafts;
+                            let mut drafts = drafts.write();
+                            drafts.draft_mut(agent).text = event.value();
+                            drafts.draft_typed(agent);
+                        },
+                    }
+                    Fold { open: steers,
+                        div { class: "segmented steer", role: "group", aria_label: "When {speaker} reads it",
+                            for (choice , words) in [
+                                (PromptDelivery::Steer, steered),
+                                (PromptDelivery::Queue, "After this turn"),
+                            ]
+                            {
+                                button {
+                                    key: "{words}",
+                                    class: if delivery() == choice { "segment chosen" } else { "segment" },
+                                    r#type: "button",
+                                    aria_pressed: delivery() == choice,
+                                    onmousedown: keep_focus,
+                                    onclick: move |_| delivery.set(choice),
+                                    "{words}"
+                                }
                             }
                         }
                     }
-                }
-                div { class: "composer-tools",
-                    button {
-                        class: "tap",
-                        r#type: "button",
-                        aria_label: actions::MENU_NAME,
-                        onclick: open_menu,
-                        Icon { kind: IconKind::Slash, size: 20 }
-                    }
-                    button {
-                        class: "menu-button model",
-                        r#type: "button",
-                        title: "{model}",
-                        aria_label: "Model: {model}",
-                        onclick: move |_| pick(Picker::Model(agent)),
-                        span { class: "menu-label", "{model}" }
-                        Icon { kind: IconKind::ChevronDown, size: 14 }
-                    }
-                    span { class: "spacer" }
-                    button {
-                        class: "menu-button",
-                        r#type: "button",
-                        aria_label: "Mode: {mode_label}",
-                        onclick: move |_| pick(Picker::Mode(agent)),
-                        Icon { kind: mode_icon(mode), size: 15 }
-                        span { class: "menu-label", "{mode_label}" }
-                    }
-                    // One button, so that Send and Stop change in place.
-                    button {
-                        class: match (end, resting) {
-                            (EndButton::Stop, _) => "send-button stop",
-                            (_, true) => "send-button resting",
-                            (_, false) if can_send => "send-button",
-                            (_, false) => "send-button resting",
-                        },
-                        r#type: "button",
-                        aria_label: if end == EndButton::Stop { "Stop the agent" } else { "Send the message" },
-                        // A resting button stays enabled and ignores the tap, as on the desktop.
-                        disabled: end != EndButton::Stop && !can_send && !resting,
-                        aria_disabled: resting,
-                        onmousedown: keep_focus,
-                        onclick: press,
-                        span { class: "stop-square", aria_hidden: true }
-                        span { class: "send-glyph", aria_hidden: true,
-                            Icon { kind: IconKind::ArrowUp, size: 20 }
+                    div { class: "composer-tools",
+                        AttachButton { agent, disabled: exited }
+                        button {
+                            class: "tap",
+                            r#type: "button",
+                            aria_label: actions::menu_name(commands),
+                            onclick: open_menu,
+                            Icon { kind: if commands { IconKind::Slash } else { IconKind::Dots }, size: 20 }
+                        }
+                        button {
+                            class: "menu-button model",
+                            r#type: "button",
+                            title: "{model}",
+                            aria_label: "Model: {model}",
+                            onclick: move |_| {
+                                phone.update(|state, _| model_menu::opened(state, MachineId::of(agent)));
+                                pick(Picker::Model(agent));
+                            },
+                            span { class: "menu-label", "{model}" }
+                            Icon { kind: IconKind::ChevronDown, size: 14 }
+                        }
+                        span { class: "spacer" }
+                        if let Some((label, icon)) = mode_button {
+                            button {
+                                class: "menu-button",
+                                r#type: "button",
+                                aria_label: "Mode: {label}",
+                                onclick: move |_| pick(Picker::Mode(agent)),
+                                Icon { kind: icon, size: 15 }
+                                span { class: "menu-label", "{label}" }
+                            }
+                        }
+                        // One button, so that Send and Stop change in place.
+                        button {
+                            class: match (end, resting) {
+                                (EndButton::Stop, _) => "send-button stop",
+                                (_, true) => "send-button resting",
+                                (_, false) if can_send => "send-button",
+                                (_, false) => "send-button resting",
+                            },
+                            r#type: "button",
+                            aria_label: if end == EndButton::Stop { "Stop the agent" } else { "Send the message" },
+                            // A resting button stays enabled and ignores the tap, as on the desktop.
+                            disabled: end != EndButton::Stop && !can_send && !resting,
+                            aria_disabled: resting,
+                            // Stop lets the focus go: Android would open a closed keyboard again.
+                            onmousedown: move |event| {
+                                if end != EndButton::Stop {
+                                    keep_focus(event);
+                                }
+                            },
+                            onclick: press,
+                            span { class: "stop-square", aria_hidden: true }
+                            span { class: "send-glyph", aria_hidden: true,
+                                Icon { kind: IconKind::ArrowUp, size: 20 }
+                            }
                         }
                     }
                 }
@@ -216,7 +257,7 @@ pub fn Composer(agent: AgentId) -> Element {
 
 /// Leaves the focus where it is: a tap on a button would take it off the message, and the
 /// keyboard would close.
-fn keep_focus(event: MouseEvent) {
+pub(super) fn keep_focus(event: MouseEvent) {
     event.prevent_default();
 }
 
@@ -227,5 +268,66 @@ pub fn mode_icon(mode: PermissionMode) -> IconKind {
         PermissionMode::AcceptEdits => IconKind::Pencil,
         PermissionMode::Plan => IconKind::List,
         PermissionMode::Auto | PermissionMode::BypassPermissions => IconKind::Bolt,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+    use std::rc::Rc;
+
+    use cockpit_protocol::AgentStatus;
+    use dioxus::dioxus_core::{AttributeValue, ElementId, Mutation};
+    use dioxus::html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+
+    use super::*;
+    use crate::demo;
+    use crate::phone::testing;
+
+    #[expect(non_snake_case, reason = "a component")]
+    fn SelectedAgentsComposer() -> Element {
+        let phone: Phone = use_context();
+        let agent = phone.state.peek().ui.selected.unwrap();
+        rsx! {
+            Composer { agent }
+        }
+    }
+
+    /// The element that `label` names.
+    fn labelled(edits: &[Mutation], label: &str) -> Option<ElementId> {
+        edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "aria-label",
+                value: AttributeValue::Text(text),
+                id,
+                ..
+            } if text == label => Some(*id),
+            _ => None,
+        })
+    }
+
+    /// Whether a press on the button `label` names, with an empty message to an agent that is
+    /// `status`, leaves the focus on the message.
+    fn press_keeps_focus(status: AgentStatus, label: &str) -> bool {
+        let (mut state, own, agent) = demo::opened();
+        state.agents.get_mut(&agent).unwrap().summary.status = status;
+        let mut dom = testing::dom(state, own, SelectedAgentsComposer);
+        let button = labelled(&dom.rebuild_to_vec().edits, label).unwrap();
+        set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+        let press = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+
+        dom.runtime()
+            .handle_event("mousedown", press.clone(), button);
+
+        !press.default_action_enabled()
+    }
+
+    #[test]
+    fn stop_lets_go_of_the_message_and_send_keeps_it() {
+        assert!(!press_keeps_focus(AgentStatus::Working, "Stop the agent"));
+        assert!(press_keeps_focus(AgentStatus::Idle, "Send the message"));
     }
 }

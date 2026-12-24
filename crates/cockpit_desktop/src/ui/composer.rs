@@ -3,15 +3,20 @@
 //! agent map, the prompt cache timer, Send later, and Send and Stop.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
+use cockpit_app::state::agent_options::AgentOptions;
 use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
+use cockpit_app::state::product::Product;
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
-use cockpit_app::state::{PaletteOrigin, Popover, accounts, actions, agent_map};
+use cockpit_app::state::{
+    PaletteOrigin, Popover, actions, agent_map, harnesses, profiles, waiting_messages,
+};
 use cockpit_protocol::{AgentId, AgentStatus, Image, PromptDelivery, PromptId, SubagentStatus};
 use dioxus::prelude::*;
 
@@ -24,19 +29,33 @@ use crate::ui::move_bar::MoveBar;
 use crate::ui::palette::Palette;
 use crate::ui::presence::Presence;
 use crate::ui::prompt_box::{PromptBox, PromptTarget};
-use crate::ui::prompt_menus::{AgentModeMenu, AgentModelMenu, ModePick, ModelPick};
+use crate::ui::prompt_menus::{
+    AgentModeMenu, AgentModelMenu, AgentOptionsMenu, AgentOwnModeMenu, ModePick, ModelPick,
+};
 use crate::ui::quotes::{QuoteRows, chat_is_wide};
 use crate::ui::send_later::SendLaterMenu;
 use crate::ui::waiting_prompts::WaitingPrompts;
 
-fn placeholder(status: AgentStatus) -> &'static str {
+fn placeholder(status: AgentStatus, program: Product, commands: bool) -> String {
+    let speaker = program.speaker();
+    let harness = program.harness();
     match status {
-        AgentStatus::NeedsYou => "Answer above, or tell Claude what to do instead",
-        AgentStatus::Working => {
-            "Claude reads this at its next step. Alt+Enter waits for the turn to end."
+        AgentStatus::NeedsYou => {
+            let named = program.named();
+            format!("Answer above, or tell {named} what to do instead")
         }
-        AgentStatus::Idle => "Ask for a change. Type / for commands and skills.",
-        AgentStatus::Exited => "Resume the agent to send a message",
+        AgentStatus::Working if !harnesses::steers(harness) => {
+            format!("{speaker} reads this {}.", harnesses::read_moment(harness))
+        }
+        AgentStatus::Working => format!(
+            "{speaker} reads this {}. Alt+Enter waits for the turn to end.",
+            harnesses::read_moment(harness)
+        ),
+        AgentStatus::Idle if commands => {
+            "Ask for a change. Type / for commands and skills.".to_owned()
+        }
+        AgentStatus::Idle => "Ask for a change.".to_owned(),
+        AgentStatus::Exited => "Resume the agent to send a message".to_owned(),
     }
 }
 
@@ -47,13 +66,17 @@ fn end_label(end: EndButton) -> &'static str {
     }
 }
 
-fn end_title(end: EndButton) -> &'static str {
+fn end_title(end: EndButton, program: Product) -> String {
     match end {
-        EndButton::Stop => end_label(end),
-        EndButton::SendNow => {
-            "Send now: Claude reads it at its next step (Enter). Alt+Enter queues it until the turn ends."
+        EndButton::Stop => end_label(end).to_owned(),
+        EndButton::SendNow if !harnesses::steers(program.harness()) => {
+            "Send the message (Enter). It waits for the turn to end.".to_owned()
         }
-        EndButton::Send => "Send the message (Enter)",
+        EndButton::SendNow => format!(
+            "{} (Enter). Alt+Enter queues it until the turn ends.",
+            waiting_messages::send_now_title(program)
+        ),
+        EndButton::Send => "Send the message (Enter)".to_owned(),
     }
 }
 
@@ -87,7 +110,7 @@ pub fn Composer() -> Element {
     };
     let agent = entry.id();
     let summary = &entry.summary;
-    let status = accounts::turn_status(summary);
+    let status = profiles::turn_status(summary);
     let draft = drafts.draft(agent).cloned().unwrap_or_default();
     let popover = state.ui.popover;
     let exited = status == AgentStatus::Exited;
@@ -111,6 +134,11 @@ pub fn Composer() -> Element {
     let model = summary.model.clone();
     let effort = summary.effort;
     let mode = summary.mode;
+    let harness = summary.harness;
+    let program = Product::of_summary(&state, summary);
+    let options = AgentOptions::of(&state, agent).map(Rc::new);
+    let commands = actions::has_commands(&state, agent);
+    let menu_name = actions::menu_name(commands);
     let can_send = !exited && !draft.is_empty();
     let title = summary.title.clone();
     let map_status = entry.details.loaded().and_then(agent_map::live_status);
@@ -145,10 +173,18 @@ pub fn Composer() -> Element {
                     Palette { agent, origin }
                 }
                 Presence { open: popover == Some(Popover::Model),
-                    AgentModelMenu { agent, model: model.clone(), effort }
+                    if let Some(options) = options.clone() {
+                        AgentOptionsMenu { agent, program, options }
+                    } else {
+                        AgentModelMenu { agent, model: model.clone(), effort }
+                    }
                 }
                 Presence { open: popover == Some(Popover::Mode),
-                    AgentModeMenu { agent, mode }
+                    if let Some(options) = options.clone() {
+                        AgentOwnModeMenu { agent, program, options }
+                    } else {
+                        AgentModeMenu { agent, harness, mode }
+                    }
                 }
                 Presence { open: later_open,
                     SendLaterMenu { agent }
@@ -158,12 +194,18 @@ pub fn Composer() -> Element {
                 WaitingPrompts { agent, prompts: waiting, sending, scheduled, hold, images: waiting_images }
                 PromptBox {
                     target: PromptTarget::Composer(agent),
-                    placeholder: placeholder(status),
+                    placeholder: placeholder(status, program, commands),
                     aria_label: format!("Message {title}"),
                     rows: 2,
                     disabled: exited,
-                    model: ModelPick::Agent { model, effort },
-                    mode: ModePick::Agent { mode },
+                    model: match options.clone() {
+                        Some(options) => ModelPick::Options { options },
+                        None => ModelPick::Agent { agent, model, effort },
+                    },
+                    mode: match options {
+                        Some(options) => ModePick::Options { options },
+                        None => ModePick::Agent { harness, mode },
+                    },
                     head: rsx! {
                         if !draft.quotes.is_empty() {
                             QuoteRows { agent, quotes: draft.quotes.clone(), wide: chat_is_wide(&state, agent) }
@@ -172,10 +214,10 @@ pub fn Composer() -> Element {
                     tools_start: rsx! {
                         button {
                             class: if popover == Some(Popover::Palette(PaletteOrigin::Button)) { "icon-button small active" } else { "icon-button small" },
-                            aria_label: actions::MENU_NAME,
-                            title: actions::MENU_NAME,
+                            aria_label: menu_name,
+                            title: menu_name,
                             onclick: move |_| cockpit.change_with_drafts(|state, drafts| actions::toggle_palette(state, drafts, agent)),
-                            Icon { kind: IconKind::Slash, size: 16 }
+                            Icon { kind: if commands { IconKind::Slash } else { IconKind::Dots }, size: 16 }
                         }
                         button {
                             class: "icon-button small map-button",
@@ -187,11 +229,13 @@ pub fn Composer() -> Element {
                                 span { class: "live-dot {format::subagent_status_class(status)}", aria_hidden: true }
                             }
                         }
-                        span {
-                            class: if cache_low { "cache-timer warning" } else { "cache-timer" },
-                            title: "Prompt cache: {cache_text}",
-                            Icon { kind: IconKind::Clock, size: 14 }
-                            span { "{cache_short}" }
+                        if harnesses::has_cache_timer(harness) {
+                            span {
+                                class: if cache_low { "cache-timer warning" } else { "cache-timer" },
+                                title: "Prompt cache: {cache_text}",
+                                Icon { kind: IconKind::Clock, size: 14 }
+                                span { "{cache_short}" }
+                            }
                         }
                     },
                     tools_end: rsx! {
@@ -211,7 +255,7 @@ pub fn Composer() -> Element {
                                 (_, false) => "send-button",
                             },
                             aria_label: end_label(end),
-                            title: end_title(end),
+                            title: end_title(end, program),
                             disabled: end == EndButton::Send && !can_send && !resting,
                             aria_disabled: resting,
                             oncontextmenu: move |event| {
@@ -249,5 +293,39 @@ pub fn Composer() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_composer_names_who_reads_the_message_and_when() {
+        let working = |program| placeholder(AgentStatus::Working, program, true);
+
+        assert_eq!(
+            working(Product::ClaudeCode),
+            "Claude reads this at its next step. Alt+Enter waits for the turn to end."
+        );
+        assert_eq!(
+            working(Product::Codex),
+            "Codex reads this at once. Alt+Enter waits for the turn to end."
+        );
+        assert_eq!(
+            end_title(EndButton::SendNow, Product::Codex),
+            "Send now: Codex reads it at once (Enter). Alt+Enter queues it until the turn ends."
+        );
+    }
+
+    #[test]
+    fn a_program_without_commands_gets_no_word_of_them() {
+        let idle = |commands| placeholder(AgentStatus::Idle, Product::Codex, commands);
+
+        assert_eq!(idle(false), "Ask for a change.");
+        assert_eq!(
+            idle(true),
+            "Ask for a change. Type / for commands and skills."
+        );
     }
 }

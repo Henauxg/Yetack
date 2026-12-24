@@ -1,23 +1,28 @@
-//! The cards that wait for your answer in the chat: an approval, a plan, Claude's questions and
-//! the sign-in of an account, and the line of a request once answered.
+//! The cards that wait for your answer in the chat: an approval, a plan, the agent's questions and
+//! the sign-in of a profile, and the line of a request once answered.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use cockpit_app::machine::MachineId;
 use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
+use cockpit_app::state::code_sign_in::{self, CodeSignIn};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{QuestionDraft, accounts, actions};
+use cockpit_app::state::{QuestionDraft, SentAnswer, actions, profiles};
 use cockpit_protocol::{
-    AgentId, AnswerState, ApprovalDecision, ItemId, PlanDecision, Question, Selection,
+    AgentId, AllowOnce, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, ProfileId,
+    Question, Selection,
 };
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
-use super::parts::{CommandBox, Fold};
+use super::parts::{self, CommandBox, FileNameLink, Fold};
+use super::presence::use_presence;
 use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
 use crate::phone::{Clock, Phone};
+use crate::platform::Platform;
 
 /// For this long after a pick shows the next question, the options take no tap: a quick second
 /// tap would land on an option of a question not yet read. The panel's fade lasts about as long.
@@ -53,8 +58,11 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
         input,
         edit,
         reason,
+        allow_once,
+        always,
         sent,
     } = approval;
+    let always_pending = pending.clone();
     let answer = move |decision: ApprovalDecision| {
         let pending = pending.clone();
         move |_| {
@@ -78,7 +86,7 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
             // What is allowed shows before it is allowed.
             if let Some(edit) = edit {
                 div { class: "approval-edit",
-                    span { class: "path-link", title: "{edit.name}", "{edit.name}" }
+                    FileNameLink { agent, file: edit.file }
                     match edit.diff {
                         EditDiff::Rows { rows, more } => rsx! {
                             div { class: "diff-box",
@@ -105,12 +113,33 @@ pub fn ApprovalCard(agent: AgentId, approval: ApprovalView) -> Element {
                 span { class: "card-note", "{reason}" }
             }
             div { class: "card-actions stretch",
-                button {
-                    class: "button primary",
-                    r#type: "button",
-                    disabled: sent,
-                    onclick: answer(ApprovalDecision::Allow),
-                    "{cards::ALLOW_ONCE}"
+                if allow_once == AllowOnce::Offered {
+                    button {
+                        class: "button primary",
+                        r#type: "button",
+                        disabled: sent,
+                        onclick: answer(ApprovalDecision::Allow),
+                        "{cards::ALLOW_ONCE}"
+                    }
+                }
+                for choice in always {
+                    {
+                        let pending = always_pending.clone();
+                        let id = choice.id.clone();
+                        rsx! {
+                            button {
+                                key: "{choice.id.as_str()}",
+                                class: "button always-choice",
+                                r#type: "button",
+                                disabled: sent,
+                                onclick: move |_| {
+                                    let (pending, id) = (pending.clone(), id.clone());
+                                    phone.change(|_, _| actions::answer_always(agent, pending, id));
+                                },
+                                "{choice.name}"
+                            }
+                        }
+                    }
                 }
                 button {
                     class: "button",
@@ -153,7 +182,7 @@ pub fn ApprovalStepView(agent: AgentId, step: ApprovalStep, linked: &'static str
             }
         }
         if let Some(request) = line {
-            RequestLineView { request, linked, arriving: drawn_with_card }
+            RequestLineView { agent, request, linked, arriving: drawn_with_card }
         }
     }
 }
@@ -189,10 +218,16 @@ fn DiffRowView(row: DiffRow) -> Element {
     }
 }
 
-/// A request Claude Code no longer waits on: its tool, what became of it, and what it asked, which
+/// A request the agent no longer waits on: its tool, what became of it, and what it asked, which
 /// a tap shows whole. `arriving`: it takes the place of a card answered a moment ago.
 #[component]
-fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -> Element {
+fn RequestLineView(
+    agent: AgentId,
+    request: RequestLine,
+    linked: &'static str,
+    arriving: bool,
+) -> Element {
+    let phone: Phone = use_context();
     let mut open = use_signal(|| false);
     let RequestLine {
         tool,
@@ -216,7 +251,7 @@ fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -
                 aria_expanded: foldable.then_some(shown),
                 onclick: move |_| open.toggle(),
                 span { class: "tool-name", title: "{tool}", "{tool}" }
-                span { class: "answer-tag", title: answer.title(),
+                span { class: "answer-tag", title: answer.title(phone.product(agent)),
                     if let Some(sign) = sign {
                         Icon { kind: sign, size: 13 }
                     }
@@ -250,7 +285,7 @@ fn RequestLineView(request: RequestLine, linked: &'static str, arriving: bool) -
 }
 
 #[component]
-pub fn PlanCard(agent: AgentId, plan: PlanView) -> Element {
+pub fn PlanCard(agent: AgentId, item: ItemId, plan: PlanView) -> Element {
     let phone: Phone = use_context();
     let PlanView {
         pending,
@@ -275,10 +310,12 @@ pub fn PlanCard(agent: AgentId, plan: PlanView) -> Element {
         div { class: card_class("plan-card", waiting),
             div { class: "card-head",
                 Icon { kind: IconKind::List, size: 16 }
-                span { class: "card-title", "{cards::PLAN_HEADING}" }
+                span { class: "card-title", "{cards::plan_heading(phone.product(agent))}" }
                 WaitingPill { shown: waiting && !sent }
             }
-            Markdown { markdown, folder }
+            div { class: "quotable", "data-quote-item": "{item.get()}",
+                Markdown { agent, markdown, folder }
+            }
             Fold { open: waiting, instant: true,
                 div { class: "card-actions column",
                     for (decision , class) in [
@@ -306,13 +343,19 @@ pub fn PlanCard(agent: AgentId, plan: PlanView) -> Element {
 }
 
 #[component]
-pub fn QuestionCard(agent: AgentId, item: ItemId, question: Question, sent: bool) -> Element {
+pub fn QuestionCard(
+    agent: AgentId,
+    item: ItemId,
+    question: Question,
+    sent: Option<SentAnswer>,
+    refusal: Option<String>,
+) -> Element {
     let waiting = question.answer == AnswerState::Waiting;
     // Only a card answered while on screen folds into its line: one drawn answered shows at once.
     let drawn_waiting = use_hook(|| waiting);
     rsx! {
         Fold { open: waiting, instant: true,
-            WaitingQuestion { agent, item, question: question.clone(), sent }
+            WaitingQuestion { agent, item, question: question.clone(), sent, refusal }
         }
         Fold { open: !waiting, instant: !drawn_waiting,
             EndedQuestion { question }
@@ -323,36 +366,45 @@ pub fn QuestionCard(agent: AgentId, item: ItemId, question: Question, sent: bool
 /// A question that waits: one tab per question, its options, an "Other" field, and the buttons.
 /// The questions' panels share one place, so the card keeps the height of the tallest.
 #[component]
-fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool) -> Element {
+fn WaitingQuestion(
+    agent: AgentId,
+    item: ItemId,
+    question: Question,
+    sent: Option<SentAnswer>,
+    refusal: Option<String>,
+) -> Element {
     let phone: Phone = use_context();
-    let pending = question.pending.clone();
+    let for_draft = question.clone();
     // Its own draft alone: typing elsewhere leaves the card as it is.
-    let draft = use_memo(move || phone.drafts.read().questions.get(&pending).cloned());
+    let draft = use_memo(move || phone.drafts.read().question(&for_draft).into_owned());
     // Once answered, the card folds shut as it was: the state has let its draft go.
-    let mut last = use_hook(|| CopyValue::new((None::<QuestionDraft>, false)));
-    let (draft, sent) = if question.answer == AnswerState::Waiting {
+    let mut last = use_hook(|| CopyValue::new((QuestionDraft::default(), None::<SentAnswer>)));
+    let (draft, sent_answer) = if question.answer == AnswerState::Waiting {
         let live = (draft(), sent);
         last.set(live.clone());
         live
     } else {
         last.peek().clone()
     };
+    let sent = sent_answer.is_some();
     let moved_at = use_signal(|| None::<Instant>);
     let count = question.questions.len();
-    let shown = actions::shown_question(&question, draft.as_ref());
-    let has_answer = |asked: usize| draft.as_ref().is_some_and(|draft| draft.has_answer(asked));
-    let answered = (0..count).filter(|&asked| has_answer(asked)).count();
-    let complete = count == 0 || actions::question_answers(&question, draft.as_ref()).is_some();
-    let next = actions::next_unanswered(&question, draft.as_ref())
-        .filter(|_| !complete)
-        .and_then(|next| {
-            let asked = question.questions.get(next)?;
-            Some((next, cards::tab_label(asked, next)))
-        });
-    let send_label = if sent {
+    let shown = actions::shown_question(&question, &draft);
+    let answered = (0..count).filter(|&asked| draft.has_answer(asked)).count();
+    let complete = actions::question_answers(&question, &draft).is_some();
+    let next = actions::next_question(&question, &draft).and_then(|next| {
+        let asked = question.questions.get(next)?;
+        Some((next, cards::tab_label(asked, next)))
+    });
+    let send_label = if sent_answer == Some(SentAnswer::Answer) {
         cards::SENDING
     } else {
         cards::send_answers_label(count)
+    };
+    let decline_label = if sent_answer == Some(SentAnswer::Decline) {
+        cards::DECLINING
+    } else {
+        cards::DECLINE
     };
     let for_tabs = question.clone();
     let for_next = question.clone();
@@ -360,7 +412,7 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
         div { class: "card question-card waiting",
             div { class: "card-head",
                 Icon { kind: IconKind::Info, size: 16 }
-                span { class: "card-title", "{cards::question_heading(&question)}" }
+                span { class: "card-title", "{cards::question_heading(phone.product(agent), &question)}" }
                 if count > 1 {
                     span { class: "question-count", "{answered} of {count} answered" }
                 }
@@ -369,7 +421,7 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
                 div { class: "question-tabs", role: "tablist",
                     for (index , tab) in question.questions.iter().enumerate() {
                         {
-                            let done = has_answer(index);
+                            let done = draft.has_answer(index);
                             let question = for_tabs.clone();
                             let label = cards::tab_label(tab, index);
                             rsx! {
@@ -403,20 +455,21 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
                         question: question.clone(),
                         index,
                         shown: index == shown,
-                        picks: draft.as_ref().and_then(|draft| draft.picks.get(index).cloned()).unwrap_or_default(),
-                        other: draft.as_ref().and_then(|draft| draft.other.get(index).cloned()).unwrap_or_default(),
+                        picks: draft.picks.get(index).cloned().unwrap_or_default(),
+                        other: draft.other.get(index).cloned().unwrap_or_default(),
                         multiple: asked.selection == Selection::Multiple,
                         sent,
                         moved_at,
                     }
                 }
             }
+            RefusalRow { refusal }
             div { class: "card-actions stretch",
                 if count > 1 {
                     button {
-                        class: "button",
+                        class: "button next-question",
                         r#type: "button",
-                        disabled: next.is_none() || sent,
+                        disabled: next.is_none(),
                         onclick: move |_| {
                             if let Some((next, _)) = next {
                                 let mut drafts = phone.drafts;
@@ -424,7 +477,9 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
                             }
                         },
                         match &next {
-                            Some((_, label)) => rsx! { "Next: {label}" },
+                            Some((_, label)) => rsx! {
+                                span { class: "next-label", "Next: {label}" }
+                            },
                             None => rsx! { "Next" },
                         }
                     }
@@ -439,6 +494,37 @@ fn WaitingQuestion(agent: AgentId, item: ItemId, question: Question, sent: bool)
                         });
                     },
                     "{send_label}"
+                }
+                if question.decline != Decline::Unavailable {
+                    button {
+                        class: "button decline",
+                        r#type: "button",
+                        disabled: sent,
+                        onclick: move |_| {
+                            phone.change(|state, _| actions::decline_question(state, agent, item));
+                        },
+                        "{decline_label}"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The line that says why the last answer was refused. A line there as its card is drawn shows at
+/// once.
+#[component]
+fn RefusalRow(refusal: Option<String>) -> Element {
+    let refused_at_mount = use_hook(|| refusal.is_some());
+    let Some(shown) = use_presence(refusal) else {
+        return rsx! {};
+    };
+    let fold = parts::fold_class(&shown, refused_at_mount);
+    rsx! {
+        div { class: "refusal-fold {fold}", inert: shown.leaving.then_some(true),
+            div { class: "fold-clip",
+                span { class: "card-refusal", role: "alert",
+                    "{cards::refusal_words(&shown.value)}"
                 }
             }
         }
@@ -477,8 +563,8 @@ fn QuestionPanel(
             aria_hidden: !shown,
             p { class: "question-text",
                 "{asked.text}"
-                if multiple {
-                    span { class: "question-kind", " {cards::PICK_ANY}" }
+                if let Some(kind) = cards::question_kind(&asked) {
+                    span { class: "question-kind", " {kind}" }
                 }
             }
             div { class: "option-list", role: if multiple { "group" } else { "radiogroup" },
@@ -506,7 +592,7 @@ fn QuestionPanel(
                                     actions::pick_option(&mut drafts, &question, index, option_index);
                                     let now_shown = actions::shown_question(
                                         &question,
-                                        drafts.questions.get(&question.pending),
+                                        &drafts.question(&question),
                                     );
                                     if now_shown != index {
                                         moved_at.set(Some(Instant::now()));
@@ -523,19 +609,21 @@ fn QuestionPanel(
                         }
                     }
                 }
-                label { class: if other_counts { "option-row other picked" } else { "option-row other" },
-                    span { class: mark, aria_hidden: true }
-                    input {
-                        class: "option-other",
-                        r#type: "text",
-                        aria_label: cards::OTHER_ANSWER,
-                        placeholder: cards::OTHER_PLACEHOLDER,
-                        disabled: sent,
-                        initial_value: "{other}",
-                        oninput: move |event: FormEvent| {
-                            let mut drafts = phone.drafts;
-                            actions::set_other_answer(&mut drafts.write(), &for_other, index, event.value());
-                        },
+                if let Some(field) = cards::text_field(&asked) {
+                    label { class: if other_counts { "option-row other picked" } else { "option-row other" },
+                        span { class: mark, aria_hidden: true }
+                        input {
+                            class: "option-other",
+                            r#type: "text",
+                            aria_label: field.name,
+                            placeholder: field.placeholder,
+                            disabled: sent,
+                            initial_value: "{other}",
+                            oninput: move |event: FormEvent| {
+                                let mut drafts = phone.drafts;
+                                actions::set_other_answer(&mut drafts.write(), &for_other, index, event.value());
+                            },
+                        }
                     }
                 }
             }
@@ -543,7 +631,7 @@ fn QuestionPanel(
     }
 }
 
-/// A question once answered or withdrawn: one line, and a tap shows each answer.
+/// A question once answered, declined or withdrawn: one line, and a tap shows each answer.
 #[component]
 fn EndedQuestion(question: Question) -> Element {
     let mut open = use_signal(|| false);
@@ -581,7 +669,73 @@ fn EndedQuestion(question: Question) -> Element {
     }
 }
 
-/// The card of an agent whose turn found no login: how to sign in, whether the account is signed
+/// A sign-in by a code: a button, then the page and the code, or why it failed.
+#[component]
+fn CodeSignInBox(machine: MachineId, profile: ProfileId) -> Element {
+    let phone: Phone = use_context();
+    let sign_in = code_sign_in::shown(&phone.state.read(), machine, profile);
+    let start = move |_| phone.change(|state, _| code_sign_in::start(state, machine, profile));
+    let cancel = move |_| phone.change(|state, _| code_sign_in::cancel(state, machine, profile));
+    let steps = use_presence(sign_in.as_ref().and_then(CodeSignIn::code).cloned());
+    let words = sign_in.as_ref().map(CodeSignIn::words).unwrap_or_default();
+    rsx! {
+        if let Some(shown) = &steps {
+            div { class: parts::fold_class(shown, false), inert: shown.leaving.then_some(true),
+                div { class: "fold-clip",
+                    div { class: "code-steps",
+                        span { class: "card-note", "Open this page and sign in, here or on another device. Type this code there." }
+                        CommandBox { command: shown.value.code.clone() }
+                        CodePageButton { url: shown.value.url.clone() }
+                    }
+                }
+            }
+        }
+        match sign_in {
+            None => rsx! {
+                button { class: "button primary", r#type: "button", onclick: start, "{code_sign_in::START}" }
+            },
+            Some(CodeSignIn::Starting | CodeSignIn::Waiting(_)) => rsx! {
+                div { class: "signin-status", role: "status",
+                    span { class: "spinner", aria_hidden: true }
+                    span { class: "signin-words", span { class: "signin-state", "{words}" } }
+                    button { class: "button", r#type: "button", onclick: cancel, "Cancel" }
+                }
+            },
+            Some(CodeSignIn::Failed(reason)) => rsx! {
+                div { class: "signin-status missing", role: "alert",
+                    span { class: "status-dot", aria_hidden: true }
+                    span { class: "signin-words",
+                        span { class: "signin-state", "{words}" }
+                        span { class: "signin-detail", "{reason}" }
+                    }
+                    button { class: "button", r#type: "button", onclick: start, "Try again" }
+                }
+            },
+        }
+    }
+}
+
+/// Opens the page of a sign-in in the browser, or shows its address when it cannot.
+#[component]
+fn CodePageButton(url: String) -> Element {
+    let platform: Platform = use_context();
+    let mut refused = use_signal(|| false);
+    let address = url.clone();
+    let open = move |_| {
+        if let Err(error) = platform.open_url(&url) {
+            tracing::warn!("cannot open the sign-in page: {error}");
+            refused.set(true);
+        }
+    };
+    rsx! {
+        button { class: "button primary", r#type: "button", onclick: open, "Open the page" }
+        if refused() {
+            CommandBox { command: address }
+        }
+    }
+}
+
+/// The card of an agent whose turn found no login: how to sign in, whether the profile is signed
 /// in now, and the message to send again.
 #[component]
 pub fn SignInCard(agent: AgentId) -> Element {
@@ -592,7 +746,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
         let Some(card) = sign_in_card::card(&state, agent) else {
             return rsx! {};
         };
-        let status = sign_in_card::status(&state, card.machine, card.account, now());
+        let status = sign_in_card::status(&state, card.machine, card.profile, now());
         (card, status)
     };
     let machine = card.machine;
@@ -605,7 +759,9 @@ pub fn SignInCard(agent: AgentId) -> Element {
             }
             span { class: "card-note", TextParts { parts: card.intro() } }
             span { class: "card-note", TextParts { parts: card.how_to() } }
-            if !card.refused && let Some(command) = card.command.clone() {
+            if card.waits && card.by_code {
+                CodeSignInBox { machine, profile: card.profile }
+            } else if let Some(command) = card.command_alone() {
                 CommandBox { command }
             }
             if card.waits {
@@ -627,7 +783,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
                             class: "button",
                             r#type: "button",
                             disabled: status.checking,
-                            onclick: move |_| phone.update(|state, _| accounts::check_again(state, machine)),
+                            onclick: move |_| phone.update(|state, _| profiles::check_again(state, machine)),
                             if status.checking {
                                 span { class: "spinner", aria_hidden: true }
                             } else {
@@ -635,6 +791,17 @@ pub fn SignInCard(agent: AgentId) -> Element {
                             }
                             "{sign_in_card::CHECK_AGAIN}"
                         }
+                    }
+                }
+                if !card.refused && let Some(command) = card.command.clone() {
+                    button {
+                        class: "button",
+                        r#type: "button",
+                        onclick: move |_| {
+                            phone.change(|state, own| own.new_terminal_with(state, agent, &command));
+                        },
+                        Icon { kind: IconKind::Terminal, size: 17 }
+                        "Open a terminal"
                     }
                 }
             } else {
@@ -650,7 +817,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
                 class: if sends { "button primary" } else { "button" },
                 r#type: "button",
                 disabled: !sends,
-                onclick: move |_| phone.change(|state, _| accounts::send_again(state, agent)),
+                onclick: move |_| phone.change(|state, _| profiles::send_again(state, agent)),
                 "{sign_in_card::SEND_AGAIN}"
             }
             if let Some(note) = card.others_note() {
@@ -671,5 +838,84 @@ fn TextParts(parts: Vec<TextPart>) -> Element {
                 Emphasis::Code => rsx! { code { key: "{at}", class: "card-path", "{part.text}" } },
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
+
+    use super::*;
+    use crate::app::STYLESHEET;
+
+    thread_local! {
+        static REFUSAL: RefCell<Option<Signal<Option<String>>>> = const { RefCell::new(None) };
+    }
+
+    /// The row alone, first drawn with the reason `at_start`, which the test changes.
+    #[component]
+    fn RowOnScreen(at_start: Option<String>) -> Element {
+        let refusal = use_signal(|| at_start);
+        REFUSAL.with(|slot| slot.replace(Some(refusal)));
+        rsx! {
+            RefusalRow { refusal: refusal() }
+        }
+    }
+
+    /// The class the row takes in a draw.
+    fn row_class(mutations: &Mutations) -> Option<String> {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "class",
+                value: AttributeValue::Text(class),
+                ..
+            } => Some(class.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_refusal_drawn_with_its_card_shows_at_once_and_a_new_one_unfolds() {
+        let why = || Some("Hours takes a whole number".to_owned());
+        let drawn = |at_start| {
+            let mut dom = VirtualDom::new_with_props(RowOnScreen, RowOnScreenProps { at_start });
+            let class = row_class(&dom.rebuild_to_vec());
+            (dom, class)
+        };
+
+        let (_shown, with_its_card) = drawn(why());
+        let (mut dom, without) = drawn(None);
+        let mut refusal = REFUSAL
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        dom.in_runtime(|| refusal.set(why()));
+        let refused_later = row_class(&dom.render_immediate_to_vec());
+
+        assert_eq!(
+            with_its_card.as_deref(),
+            Some("refusal-fold chat-fold instant")
+        );
+        assert_eq!(without, None);
+        assert_eq!(refused_later.as_deref(), Some("refusal-fold chat-fold"));
+    }
+
+    /// The card leaves a gap before each of its parts: the row's gap opens and closes with it, or
+    /// what is under it would jump.
+    #[test]
+    fn a_refusal_folds_the_cards_gap_with_it() {
+        let rule = |head: &str| {
+            STYLESHEET
+                .split_once(head)
+                .and_then(|(_, rest)| rest.split_once("\n}"))
+                .map(|(rule, _)| rule)
+                .unwrap_or_default()
+        };
+        let folds_the_gap = |head| rule(head).contains("margin-top: -10px;");
+
+        assert!(rule("\n.card {").contains("gap: 10px;"));
+        assert!(folds_the_gap("@keyframes refusal-unfold {"));
+        assert!(folds_the_gap(".refusal-fold.leaving {"));
     }
 }

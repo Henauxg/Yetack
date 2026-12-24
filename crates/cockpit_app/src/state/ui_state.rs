@@ -1,13 +1,13 @@
 //! What the window shows besides the daemon's data: the selected agent, open menus and dialogs.
 //! Drafts are apart, in `drafts`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentSummary, ClaudeSessionId, CommitHash, ConversationSize, DirListing,
-    Effort, Image, ItemId, PermissionMode, TerminalId,
+    AgentId, AgentSummary, CommitHash, ConversationSize, DirListing, Effort, Image, ItemId,
+    PermissionMode, ProfileId, SessionId, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -26,6 +26,7 @@ use super::pages::{Page, PageKey, Pages};
 use super::past_sessions::ResumeForm;
 use super::projects::{ProjectKey, RuleKind};
 use super::relocate::{FormId, SizeFor};
+use super::reopen_files::{ClosedDock, ClosedTabs};
 use super::send_later::{Pending, SendLaterForm};
 use super::stop_session::StopIdleView;
 use super::tasks::{TaskKey, TasksUi};
@@ -253,14 +254,12 @@ pub struct RefusedChord {
     pub refusal: Refusal,
 }
 
-/// The image an image page shows, with the file it comes from.
+/// The image an image page shows. An image file shows in the file view instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageView {
-    /// The agent whose chat or files it comes from, `None` for an image of an app page, such as a
+    /// The agent whose chat it comes from, `None` for an image of an app page, such as a
     /// task's.
     pub agent: Option<AgentId>,
-    /// The file it comes from. `None` for an image attached to a message.
-    pub path: Option<PathBuf>,
     pub image: Arc<Image>,
 }
 
@@ -277,7 +276,7 @@ pub enum RelocateAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelocateMenu {
     Machine,
-    Account,
+    Profile,
 }
 
 /// The dialog that forks or moves a conversation. Its folder field's text is the new agent
@@ -289,8 +288,8 @@ pub struct RelocateForm {
     pub action: RelocateAction,
     /// The machine it goes to, whose folders the field lists.
     pub machine: MachineId,
-    /// An account of that machine. `None` until one that is signed in is picked.
-    pub account: Option<AccountId>,
+    /// A profile of that machine. `None` until one that is signed in is picked.
+    pub profile: Option<ProfileId>,
     pub menu: Option<RelocateMenu>,
     /// Copies the project's memory too.
     pub memory: bool,
@@ -342,7 +341,7 @@ pub struct MachinesView {
     /// Empty for `claude` alone.
     pub claude_command: String,
     pub error: Option<String>,
-    /// The server whose row shows its form, from its menu's Edit.
+    /// The server whose page shows its form, from its menu's Edit.
     pub editing: Option<MachineEdit>,
     /// The server whose ⋯ menu is open.
     pub menu: Option<MachineMenu>,
@@ -353,6 +352,8 @@ pub struct MachinesView {
     pub source_form: Option<Box<SourceForm>>,
     /// The machine source whose ⋯ menu is open.
     pub source_menu: Option<SourceMenu>,
+    /// The machine whose own page shows, in place of the list.
+    pub opened: Option<MachineId>,
     /// The machine whose daemon's update the page shows, in place of its list.
     pub update: Option<MachineId>,
 }
@@ -482,15 +483,15 @@ pub struct BranchCard {
 /// The agent closed last, which the undo note brings back for a few seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosedAgent {
-    /// Tells this close from the next one, whose note replaces it.
+    /// The note's id. The next close has another, and its note replaces this one.
     pub serial: u32,
     pub agent: AgentId,
     pub title: String,
     /// `None` for an agent with no session of its own yet, such as a fork that has not started
-    /// one: nothing can bring it back.
-    pub session: Option<ClaudeSessionId>,
-    /// The account whose folder holds the session.
-    pub account: AccountId,
+    /// one, and for one whose harness keeps no past sessions: nothing can bring it back.
+    pub session: Option<SessionId>,
+    /// The profile whose folder holds the session.
+    pub profile: ProfileId,
     /// The agent that was just below it, which it goes back above.
     pub before: Option<AgentId>,
     /// The project it was moved to by hand. The rules give back any other.
@@ -498,13 +499,13 @@ pub struct ClosedAgent {
 }
 
 /// A closed agent's session on its way back. Once it is an agent again, on the same machine and
-/// with the same account, it goes back to its place, above `before`, and to the `project` it was
+/// with the same profile, it goes back to its place, above `before`, and to the `project` it was
 /// moved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reopening {
-    pub session: ClaudeSessionId,
+    pub session: SessionId,
     pub machine: MachineId,
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub before: Option<AgentId>,
     pub project: Option<ProjectKey>,
 }
@@ -522,8 +523,8 @@ pub enum NewAgentTab {
 pub enum FormMenu {
     /// The machine the agent starts on.
     Machine,
-    /// The Claude account the agent runs with.
-    Account,
+    /// The profile the agent runs with.
+    Profile,
     /// The model and the effort.
     Model,
     Mode,
@@ -540,21 +541,23 @@ pub struct NewAgentForm {
     pub effort: Option<Effort>,
     pub mode: Option<PermissionMode>,
     /// The agent selected when the dialog opened. On its machine, the dialog shows its folder and
-    /// its account until you change them, even after another agent is selected.
+    /// its profile until you change them, even after another agent is selected.
     pub selected: Option<AgentId>,
-    /// The account picked in the menu. `None` takes the `selected` agent's account when it runs
-    /// on `machine`, else the account of the last agent started there, else the default one.
-    pub account: Option<AccountId>,
+    /// The profile picked in the menu. `None` takes the `selected` agent's profile when it runs
+    /// on `machine`, else the profile of the last agent started there, else the default one.
+    pub profile: Option<ProfileId>,
     /// The project picked in the menu. `None` lets the folder's rules and repository choose.
     pub project: Option<ProjectKey>,
     pub menu: Option<FormMenu>,
     /// A start or resume request is on its way.
     pub starting: bool,
+    /// Why the agent did not start, shown under the folder field.
+    pub error: Option<String>,
     /// The folders under the folder field, in the recent folders' place. `None` until the field is
     /// typed in.
     pub folders: Option<FolderList>,
     /// The folder the dialog asks Claude Code's defaults for (`claude_defaults`): the field's when
-    /// the dialog opened, and at the last change of machine, account or model, pick of a folder or
+    /// the dialog opened, and at the last change of machine, profile or model, pick of a folder or
     /// a project, or opening of the model menu. Typing in the field leaves it.
     pub defaults_folder: PathBuf,
     /// The "Resume a session" tab's search inside the conversations and lookup by id.
@@ -627,6 +630,9 @@ pub struct FileView {
     /// The mode is settled: the user chose it, the file's first read came, or Back or Forward
     /// brought it back. Until then, the first read may turn the view to the diff.
     pub mode_settled: bool,
+    /// The file the agent changed that a file found in its place stands for, while that file
+    /// shows: gone from its path, the agent may have moved it there.
+    pub moved: Option<MovedFile>,
 }
 
 /// A window popped out of the main window: a dock of tabs from any agents. Switching agents in the
@@ -700,6 +706,14 @@ pub struct ShownCommit {
     pub hash: CommitHash,
 }
 
+/// A file the agent changed, gone from its path, and the file of its name found in its checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedFile {
+    /// As `FileView.path` names the files.
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
 impl FileView {
     pub fn new(path: PathBuf, line: Option<u32>, mode: ViewMode) -> Self {
         Self {
@@ -714,6 +728,7 @@ impl FileView {
             back: Vec::new(),
             forward: Vec::new(),
             mode_settled: false,
+            moved: None,
         }
     }
 
@@ -724,6 +739,14 @@ impl FileView {
             .as_ref()
             .filter(|shown| shown.path == self.path)
             .map(|shown| &shown.hash)
+    }
+
+    /// The file the agent changed that the shown file stands for, if it is one found in its place.
+    pub fn moved_from(&self) -> Option<&Path> {
+        self.moved
+            .as_ref()
+            .filter(|moved| moved.to == self.path)
+            .map(|moved| moved.from.as_path())
     }
 
     /// The place it shows now, as the history keeps it.
@@ -775,15 +798,12 @@ impl FileView {
     /// The tabs, each once: the changed files, then the opened files, without the closed ones.
     /// The shown file always has its tab.
     pub fn tabs(&self, changed: &[PathBuf]) -> Vec<PathBuf> {
-        let mut tabs: Vec<PathBuf> = Vec::new();
-        let open = changed.iter().chain(&self.opened);
-        for path in open.chain([&self.path]) {
-            let shown = *path == self.path || !self.closed.contains(path);
-            if shown && !tabs.contains(path) {
-                tabs.push(path.clone());
-            }
-        }
-        tabs
+        let mut seen: HashSet<&PathBuf> = HashSet::new();
+        let open = changed.iter().chain(&self.opened).chain([&self.path]);
+        open.filter(|path| **path == self.path || !self.closed.contains(*path))
+            .filter(|path| seen.insert(path))
+            .cloned()
+            .collect()
     }
 }
 
@@ -842,6 +862,13 @@ pub enum NoteKind {
     Info,
 }
 
+impl NoteKind {
+    /// An error stays until the user dismisses it.
+    pub fn goes_by_itself(self) -> bool {
+        self == Self::Info
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorNote {
     pub id: u32,
@@ -882,22 +909,74 @@ pub enum SelectionRule {
     Explicit,
 }
 
+/// Where an app shows terminals, which says what it asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalsShown {
+    /// The agents' and the machines', in docks: a dock whose terminals show with none in it opens
+    /// one.
+    InDocks,
+    /// The agents' alone, each on a screen of its own, which only the user opens.
+    OnScreens,
+}
+
 /// What an app shows beside an agent's chat. The app asks the daemons only for what it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
-    /// Each agent's checkouts: the file views' git, the header's branch, the sidebar's cards.
-    pub git: bool,
-    /// The terminals of the agents and of the machines.
-    pub terminals: bool,
+    pub git: GitShown,
+    pub terminals: TerminalsShown,
     /// The app dictates: it asks the agents for the words they use, for the speech model.
     pub dictation: bool,
+    /// The programs each machine runs agents in, with their versions.
+    pub harnesses: bool,
+    /// The files of the main window's docks. Without them, only the files of the pop-out windows are
+    /// read: an app that shows one screen at a time turns this on while a file is on it.
+    pub files: bool,
+    /// The side dock has a tab for each file the agent changed, opened or not.
+    pub changed_tabs: bool,
+    /// The agents whose MCP servers it shows: the app reconnects those that need a sign-in, before
+    /// it offers one.
+    pub mcp: ShownServers,
+}
+
+/// What an app shows of the agents' git.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitShown {
+    /// The checkouts, and the file views' own: the committed text, the blame and the history.
+    Everything,
+    /// The checkouts of one agent alone, selected or not: their branch and their uncommitted files.
+    Checkouts(AgentId),
+    None,
+}
+
+/// The agents whose MCP servers an app shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownServers {
+    /// Every agent's servers are a click away.
+    EveryAgent,
+    /// One agent's servers are on the screen.
+    Agent(AgentId),
+    None,
+}
+
+impl ShownServers {
+    pub fn includes(self, agent: AgentId) -> bool {
+        match self {
+            Self::EveryAgent => true,
+            Self::Agent(shown) => shown == agent,
+            Self::None => false,
+        }
+    }
 }
 
 impl Shown {
     pub const EVERYTHING: Self = Self {
-        git: true,
-        terminals: true,
+        git: GitShown::Everything,
+        terminals: TerminalsShown::InDocks,
         dictation: true,
+        harnesses: true,
+        files: true,
+        changed_tabs: true,
+        mcp: ShownServers::EveryAgent,
     };
 }
 
@@ -968,6 +1047,9 @@ pub struct UiState {
     /// The changed files each agent without a file view closed, which stay closed when the view
     /// opens again.
     pub closed_files: BTreeMap<AgentId, BTreeSet<PathBuf>>,
+    /// The file tabs each agent's user closed, the last close last, for the shortcut that reopens
+    /// them.
+    pub closed_tabs: BTreeMap<AgentId, Vec<ClosedTabs>>,
     /// Each agent's docks: where its terminals sit, and the order and the pins of the tabs.
     pub layouts: BTreeMap<AgentId, AgentLayout>,
     /// The windows popped out of the main window, each a dock of tabs from any agents.
@@ -987,7 +1069,8 @@ pub struct UiState {
     pub title_edit: Option<TitleEdit>,
     /// The notes at the bottom left: errors, and what an action did.
     pub errors: Vec<ErrorNote>,
-    next_error: u32,
+    /// The id of the next note: an error, what an action did, or a close to undo.
+    next_note: u32,
     /// The agents whose chat is scrolled up, each with the last entry it held when it left its
     /// bottom (`None` when it held none). The entries after it arrived since.
     pub chat_scrolled_up: BTreeMap<AgentId, Option<ItemId>>,
@@ -1016,7 +1099,8 @@ pub struct UiState {
     pub closing: BTreeSet<AgentId>,
     /// The undo note's agent.
     pub closed: Option<ClosedAgent>,
-    next_closed: u32,
+    /// The dock whose files closed last, while a note offers them back.
+    pub closed_dock: Option<ClosedDock>,
     pub reopening: Option<Reopening>,
     /// The agents whose chat shows its find (Ctrl+F). Each agent keeps its own.
     pub chat_finds: BTreeSet<AgentId>,
@@ -1058,6 +1142,7 @@ impl Default for UiState {
             pressed_dock: BTreeMap::new(),
             bottom_picks_file: BTreeSet::new(),
             closed_files: BTreeMap::new(),
+            closed_tabs: BTreeMap::new(),
             layouts: BTreeMap::new(),
             popouts: BTreeMap::new(),
             popout_serial: 0,
@@ -1068,7 +1153,7 @@ impl Default for UiState {
             mcp_auth_checks: AuthChecks::new(),
             title_edit: None,
             errors: Vec::new(),
-            next_error: 0,
+            next_note: 0,
             chat_scrolled_up: BTreeMap::new(),
             chat_new_from: BTreeMap::new(),
             perf_info: false,
@@ -1082,7 +1167,7 @@ impl Default for UiState {
             branch_card: None,
             closing: BTreeSet::new(),
             closed: None,
-            next_closed: 0,
+            closed_dock: None,
             reopening: None,
             chat_finds: BTreeSet::new(),
             find_focus: FindFocus::default(),
@@ -1133,14 +1218,23 @@ impl UiState {
     }
 
     fn note(&mut self, text: String, kind: NoteKind) {
-        self.errors.push(ErrorNote {
-            id: self.next_error,
-            text,
-            kind,
-        });
-        self.next_error = self.next_error.wrapping_add(1);
-        let excess = self.errors.len().saturating_sub(MAX_ERRORS);
-        self.errors.drain(..excess);
+        let id = self.take_note_id();
+        self.errors.push(ErrorNote { id, text, kind });
+        if self.errors.len() > MAX_ERRORS {
+            // What an action did gives way before an error does.
+            let oldest = self
+                .errors
+                .iter()
+                .position(|note| note.kind == NoteKind::Info)
+                .unwrap_or(0);
+            self.errors.remove(oldest);
+        }
+    }
+
+    pub(super) fn take_note_id(&mut self) -> u32 {
+        let id = self.next_note;
+        self.next_note = id.wrapping_add(1);
+        id
     }
 
     pub fn dismiss(&mut self, id: u32) {
@@ -1155,16 +1249,15 @@ impl UiState {
         project: Option<ProjectKey>,
     ) {
         self.closed = Some(ClosedAgent {
-            serial: self.next_closed,
+            serial: self.take_note_id(),
             agent: summary.id,
             title: summary.title.clone(),
             // A fork that has not started its own session would come back as its original.
             session: app_state::own_session(summary).cloned(),
-            account: summary.account,
+            profile: summary.profile,
             before,
             project,
         });
-        self.next_closed = self.next_closed.wrapping_add(1);
     }
 
     /// Hides the undo note of the close numbered `serial`, unless a later close replaced it.
@@ -1253,6 +1346,13 @@ impl UiState {
             .filter(|(_, popout)| popout.agents.contains(&agent))
             .map(|(&id, _)| Dock::Window(id));
         MAIN_DOCKS.into_iter().chain(windows).collect()
+    }
+
+    /// Folds a block's card, or unfolds it.
+    pub fn fold_block(&mut self, block: Block) {
+        if !self.open_blocks.remove(&block) {
+            self.open_blocks.insert(block);
+        }
     }
 
     pub fn toggle_finished_tasks(&mut self, agent: AgentId) {
@@ -1352,7 +1452,7 @@ impl UiState {
                     || std::mem::take(&mut view.adding)
                     || view.update.take().is_some()
             }
-            Some(Page::Accounts(page)) => page.close_menu(),
+            Some(Page::Profiles(page)) => page.close_menu(),
             Some(Page::Relocate(form)) => {
                 form.menu.take().is_some() || form.folders.take().is_some()
             }
@@ -1450,8 +1550,8 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::account_copy::CopyAccountsForm;
-    use crate::state::accounts::{AccountsPage, AccountsView};
+    use crate::state::profile_copy::CopyProfilesForm;
+    use crate::state::profiles::{ProfilesPage, ProfilesView};
 
     #[test]
     fn markdown_files_are_known_by_their_extension() {
@@ -1472,6 +1572,12 @@ mod tests {
 
         let texts: Vec<&str> = ui.errors.iter().map(|note| note.text.as_str()).collect();
         assert_eq!(texts, ["error 2", "error 3", "error 4", "error 5"]);
+
+        ui.dismiss(ui.errors[3].id);
+        ui.inform("Copied".to_owned());
+        ui.report("error 6".to_owned());
+        let texts: Vec<&str> = ui.errors.iter().map(|note| note.text.as_str()).collect();
+        assert_eq!(texts, ["error 2", "error 3", "error 4", "error 6"]);
 
         let first = ui.errors.first().map(|note| note.id).unwrap();
         ui.dismiss(first);
@@ -1554,12 +1660,12 @@ mod tests {
                 menu: Some(FormMenu::Machine),
                 ..NewAgentForm::default()
             }),
-            Page::Accounts(AccountsPage::List(AccountsView {
+            Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine_menu: true,
-                ..AccountsView::default()
+                ..ProfilesView::default()
             })),
-            Page::Accounts(AccountsPage::Copy(CopyAccountsForm {
-                back: AccountsView::default(),
+            Page::Profiles(ProfilesPage::Copy(CopyProfilesForm {
+                back: ProfilesView::default(),
                 to: None,
                 ticked: std::collections::BTreeSet::new(),
                 menu: true,
@@ -1567,8 +1673,8 @@ mod tests {
         ];
         let open = |page: Option<&Page>| match page {
             Some(Page::NewAgent(form)) => form.menu.is_some(),
-            Some(Page::Accounts(AccountsPage::List(view))) => view.machine_menu,
-            Some(Page::Accounts(AccountsPage::Copy(form))) => form.menu,
+            Some(Page::Profiles(ProfilesPage::List(view))) => view.machine_menu,
+            Some(Page::Profiles(ProfilesPage::Copy(form))) => form.menu,
             _ => false,
         };
 

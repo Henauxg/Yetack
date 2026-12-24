@@ -116,7 +116,7 @@ pub struct Span {
     pub class: TokenClass,
 }
 
-/// A syntax of [`SYNTAXES`].
+/// A syntax of `SYNTAXES`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Language(usize);
 
@@ -149,6 +149,11 @@ impl Language {
             SYNTAXES.find_syntax_by_extension(file_name)
         })?;
         Self::from_syntax(syntax)
+    }
+
+    /// Its name for people, such as "Rust".
+    pub fn name(self) -> &'static str {
+        self.syntax().map_or("", |syntax| syntax.name.as_str())
     }
 
     fn from_syntax(syntax: &SyntaxReference) -> Option<Self> {

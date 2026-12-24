@@ -252,7 +252,8 @@ pub fn terminals_shown(state: &AppState, agent: AgentId, dock: Dock) -> bool {
 }
 
 /// The tabs `dock` shows, in its order: its files, and its terminals when they show. The side
-/// dock's file tabs include the changed files. The bottom dock's hold only the files opened there.
+/// dock's file tabs include the changed files, where the app lists them. The bottom dock's hold
+/// only the files opened there.
 pub fn tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<TabKey> {
     let mut tabs = Vec::new();
     if let (Some(entry), Some(view)) =
@@ -260,7 +261,7 @@ pub fn tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<TabKey> {
     {
         // A changed file whose tab is in another dock is not the side dock's.
         let changed = match dock {
-            Dock::Side => {
+            Dock::Side if state.ui.shown.changed_tabs => {
                 let elsewhere: Vec<PathBuf> = state
                     .ui
                     .docks_of(agent)
@@ -272,7 +273,7 @@ pub fn tabs(state: &AppState, agent: AgentId, dock: Dock) -> Vec<TabKey> {
                 changed.retain(|path| !elsewhere.contains(path));
                 changed
             }
-            Dock::Bottom | Dock::Window(_) => Vec::new(),
+            Dock::Side | Dock::Bottom | Dock::Window(_) => Vec::new(),
         };
         tabs.extend(view.tabs(&changed).into_iter().map(TabKey::File));
     }
@@ -1020,6 +1021,37 @@ mod tests {
                 Reread::Wanted
             );
         }
+    }
+
+    #[test]
+    fn an_app_without_the_changed_tabs_lists_only_the_files_opened() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        state.ui.shown.changed_tabs = false;
+        let changed = ["a.rs", "b.rs"].map(|name| ChangedFile {
+            path: PathBuf::from(name),
+            lines_added: 1,
+            lines_removed: 0,
+        });
+        let entry = state.agents.get_mut(&agent()).unwrap();
+        entry.details = Loadable::Loaded(AgentDetails {
+            changed_files: changed.to_vec(),
+            ..AgentDetails::default()
+        });
+        let open = |state: &mut AppState, name: &str| {
+            actions::open_file(state, agent(), PathBuf::from(name), None);
+            names(state)
+        };
+
+        let one = open(&mut state, "a.rs");
+        let two = open(&mut state, "c.rs");
+        actions::close_tab(&mut state, agent(), Path::new("a.rs"));
+        let closed = names(&state);
+        let again = open(&mut state, "a.rs");
+
+        assert_eq!(one, ["a.rs"]);
+        assert_eq!(two, ["a.rs", "c.rs"], "a changed file keeps its tab");
+        assert_eq!(closed, ["c.rs"]);
+        assert_eq!(again, ["c.rs", "a.rs"]);
     }
 
     #[test]

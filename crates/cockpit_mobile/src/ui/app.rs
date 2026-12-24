@@ -1,39 +1,37 @@
+use cockpit_app::state::folder_field::FieldOwner;
 use dioxus::prelude::*;
 
 use super::add_server::AddServer;
+use super::agent_map::AgentMapPage;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
+use super::blocks::BlocksPage;
+use super::file::FilePage;
+use super::files::FilesPage;
+use super::folder_page::FolderPage;
+use super::images::ImageViewer;
 use super::machines::Machines;
+use super::mcp::{McpServerPage, McpServersPage};
+use super::new_agent::NewAgent;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
+use super::relocate::RelocatePage;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
+use super::subagent_page::SubagentPage;
+use super::tabs::TabsPage;
+use super::terminal::TerminalPage;
 use crate::phone::{Phone, use_clock, use_phone};
 use crate::phone_state::{MAX_SCREENS, Screen};
 use crate::startup::Startup;
 
-/// Names the page, says when the app comes back in front, and gives the system's back gesture
-/// something to press: the top screen's own way back, or the open menu's. `yetackBack` returns
-/// false when nothing is left to close, which `MainActivity` reads. The renderer's page has a title
-/// of its own, which a second `<title>` would not replace.
-const PAGE_SCRIPT: &str = r#"
-document.title = "Yetack";
-window.yetackBack = () => {
-  const buttons = [...document.querySelectorAll("[data-back]")];
-  const open = buttons.filter((button) => !button.closest("[inert]"));
-  const last = open.at(-1);
-  if (!last) return false;
-  last.click();
-  return true;
-};
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") window.yetackBack();
-});
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") dioxus.send(true);
-});
-"#;
+/// Names the page, says when the app goes behind and comes back in front, and gives the system's back gesture
+/// something to press: the top screen's own way back, or that of the menu or the image over it.
+/// `yetackBack` returns false when nothing is left to close, which `MainActivity` reads. The
+/// renderer's page has a title of its own, which a second `<title>` would not replace. It also
+/// measures the device pixel that the spinner's squares fall on, as the page's `--device-px`.
+const PAGE_SCRIPT: &str = include_str!("app.js");
 
 #[component]
 pub fn App() -> Element {
@@ -42,13 +40,17 @@ pub fn App() -> Element {
     use_clock();
     use_future(move || async move {
         let mut page = document::eval(PAGE_SCRIPT);
-        while page.recv::<bool>().await.is_ok() {
-            phone.in_front();
+        while let Ok(in_front) = page.recv::<bool>().await {
+            if in_front {
+                phone.in_front();
+            } else {
+                phone.behind();
+            }
         }
     });
     let covered = {
         let phone = phone.phone.read();
-        !phone.screens.is_empty() || phone.picker.is_some()
+        !phone.screens.is_empty() || phone.is_covered()
     };
     rsx! {
         div { class: "app",
@@ -56,6 +58,7 @@ pub fn App() -> Element {
             for depth in 0..MAX_SCREENS {
                 Layer { key: "{depth}", depth }
             }
+            ImageViewer {}
             Notes {}
             PickerSheet {}
         }
@@ -70,25 +73,60 @@ fn Layer(depth: usize) -> Element {
         let phone = phone.phone.read();
         (
             phone.screens.get(depth).copied(),
-            phone.screens.len() == depth + 1 && phone.picker.is_none(),
+            phone.screens.len() == depth + 1 && !phone.is_covered(),
         )
     };
     let Some(shown) = use_presence(screen) else {
         return rsx! {};
     };
-    let under = shown.leaving || !top;
     rsx! {
-        div {
-            // A screen that takes another's place mounts afresh.
-            key: "{shown.opening}-{shown.value:?}",
-            class: if shown.leaving { "screen layer leaving" } else { "screen layer" },
-            inert: under.then_some(true),
-            match shown.value {
+        // A key counts on the root of a loop alone: a screen that takes another's place mounts
+        // afresh.
+        for shown in [shown] {
+            LayerScreen {
+                key: "{shown.opening}-{shown.value:?}",
+                screen: shown.value,
+                leaving: shown.leaving,
+                top,
+            }
+        }
+    }
+}
+
+#[component]
+fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
+    // A screen drawn under another shows at once: it shows as the other one comes in.
+    let instant = use_hook(|| !top);
+    let class = if leaving {
+        "screen layer leaving"
+    } else if instant {
+        "screen layer instant"
+    } else {
+        "screen layer"
+    };
+    rsx! {
+        div { class, inert: (leaving || !top).then_some(true),
+            match screen {
+                Screen::NewAgent => rsx! { NewAgent {} },
+                Screen::NewAgentFolder => rsx! { FolderPage { owner: FieldOwner::NewAgent } },
                 Screen::Machines => rsx! { Machines {} },
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },
                 Screen::Stop(machine) => rsx! { Stopped { machine } },
-                Screen::Agent(agent) => rsx! { AgentPage { agent } },
+                Screen::Agent(agent) => rsx! { AgentPage { agent, leaving } },
+                Screen::Tabs(agent) => rsx! { TabsPage { agent } },
+                Screen::Files(agent) => rsx! { FilesPage { agent } },
+                Screen::File(agent) => rsx! { FilePage { agent } },
+                Screen::Terminal(agent) => rsx! { TerminalPage { agent } },
+                Screen::Blocks(agent) => rsx! { BlocksPage { agent } },
+                Screen::McpServers(agent) => rsx! { McpServersPage { agent } },
+                Screen::McpServer(agent) => rsx! { McpServerPage { agent } },
+                Screen::AgentMap(agent) => rsx! { AgentMapPage { agent } },
+                Screen::Subagent(agent, item) => rsx! { SubagentPage { agent, item } },
+                Screen::Relocate(agent) => rsx! { RelocatePage { agent } },
+                Screen::RelocateFolder(agent) => rsx! {
+                    FolderPage { owner: FieldOwner::Relocate(agent) }
+                },
             }
         }
     }

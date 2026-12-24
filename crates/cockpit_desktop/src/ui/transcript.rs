@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use cockpit_app::keymap::Command;
 use cockpit_app::perf::{self, Timed};
@@ -17,11 +17,11 @@ use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems, waits_for_a
 use cockpit_app::state::message_origin::OriginLine;
 use cockpit_app::state::send_later::LimitStop;
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
-use cockpit_app::state::tool_shape::ToolShape;
+use cockpit_app::state::tool_shape::{self, ToolAction, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, accounts,
-    actions, chat_images, file_edits, message_origin, send_later,
+    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, actions,
+    chat_images, file_edits, message_origin, profiles, send_later, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -33,10 +33,8 @@ use dioxus::prelude::*;
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::bridge;
 use crate::connection::{Clock, Cockpit, Today};
 use crate::perf_box::{self, ChatStage};
-use crate::ui::accounts::SignInCard;
 use crate::ui::cards::{ApprovalCard, PlanCard};
 use crate::ui::chat_scroll::{
     self, CHAT_SCROLL_ID, ENTRY_CLASS, FOLD_BUTTON_CLASS, InView, JumpToLatest, NewDivider,
@@ -49,6 +47,7 @@ use crate::ui::kept_folds::{KeptFold, use_kept_fold};
 use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
 use crate::ui::presence::{Shown, use_presence};
+use crate::ui::profiles::SignInCard;
 use crate::ui::question_card::{CardPlace, QuestionCard};
 use crate::ui::send_later::LimitStopActions;
 use crate::ui::stop_button::{StopButton, StopPlace};
@@ -103,168 +102,7 @@ const UNFOLDED_CLASS: &str = "unfolded";
 /// unfold animates the clip between the two. A ResizeObserver measures each row's text when it
 /// appears and when its width or its text changes, so a resize of the window renders nothing.
 /// Message fields are serde's names for `FoldClasses`.
-const FOLD_SCRIPT: &str = r#"
-const classes = await dioxus.recv();
-if (!window.agentsCockpitFolds) {
-  window.agentsCockpitFolds = true;
-  // A folded message scrolled to its end cuts no line: it shows no fade there. A fold, an unfold
-  // or a new width moves the end without a scroll event.
-  const isMessageClip = (element) => element instanceof Element && element.matches(`.${classes.message_clip}`);
-  const markEnd = (clip) => {
-    clip.toggleAttribute("data-end", clip.scrollTop + clip.clientHeight >= clip.scrollHeight - 1);
-  };
-  document.addEventListener("scroll", (event) => {
-    if (isMessageClip(event.target)) {
-      markEnd(event.target);
-    }
-  }, { capture: true, passive: true });
-  const ends = new ResizeObserver((entries) => entries.forEach((entry) => markEnd(entry.target)));
-  const textSelector = `.${classes.clip} > pre, .${classes.message_clip} > .${classes.markdown}`;
-  // Where each screen line of the text ends, from the text's top. A table row's cells overlap
-  // and count as one line.
-  const lineBottoms = (text) => {
-    const top = text.getBoundingClientRect().top;
-    const bottoms = [];
-    const range = document.createRange();
-    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode() !== null) {
-      range.selectNodeContents(walker.currentNode);
-      for (const rect of range.getClientRects()) {
-        const last = bottoms.length - 1;
-        if (rect.width === 0) {
-          continue;
-        } else if (last >= 0 && rect.top - top < bottoms[last]) {
-          bottoms[last] = Math.max(bottoms[last], rect.bottom - top);
-        } else {
-          bottoms.push(rect.bottom - top);
-        }
-      }
-    }
-    return bottoms;
-  };
-  // Where the kept last lines start, from the text's top: at the start of the earliest line from
-  // which the rest of the text fits in `keptHeight`. Lines are walked from the end.
-  const lastLinesTop = (text, height, keptHeight) => {
-    const top = text.getBoundingClientRect().top;
-    const range = document.createRange();
-    const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    while (walker.nextNode() !== null) {
-      nodes.push(walker.currentNode);
-    }
-    let start = null;
-    for (let index = nodes.length - 1; index >= 0; index--) {
-      const node = nodes[index];
-      // `lastIndexOf` reads a start of -1 as 0 and would find the same break again: the walk ends
-      // after 0.
-      for (let at = node.data.lastIndexOf("\n"); at >= 0; at = at > 0 ? node.data.lastIndexOf("\n", at - 1) : -1) {
-        // A break that ends its node starts its line in the next node.
-        const [lineNode, lineAt] = at + 1 < node.data.length ? [node, at + 1] : [nodes[index + 1], 0];
-        if (lineNode === undefined || lineNode.data.length === 0) {
-          continue;
-        }
-        range.setStart(lineNode, lineAt);
-        range.setEnd(lineNode, lineAt + 1);
-        const rect = range.getClientRects()[0];
-        if (rect === undefined) {
-          continue;
-        }
-        const lineTop = rect.top - top;
-        if (height - lineTop > keptHeight + 1) {
-          return start ?? height - keptHeight;
-        }
-        start = lineTop;
-      }
-    }
-    return start ?? height - keptHeight;
-  };
-  const measure = (text, height) => {
-    const row = text.closest(`.${classes.row}, .${classes.message_row}`);
-    if (row === null) {
-      return;
-    }
-    const kept = parseInt(getComputedStyle(row).getPropertyValue(classes.lines_property), 10);
-    const last = row.classList.contains(classes.last);
-    let hidden;
-    let foldHeight;
-    if (row.matches(`.${classes.message_row}`)) {
-      const bottoms = lineBottoms(text);
-      hidden = bottoms.length - kept;
-      foldHeight = bottoms[kept - 1];
-    } else {
-      const lineHeight = parseFloat(getComputedStyle(text).lineHeight);
-      hidden = Math.round(height / lineHeight) - kept;
-      foldHeight = kept * lineHeight;
-      if (last && hidden > 0) {
-        const start = lastLinesTop(text, height, foldHeight);
-        hidden = Math.round(start / lineHeight);
-        foldHeight = height - start;
-      }
-    }
-    if (!(hidden > 0)) {
-      delete row.dataset.tall;
-      return;
-    }
-    const clip = text.parentElement;
-    clip.style.setProperty("--fold-height", `${Math.ceil(foldHeight)}px`);
-    clip.style.setProperty("--full-height", `${Math.ceil(height)}px`);
-    row.dataset.tall = "";
-    const label = row.querySelector(`.${classes.label}`);
-    if (label !== null) {
-      const lines = hidden === 1 ? "line" : "lines";
-      label.textContent = last ? `Show ${hidden} earlier ${lines}` : `Show ${hidden} ${lines} more`;
-    }
-  };
-  // A height measured again applies at once, before the transition comes back: an unfolded clip
-  // that trailed its text would cut its last lines while the window resizes.
-  const sizes = new ResizeObserver((entries) => {
-    const clips = entries.map((entry) => entry.target.parentElement);
-    clips.forEach((clip) => clip.style.setProperty("transition", "none"));
-    for (const entry of entries) {
-      measure(entry.target, entry.contentRect.height);
-    }
-    void document.body.offsetHeight;
-    clips.forEach((clip) => clip.style.removeProperty("transition"));
-    clips.filter(isMessageClip).forEach(markEnd);
-  });
-  const watch = (node, added) => {
-    if (!(node instanceof Element)) {
-      return;
-    }
-    const texts = node.matches(textSelector) ? [node] : node.querySelectorAll(textSelector);
-    for (const text of texts) {
-      const clip = text.parentElement;
-      if (added) {
-        sizes.observe(text);
-      } else {
-        sizes.unobserve(text);
-      }
-      if (added && isMessageClip(clip)) {
-        ends.observe(clip);
-      } else if (isMessageClip(clip)) {
-        ends.unobserve(clip);
-      }
-    }
-  };
-  new MutationObserver((records) => {
-    for (const record of records) {
-      record.removedNodes.forEach((node) => watch(node, false));
-      record.addedNodes.forEach((node) => watch(node, true));
-    }
-  }).observe(document.body, { childList: true, subtree: true });
-  watch(document.body, true);
-  // The click that ends a selection in a call's line selects: it leaves the call as it is. The
-  // app's own listener sits on its root, below the document, so it never sees that click.
-  document.addEventListener("click", (event) => {
-    const line = event.target instanceof Element ? event.target.closest(`.${classes.call_line}`) : null;
-    const own = line === null ? null : event.target.closest("button, a");
-    const selection = document.getSelection();
-    if (line !== null && own === null && selection !== null && !selection.isCollapsed && line.contains(selection.focusNode)) {
-      event.stopPropagation();
-    }
-  }, true);
-}
-"#;
+const FOLD_SCRIPT: &str = include_str!("transcript.js");
 
 /// Diff rows an inline edit shows before "open in the file view".
 pub(super) const EDIT_PREVIEW_ROWS: usize = 8;
@@ -562,7 +400,7 @@ impl ChatView {
         let children = children_by_parent(&items);
         let awaiting = state::awaiting_approval(&items);
         // The card of a turn that found no login says what its notice says.
-        let sign_in = accounts::sign_in_turn(entry);
+        let sign_in = profiles::sign_in_turn(entry);
         let sign_in_notice = sign_in.as_ref().and_then(|turn| turn.notice);
         let sign_in_end = sign_in.as_ref().map(|turn| turn.turn_end);
         let waits_for_sign_in = entry.summary.sign_in_wait == SignInWait::Waiting;
@@ -834,11 +672,8 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
             spawn(async move {
                 tokio::time::sleep(CARD_EXIT).await;
                 cockpit.update(|state| {
-                    let now = Instant::now();
                     for entry in state.agents.values_mut() {
-                        entry
-                            .cards_leaving
-                            .retain(|_, answered| now.duration_since(*answered) < CARD_EXIT);
+                        entry.drop_cards_left();
                     }
                 });
             });
@@ -1133,7 +968,7 @@ struct TopRun {
     failed: usize,
     state: StepState,
     links: StepLinks,
-    /// The run shows its rows until a click decides ([`opens_by_default`]).
+    /// The run shows its rows until a click decides (`opens_by_default`).
     open_by_default: bool,
     rows: Vec<TopRow>,
 }
@@ -1159,7 +994,7 @@ enum RowView {
         item: TranscriptItem,
         nested: Vec<TranscriptItem>,
         awaits_approval: bool,
-        /// The item is a call you allowed when Claude Code asked: its line says so.
+        /// The item is a call you allowed when asked: its line says so.
         allowed: bool,
         /// The item is a request answered a moment ago, whose card is leaving.
         leaving: Option<CardLeaves>,
@@ -1672,7 +1507,7 @@ pub fn ItemView(
     nested: Vec<TranscriptItem>,
     /// Whether the item is a running tool call whose approval card waits for an answer.
     awaits_approval: bool,
-    /// Whether the item is a call you allowed when Claude Code asked.
+    /// Whether the item is a call you allowed when asked.
     #[props(default)]
     allowed: bool,
     /// For a request answered a moment ago, whose card is leaving: what takes its place.
@@ -1705,7 +1540,7 @@ pub fn ItemView(
             SubagentView { agent, folder, id, call, nested }
         },
         ItemBody::Approval(approval) if approval.answer == AnswerState::Waiting => rsx! {
-            ApprovalCard { agent, folder, approval }
+            ApprovalCard { agent, folder, approval, chat_item: id }
         },
         // The card shrinks away, and the request's line unfolds above it, so the rows around them
         // do not jump.
@@ -1737,10 +1572,10 @@ pub fn ItemView(
             QuestionCard { agent, item: id, question, place: CardPlace::Chat }
         },
         ItemBody::Plan(plan) => rsx! {
-            PlanCard { agent, folder, plan, item: Some(id) }
+            PlanCard { agent, folder, plan, item: Some(id), chat_item: id }
         },
         ItemBody::TurnEnd(end) => rsx! {
-            TurnEndView { end }
+            TurnEndView { agent, end }
         },
         ItemBody::Notice {
             text,
@@ -1820,7 +1655,7 @@ fn UserBubble(
                             cockpit.update(|state| chat_images::open_attached_image(state, agent, image));
                         }
                     },
-                    img { class: "message-image", src: bridge::image_url(&image), alt: "Attached image" }
+                    img { class: "message-image", src: render::image_url(&image), alt: "Attached image" }
                 }
             }
             if !text.is_empty() {
@@ -2122,15 +1957,16 @@ fn tool_title(
 }
 
 /// A grey word on a call's line, after a green check or a red cross: whether you allowed or denied
-/// what Claude Code asked.
+/// what the agent's program asked.
 #[component]
-fn AnswerTag(answer: RequestAnswer) -> Element {
+fn AnswerTag(agent: AgentId, answer: RequestAnswer) -> Element {
+    let cockpit: Cockpit = use_context();
     let (class, sign) = match answer {
         RequestAnswer::Allowed => ("answer-tag allowed", Some(IconKind::Check)),
         RequestAnswer::Denied => ("answer-tag denied", Some(IconKind::Close)),
         RequestAnswer::Withdrawn => ("answer-tag", None),
     };
-    let (text, title) = (answer.word(), answer.title());
+    let (text, title) = (answer.word(), answer.title(cockpit.product(agent)));
     rsx! {
         span { class, title,
             if let Some(sign) = sign {
@@ -2141,7 +1977,7 @@ fn AnswerTag(answer: RequestAnswer) -> Element {
     }
 }
 
-/// A request Claude Code no longer waits on, whose call does not show its answer: one line with
+/// A request the agent no longer waits on, whose call does not show its answer: one line with
 /// the tool, the answer and what it asked about. A click shows the whole request.
 #[component]
 fn ApprovalLine(agent: AgentId, id: ItemId, folder: PathBuf, approval: Approval) -> Element {
@@ -2166,7 +2002,7 @@ fn ApprovalLine(agent: AgentId, id: ItemId, folder: PathBuf, approval: Approval)
                     }
                 },
                 span { class: "tool-name", "{approval.tool}" }
-                AnswerTag { answer }
+                AnswerTag { agent, answer }
                 code { class: "tool-summary approval-asked", "{line}" }
                 if foldable && !open {
                     FoldChip { fold: FoldKey::Item(id) }
@@ -2427,17 +2263,15 @@ pub(crate) fn StatusMark(agent: AgentId, calls: Vec<ItemId>, dot_class: &'static
     // The task comes and goes with the agent's details.
     let task = use_memo(use_reactive((&agent, &calls), move |(agent, calls)| {
         let state = cockpit.state.read();
-        let entry = state.agents.get(&agent)?;
         calls
             .iter()
-            .find_map(|call| entry.call_task(*call))
-            .map(|task| task.id.clone())
+            .find_map(|call| actions::call_task(&state, agent, *call))
     }));
     match task() {
         Some(task) => rsx! {
             StopButton {
                 aria_label: "Stop this call",
-                title: "Stop this call: Claude gets it as stopped, goes on, and reads the messages it has",
+                title: "Stop this call: {cockpit.product(agent).speaker()} gets it as stopped, goes on, and reads the messages it has",
                 place: StopPlace::Dot,
                 extra_class: SKIP_CLASS,
                 onclick: move |event: MouseEvent| {
@@ -2459,7 +2293,7 @@ pub(crate) fn tool_meta(call: &ToolCall, stage: CallStage) -> String {
         (CallStage::Running, _) => RUNNING_WORD.to_owned(),
         (_, Some(code)) => format!("exit {code}"),
         (CallStage::Failed, None)
-            if call.tool == file_edits::READ_TOOL || chat_rows::is_skill(call) =>
+            if matches!(ToolAction::of(call), ToolAction::Read | ToolAction::Skill) =>
         {
             call.output
                 .as_deref()
@@ -2474,7 +2308,7 @@ pub(crate) fn tool_meta(call: &ToolCall, stage: CallStage) -> String {
 /// What a finished `Read`, `Grep` or `Glob` returned, in a few words.
 fn done_meta(call: &ToolCall) -> Option<String> {
     let output = call.output.as_deref()?;
-    if call.tool == file_edits::READ_TOOL {
+    if tool_shape::reads_in_file_view(call) {
         let lines = render::read_lines(output)?;
         return Some(if lines.first == lines.last {
             format!("line {}", lines.first)
@@ -2504,7 +2338,7 @@ fn error_line(output: &str) -> Option<String> {
 
 /// A tool whose output the chat leaves out once it ran: the file view shows what a `Read` read.
 pub(super) fn hides_output(call: &ToolCall, stage: CallStage) -> bool {
-    call.tool == file_edits::READ_TOOL && matches!(stage, CallStage::Done | CallStage::Failed)
+    tool_shape::reads_in_file_view(call) && matches!(stage, CallStage::Done | CallStage::Failed)
 }
 
 /// The end of an edit's line: what the edit did once it ran, where it stands before that.
@@ -2561,7 +2395,7 @@ pub fn use_call_detail(cockpit: Cockpit) {
                 draft
                     .quotes
                     .iter()
-                    .map(|quote| (*agent, quote.passage.anchor.item))
+                    .filter_map(|quote| Some((*agent, quote.passage.anchor.chat()?.item)))
             })
             .collect()
     });
@@ -2608,7 +2442,7 @@ fn ToolView(
     folder: PathBuf,
     call: ToolCall,
     stage: CallStage,
-    /// You allowed the call when Claude Code asked.
+    /// You allowed the call when asked.
     #[props(default)]
     allowed: bool,
 ) -> Element {
@@ -2644,7 +2478,7 @@ fn ToolView(
                 },
                 {tool_title(agent, &folder, &call, &shape, layout)}
                 if allowed {
-                    AnswerTag { answer: RequestAnswer::Allowed }
+                    AnswerTag { agent, answer: RequestAnswer::Allowed }
                 }
                 if stage == CallStage::Running {
                     RunningMeta { agent, item: id }
@@ -2679,7 +2513,7 @@ fn EditView(
     folder: PathBuf,
     call: ToolCall,
     stage: CallStage,
-    /// You allowed the edit when Claude Code asked.
+    /// You allowed the edit when asked.
     #[props(default)]
     allowed: bool,
 ) -> Element {
@@ -2745,7 +2579,7 @@ fn EditView(
                 button { class: "path-link mono", onclick: open_file, "{shown.name}" }
                 {call_folder(&shown.folder, &edit.path)}
                 if allowed {
-                    AnswerTag { answer: RequestAnswer::Allowed }
+                    AnswerTag { agent, answer: RequestAnswer::Allowed }
                 }
                 match meta {
                     EditMeta::Stage(words) => rsx! {
@@ -2913,7 +2747,7 @@ pub(crate) fn CompactItem(
             let found = call
                 .output
                 .clone()
-                .filter(|output| !output.is_empty() && call.tool.parse::<SearchTool>().is_ok());
+                .filter(|output| !output.is_empty() && tool_shape::opens_on_output(call));
             if let Some(output) = found {
                 let open = decided.decided().unwrap_or(false);
                 let title = tool_title(
@@ -2983,12 +2817,15 @@ pub(crate) fn CompactItem(
 }
 
 #[component]
-fn TurnEndView(end: TurnEnd) -> Element {
+fn TurnEndView(agent: AgentId, end: TurnEnd) -> Element {
+    let cockpit: Cockpit = use_context();
+    // `peek`: the daemon tells what a program reports before any of its items.
+    let shows_cost = turn_end::shows_cost(&cockpit.state.peek(), agent);
     let Today(today) = use_context::<Today>();
     let ended = end
         .ended_at
         .and_then(|ended_at| format::moment_in_sentence(ended_at, today()));
-    let text = format::turn_end_text(&end, ended.as_deref());
+    let text = turn_end::text(&end, ended.as_deref(), shows_cost);
     let class = match end.outcome {
         TurnOutcome::Failed | TurnOutcome::NotSignedIn => "turn-end failed",
         TurnOutcome::Stopped | TurnOutcome::Completed => "turn-end",
@@ -3288,6 +3125,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: serde_json::Value::Null,
             status,
             output: None,
@@ -3779,7 +3617,7 @@ mod tests {
 
     #[test]
     fn an_open_run_keeps_its_rows_to_the_chat_width() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
 
         // An `auto` column would widen to a row's longest unwrapped line, a command on its call's
         // line, and the rows would wrap and cut at that width instead of the chat's.

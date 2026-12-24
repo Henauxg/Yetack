@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn the_stylesheet_asks_first_for_the_bundled_family() {
-        const STYLESHEET: &str = include_str!("style.css");
+        use crate::style::STYLESHEET;
 
         let mono = STYLESHEET
             .lines()

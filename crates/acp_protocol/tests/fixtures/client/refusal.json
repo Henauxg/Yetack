@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "error": {
+    "code": -32601,
+    "message": "Yetack does not serve fs/read_text_file"
+  }
+}

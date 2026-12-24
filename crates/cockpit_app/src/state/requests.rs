@@ -1,25 +1,28 @@
 //! The requests the app sends, and how each answer updates the state.
 
+use std::collections::btree_map::Entry;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentDetails, AgentId, AgentParams, ClaudeSessionId, ErrorCode, FileEdit,
-    FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams,
-    Method, PendingId, Position, ReadFileParams, Request, ResponseBody, ScheduledPromptId, Seq,
-    SessionSearchId, TerminalId, Timestamp,
+    AgentDetails, AgentId, AgentParams, Answer, ErrorCode, FileEdit, FileNow, FindFilesParams,
+    FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams, LocateFilesParams,
+    MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ProfileId, ReadFileParams, Request,
+    ResponseBody, ScheduledPromptId, Seq, SessionId, SessionSearchId, TerminalId, Timestamp,
 };
 
 use super::app_state::{
     self, AgentEntry, AppState, FileRead, FoundAmong, IgnoredSearchRun, Loadable, MachineState,
-    NotFound, Reread,
+    NotFound, Reread, SentAnswer,
 };
 use super::chat_images::ImageKey;
 use super::claude_defaults::{AskId, DefaultsKey};
+use super::code_sign_in::SignInCode;
 use super::drafts::{Draft, Drafts};
-use super::file_tree::Gone;
+use super::file_tree::{Gone, TreeFilter};
 use super::git::GitPurpose;
+use super::mcp_sign_in::CallbackAnswer;
 use super::page_copy::CopyId;
 use super::pages::{self, PageKey};
 use super::projects::{self, ProjectKey};
@@ -29,16 +32,18 @@ use super::resume::{self, FolderState, Refusal};
 use super::sending::{self, SendingId};
 use super::transcript::HistoryState;
 use super::transfer::RunId;
-use super::ui_state::{Dialog, OpenFileView, RelocateAction};
+use super::ui_state::{
+    Dialog, GitShown, OpenFileView, RelocateAction, SelectionRule, TerminalsShown,
+};
 use super::{
-    account_copy, accounts, actions, chat_images, chat_reveal, claude_command, claude_defaults,
-    details_updates, file_edits, file_tree, git, machine_terminals, mcp_auth_check, mcp_reconnect,
-    mcp_sign_in, page_copy, past_sessions, saved_files, send_later, speech_hints, tasks, terminals,
-    transfer,
+    actions, chat_images, chat_reveal, claude_command, claude_defaults, code_sign_in,
+    details_updates, file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check,
+    mcp_reconnect, mcp_sign_in, model_menu, page_copy, past_sessions, profile_copy, profile_usage,
+    profiles, saved_files, send_later, speech_hints, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
-use crate::prefs::{AccountColor, ClearedFolders};
+use crate::prefs::{ClearedFolders, ProfileColor};
 
 /// The most transcript items one history request asks for.
 pub const HISTORY_PAGE: u16 = 100;
@@ -60,8 +65,9 @@ pub struct Outgoing {
 pub enum Purpose {
     /// Answered by `Done`: only a failure shows.
     Action,
-    /// A key typed in a terminal, or its new size. Its answer does not touch the state, since each
-    /// write renders the window again. A failure, as on an ended shell, is only logged.
+    /// A key typed in a terminal, its new size, or the end of its screen. Its answer does not touch
+    /// the state, since each write renders the window again. A failure, as on an ended shell, is
+    /// only logged.
     TerminalKeys,
     /// `agent.answer` for a card, which a failure lets answer again.
     Answer {
@@ -176,12 +182,10 @@ pub enum Purpose {
     SessionSearchCancel,
     /// `sessions.lookup` for the id the "Resume a session" tab's field holds.
     SessionLookup {
-        session: ClaudeSessionId,
+        session: SessionId,
     },
-    /// `sessions.older`: the next sessions of the account.
-    OlderSessions {
-        account: AccountId,
-    },
+    /// `sessions.older`: the next sessions of a profile.
+    OlderSessions(past_sessions::OlderPage),
     /// A folder for the "Open file" dialog.
     ListDir {
         agent: AgentId,
@@ -201,6 +205,11 @@ pub enum Purpose {
         agent: AgentId,
         folder: PathBuf,
     },
+    /// Where the files the agent changed are now, for the files pane's "Changed".
+    LocateFiles {
+        agent: AgentId,
+        paths: Vec<PathBuf>,
+    },
     /// The project's files for the files pane's search.
     TreeSearch {
         agent: AgentId,
@@ -215,6 +224,16 @@ pub enum Purpose {
         key: DefaultsKey,
         ask: AskId,
     },
+    /// The models of a profile whose program lists them.
+    Models {
+        profile: ProfileId,
+        ask: model_menu::AskId,
+    },
+    /// `profiles.sign_in`, whose answer holds the code to type.
+    CodeSignIn {
+        profile: ProfileId,
+        ask: code_sign_in::AskId,
+    },
     /// `agent.start` or `sessions.resume`: the new agent opens, in the project picked for it.
     Start {
         project: Option<ProjectKey>,
@@ -224,8 +243,8 @@ pub enum Purpose {
     /// to move it.
     ResumeSession {
         project: Option<ProjectKey>,
-        session: ClaudeSessionId,
-        account: AccountId,
+        session: SessionId,
+        profile: ProfileId,
     },
     /// `agent.fork` or `agent.change_folder` from the page `form`.
     Relocate {
@@ -266,20 +285,24 @@ pub enum Purpose {
     },
     /// `sessions.resume` from the undo note: the agent opens, then goes back to its place.
     Reopen,
-    /// `accounts.list`: whether each account is signed in.
-    Accounts,
-    /// `accounts.add` from the "Add an account" page, with the color picked there.
-    AccountAdded {
-        color: AccountColor,
+    /// `profiles.list`: whether each profile is signed in.
+    Profiles,
+    /// `profiles.add` from the "Add a profile" page, with the color picked there.
+    ProfileAdded {
+        color: ProfileColor,
     },
-    /// `accounts.change`: a rename or the environment choice.
-    AccountChanged,
-    /// `accounts.add` or `accounts.change` from the "Copy accounts" page: the account `name`
+    /// `profiles.change`: a rename or the environment choice.
+    ProfileChanged,
+    /// `profiles.refresh_usage` of `profile`: its answer ends the refresh, or says why it failed.
+    UsageRefresh {
+        profile: ProfileId,
+    },
+    /// `profiles.add` or `profiles.change` from the "Copy profiles" page: the profile `name`
     /// of the machine `from`, with its color there.
-    AccountCopied {
+    ProfileCopied {
         from: MachineId,
         name: String,
-        color: AccountColor,
+        color: ProfileColor,
     },
     /// `daemon.set_claude_command` from the Machines page. A request that did not reach the
     /// daemon goes again at its next connection.
@@ -306,6 +329,14 @@ pub enum Purpose {
     },
     /// `tasks.list`.
     Tasks,
+    /// `machine.harnesses`.
+    Harnesses,
+    /// `machine.update_harness`: only a failure shows, since a message tells how the update goes.
+    HarnessUpdate,
+    /// `agent.restart` from the machine's page.
+    Restart {
+        agent: AgentId,
+    },
     /// `tasks.save` from the task page, which closes once the daemon kept the task.
     TaskSaved {
         then: tasks::AfterSave,
@@ -374,10 +405,23 @@ pub fn keep_first_answers(state: &mut AppState, requests: &mut Vec<Outgoing>) {
         let Purpose::Answer { agent, pending } = &outgoing.purpose else {
             return true;
         };
-        state
-            .agents
-            .get_mut(agent)
-            .is_none_or(|entry| entry.answers_sent.insert(pending.clone()))
+        let Some(entry) = state.agents.get_mut(agent) else {
+            return true;
+        };
+        let Entry::Vacant(unsent) = entry.answers_sent.entry(pending.clone()) else {
+            return false;
+        };
+        let declines = matches!(
+            &outgoing.request,
+            Request::AgentAnswer(params) if params.answer == Answer::Decline
+        );
+        unsent.insert(if declines {
+            SentAnswer::Decline
+        } else {
+            SentAnswer::Answer
+        });
+        entry.answers_refused.remove(pending);
+        true
     });
 }
 
@@ -390,13 +434,15 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(mcp_auth_check::needed_requests(state));
     requests.extend(transfer::needed_requests(state));
     requests.extend(relocate::size_requests(state));
-    if state.ui.shown.terminals {
-        requests.extend(terminals::needed_requests(state));
+    requests.extend(terminals::needed_requests(state));
+    if state.ui.shown.terminals == TerminalsShown::InDocks {
         requests.extend(machine_terminals::needed_requests(state));
     }
     requests.extend(claude_command::needed_requests(state));
     requests.extend(claude_defaults::needed_requests(state));
+    requests.extend(model_menu::needed_requests(state));
     requests.extend(tasks::needed_requests(state));
+    requests.extend(harnesses::needed_requests(state));
     requests.extend(past_sessions::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
         let back = state
@@ -404,7 +450,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             .values()
             .find(|entry| {
                 MachineId::of(entry.id()) == reopening.machine
-                    && entry.summary.account == reopening.account
+                    && entry.summary.profile == reopening.profile
                     && app_state::own_session(&entry.summary) == Some(&reopening.session)
             })
             .map(AgentEntry::id);
@@ -425,7 +471,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         .map(|(machine, _)| machine)
         .collect();
     for machine in answering {
-        requests.extend(accounts::list_request(state, machine));
+        requests.extend(profiles::list_request(state, machine));
     }
     let form_machine = state.ui.pages.new_agent().map(|form| form.machine);
     if let Some(machine) = form_machine
@@ -478,8 +524,12 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         open_file_requests(view, &mut requests);
     }
     requests.extend(chat_reveal::requests(state));
-    if state.ui.shown.git {
-        requests.extend(git::card_requests(state));
+    match state.ui.shown.git {
+        GitShown::Everything => requests.extend(git::card_requests(state)),
+        GitShown::Checkouts(agent) if state.reaches_agent(agent) => {
+            requests.extend(git::status_request(state, agent));
+        }
+        GitShown::Checkouts(_) | GitShown::None => {}
     }
     // A pop-out window shows its agent's file whatever agent the main window shows.
     let windowed = state.ui.popout_agents();
@@ -498,7 +548,11 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     };
     let files_pane_open = file_tree::pane_open(state, agent);
     let cleared = file_tree::cleared(state, agent).cloned();
-    let open_files = state.ui.shown_files(agent);
+    let open_files = if state.ui.shown.files {
+        state.ui.shown_files(agent)
+    } else {
+        state.ui.window_files(agent)
+    };
     let Some(entry) = state.agents.get_mut(&agent) else {
         return requests;
     };
@@ -510,9 +564,10 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     read_requests(entry, agent, open_files, &mut requests);
     if files_pane_open {
         tree_requests(entry, agent, cleared.as_ref(), &mut requests);
+        locate_request(entry, agent, &mut requests);
     }
     chat_images::requests(entry, agent, &mut requests);
-    if state.ui.shown.git {
+    if state.ui.shown.git == GitShown::Everything {
         requests.extend(git::requests(state, agent));
     }
     requests
@@ -553,8 +608,29 @@ fn read_requests(
     requests: &mut Vec<Outgoing>,
 ) {
     for path in shown {
+        // The path of a file the agent changed names that file: when it is gone, the daemon
+        // looks only where the agent may have moved it, not for every file of its name.
+        let origin = if entry.has_changed(&path) {
+            PathOrigin::Changed
+        } else {
+            PathOrigin::Text
+        };
         let text = entry.files.entry(path.clone()).or_default();
         let freshness = entry.file_freshness.entry(path.clone()).or_default();
+        // A read sent before the details came looked the path up by name. When it found no file
+        // there, its answer lists files that are not the one the agent changed: ask again.
+        let by_name = matches!(
+            text,
+            Loadable::Loaded(
+                FileRead::Choices(_)
+                    | FileRead::IgnoredChoices { .. }
+                    | FileRead::Missing(_)
+                    | FileRead::NotFound(_)
+            )
+        );
+        if origin == PathOrigin::Changed && freshness.origin == PathOrigin::Text && by_name {
+            *text = Loadable::NotRequested;
+        }
         let first = *text == Loadable::NotRequested;
         // A read again keeps the text on screen until the new one arrives.
         let again = matches!(text, Loadable::Loaded(_)) && freshness.reread == Reread::Wanted;
@@ -565,11 +641,13 @@ fn read_requests(
             freshness.reread = Reread::Reading { again: false };
         }
         if first || again {
+            freshness.origin = origin;
             requests.push(Outgoing {
                 request: Request::AgentReadFile(ReadFileParams {
                     agent,
                     path: path.clone(),
                     ignored: IgnoredSearch::Quick,
+                    origin,
                 }),
                 purpose: Purpose::ReadFile {
                     agent,
@@ -638,6 +716,40 @@ fn tree_requests(
             to: MachineId::of(agent),
         });
     }
+}
+
+/// Where the files the agent changed are now, while "Changed" shows: when they differ from those
+/// asked last, or a step or a refresh may have moved them. An older daemon is not asked again.
+fn locate_request(entry: &mut AgentEntry, agent: AgentId, requests: &mut Vec<Outgoing>) {
+    if entry.tree.filter != TreeFilter::Changed || entry.tree.search.is_some() {
+        return;
+    }
+    let paths: Vec<PathBuf> = entry
+        .details
+        .loaded()
+        .into_iter()
+        .flat_map(|details| details.changed_files.iter())
+        .map(|file| file.path.clone())
+        .take(MAX_LOCATED_FILES)
+        .collect();
+    let locations = &mut entry.tree.locations;
+    if locations.unsupported || locations.reading || paths.is_empty() {
+        return;
+    }
+    if paths == locations.asked && !locations.stale {
+        return;
+    }
+    locations.asked.clone_from(&paths);
+    locations.stale = false;
+    locations.reading = true;
+    requests.push(Outgoing {
+        request: Request::AgentLocateFiles(LocateFilesParams {
+            agent,
+            paths: paths.clone(),
+        }),
+        purpose: Purpose::LocateFiles { agent, paths },
+        to: MachineId::of(agent),
+    });
 }
 
 /// The "Open file" dialog's folder and search, when not asked for yet.
@@ -746,6 +858,10 @@ pub fn apply_response(
             if let Err(failure) = result {
                 if let Some(entry) = state.agents.get_mut(&agent) {
                     entry.answers_sent.remove(&pending);
+                    if failure.refused && entry.transcript.waiting_question(&pending).is_some() {
+                        entry.answers_refused.insert(pending, failure.message);
+                        return;
+                    }
                 }
                 state
                     .ui
@@ -775,7 +891,7 @@ pub fn apply_response(
             };
             match result {
                 Ok(ResponseBody::Details { details, last_seq }) => {
-                    details_updates::answered(entry, details, last_seq);
+                    details_updates::answered(entry, *details, last_seq);
                 }
                 other => {
                     details_updates::failed(entry, Failure::from_result(other).into_loadable());
@@ -864,8 +980,15 @@ pub fn apply_response(
             mcp_sign_in::started(state, agent, &server, answer, Instant::now());
         }
         Purpose::McpSignInCallback { agent, server } => {
-            let refusal = result.err().map(|failure| failure.message);
-            mcp_sign_in::callback_answered(state, agent, &server, refusal, Instant::now());
+            let answer = match result {
+                Ok(_) => CallbackAnswer::Taken,
+                Err(failure) if failure.transient && failure.unanswered => {
+                    CallbackAnswer::Unanswered
+                }
+                Err(failure) if failure.transient => CallbackAnswer::NotSent,
+                Err(failure) => CallbackAnswer::Refused(failure.message),
+            };
+            mcp_sign_in::callback_answered(state, agent, &server, answer, Instant::now());
         }
         Purpose::McpSignInStatus {
             agent,
@@ -953,9 +1076,7 @@ pub fn apply_response(
             }
             match result {
                 Ok(ResponseBody::Commands { commands }) => {
-                    if let Some(entry) = state.agents.get_mut(&agent) {
-                        entry.commands = commands;
-                    }
+                    actions::commands_arrived(state, drafts, agent, commands);
                 }
                 other => report(state, method, other),
             }
@@ -1069,28 +1190,38 @@ pub fn apply_response(
                 entry.file_freshness.entry(path).or_default().reread = Reread::Idle;
             }
         }
-        Purpose::Accounts => match result {
+        Purpose::Profiles => match result {
             Err(failure) if failure.transient => {
                 if let Some(known) = state.machines.get_mut(machine) {
                     known.sign_ins.checking = false;
                 }
             }
-            other => accounts::listed(state, machine, other.map_err(|failure| failure.message)),
+            other => profiles::listed(state, machine, other.map_err(|failure| failure.message)),
         },
-        Purpose::AccountAdded { color } => {
-            accounts::added(
+        Purpose::ProfileAdded { color } => {
+            profiles::added(
                 state,
                 machine,
                 color,
                 result.map_err(|failure| failure.message),
             );
         }
-        Purpose::AccountChanged => {
-            accounts::changed(state, machine, result.map_err(|failure| failure.message));
+        Purpose::ProfileChanged => {
+            profiles::changed(state, machine, result.map_err(|failure| failure.message));
         }
-        Purpose::AccountCopied { from, name, color } => {
+        Purpose::UsageRefresh { profile } => {
+            let outcome = match result {
+                Ok(_) => Ok(()),
+                Err(failure) if failure.unknown_method => {
+                    Err("the daemon needs an update to refresh a plan".to_owned())
+                }
+                Err(failure) => Err(failure.message),
+            };
+            profile_usage::refreshed(state, machine, profile, outcome);
+        }
+        Purpose::ProfileCopied { from, name, color } => {
             let result = result.map_err(|failure| failure.message);
-            account_copy::copied(state, machine, from, &name, color, result);
+            profile_copy::copied(state, machine, from, &name, color, result);
         }
         Purpose::ClaudeCommand { command, change } => {
             let answer = match result {
@@ -1103,7 +1234,7 @@ pub fn apply_response(
         }
         Purpose::SendAgain { agent, turn_end } => {
             if let Err(failure) = result {
-                accounts::send_again_failed(state, agent, turn_end, &failure.message);
+                profiles::send_again_failed(state, agent, turn_end, &failure.message);
             }
         }
         Purpose::Schedule { agent, draft } => {
@@ -1151,6 +1282,32 @@ pub fn apply_response(
             };
             tasks::listed(state, machine, answer);
         }
+        Purpose::Harnesses => {
+            let answer = match result {
+                Ok(ResponseBody::Harnesses { harnesses }) => {
+                    harnesses::ListAnswer::Listed(harnesses)
+                }
+                Err(failure) if failure.unknown_method => harnesses::ListAnswer::OlderDaemon,
+                Err(failure) if failure.transient => harnesses::ListAnswer::Lost,
+                other => harnesses::ListAnswer::Failed(Failure::from_result(other).message),
+            };
+            harnesses::listed(state, machine, answer);
+        }
+        Purpose::HarnessUpdate => {
+            if let Err(failure) = result {
+                let reason = (!failure.transient).then_some(failure.message);
+                harnesses::update_refused(state, machine, reason);
+            }
+        }
+        Purpose::Restart { agent } => {
+            // The daemon goes on with a restart whose answer the connection lost, and an agent
+            // closed meanwhile needs none.
+            let refusal = result
+                .err()
+                .filter(|failure| !failure.transient && !failure.not_found)
+                .map(|failure| failure.message);
+            harnesses::restarted(state, machine, agent, refusal);
+        }
         Purpose::TaskSaved { then, tab } => {
             let answer = match result {
                 Ok(ResponseBody::Task(task)) => tasks::SaveAnswer::Saved(task.id),
@@ -1182,6 +1339,21 @@ pub fn apply_response(
                 other => claude_defaults::Answer::Failed(Failure::from_result(other).message),
             };
             claude_defaults::answered(state, machine, key, ask, answer);
+        }
+        Purpose::CodeSignIn { profile, ask } => {
+            let answer = match result {
+                Ok(ResponseBody::CodeSignIn { url, code }) => Ok(SignInCode { url, code }),
+                other => Err(Failure::from_result(other).message),
+            };
+            code_sign_in::answered(state, machine, profile, ask, answer);
+        }
+        Purpose::Models { profile, ask } => {
+            let answer = match result {
+                Ok(ResponseBody::Models(models)) => model_menu::Answer::Known(models),
+                Err(failure) if failure.transient => model_menu::Answer::Lost,
+                other => model_menu::Answer::Failed(Failure::from_result(other).message),
+            };
+            model_menu::answered(state, machine, profile, ask, answer);
         }
         Purpose::Sessions => {
             if let Some(known) = state.machines.get_mut(machine) {
@@ -1224,15 +1396,19 @@ pub fn apply_response(
             };
             past_sessions::lookup_answered(state, machine, &session, answer);
         }
-        Purpose::OlderSessions { account } => {
+        Purpose::OlderSessions(page) => {
             let answer = match result {
+                Err(failure) if failure.unknown_method => past_sessions::OlderAnswer::OlderDaemon,
+                _ if !past_sessions::page_follows(state, machine, &page) => {
+                    past_sessions::OlderAnswer::Lost
+                }
                 Ok(ResponseBody::Sessions { sessions, totals }) => {
                     past_sessions::OlderAnswer::Sessions { sessions, totals }
                 }
-                Err(failure) if failure.unknown_method => past_sessions::OlderAnswer::OlderDaemon,
+                Err(failure) if failure.transient => past_sessions::OlderAnswer::Lost,
                 other => past_sessions::OlderAnswer::Failed(Failure::from_result(other).message),
             };
-            past_sessions::older_answered(state, machine, account, answer);
+            past_sessions::older_answered(state, machine, page.profile, answer);
         }
         Purpose::SpeechHints { agent } => {
             let answer = match result {
@@ -1296,6 +1472,32 @@ pub fn apply_response(
                     Ok(ResponseBody::FileMatches { matches }) => Loadable::Loaded(matches),
                     other => Failure::from_result(other).into_loadable(),
                 };
+            }
+        }
+        // A failure keeps what the daemon said before. A lost connection asks again.
+        Purpose::LocateFiles { agent, paths } => {
+            if let Some(entry) = state.agents.get_mut(&agent) {
+                let locations = &mut entry.tree.locations;
+                locations.reading = false;
+                match result {
+                    Ok(ResponseBody::FileLocations { locations: found }) => {
+                        if locations.asked == paths {
+                            locations.moved_or_gone = found
+                                .into_iter()
+                                .filter(|found| found.now != FileNow::Here)
+                                .map(|found| (found.path, found.now))
+                                .collect();
+                        }
+                    }
+                    other => {
+                        let failure = Failure::from_result(other);
+                        if failure.unknown_method {
+                            locations.unsupported = true;
+                        } else if failure.transient {
+                            locations.stale = true;
+                        }
+                    }
+                }
             }
         }
         Purpose::FindFiles { agent, name } => {
@@ -1366,11 +1568,11 @@ pub fn apply_response(
         Purpose::ResumeSession {
             project,
             session,
-            account,
+            profile,
         } => {
             let opened = match &result {
                 Err(failure) if failure.not_found => {
-                    resume::session_refused(state, machine, &session, account, &failure.message)
+                    resume::session_refused(state, machine, &session, profile, &failure.message)
                 }
                 _ => false,
             };
@@ -1431,7 +1633,12 @@ pub fn apply_response(
             }
         }
         Purpose::Reopen => match result {
-            Ok(ResponseBody::AgentStarted { agent }) => actions::select_agent(state, agent),
+            // Where only the user selects an agent, another one may be open by now.
+            Ok(ResponseBody::AgentStarted { agent }) => {
+                if state.ui.selection == SelectionRule::FirstRow {
+                    actions::select_agent(state, agent);
+                }
+            }
             other => {
                 state.ui.reopening = None;
                 let failure = Failure::from_result(other);
@@ -1541,6 +1748,8 @@ struct Failure {
     not_found: bool,
     /// The daemon is older than the method.
     unknown_method: bool,
+    /// The daemon read the request, and does not take what it asks.
+    refused: bool,
 }
 
 impl Failure {
@@ -1548,6 +1757,11 @@ impl Failure {
         // A daemon that does not know the method cannot decode the request. The error code alone
         // also answers parameters that do not fit, but only this decode error names the method.
         let unknown = Method::unknown_message(method.as_str());
+        let invalid = match error {
+            RequestError::Failed(body) if body.code == ErrorCode::InvalidRequest => Some(body),
+            _ => None,
+        };
+        let unknown_method = invalid.is_some_and(|body| body.message.starts_with(&unknown));
         Self {
             message: error.to_string(),
             transient: matches!(
@@ -1562,11 +1776,8 @@ impl Failure {
                 error,
                 RequestError::Failed(body) if body.code == ErrorCode::NotFound
             ),
-            unknown_method: matches!(
-                error,
-                RequestError::Failed(body)
-                    if body.code == ErrorCode::InvalidRequest && body.message.starts_with(&unknown)
-            ),
+            unknown_method,
+            refused: invalid.is_some() && !unknown_method,
         }
     }
 
@@ -1579,6 +1790,7 @@ impl Failure {
                 unanswered: false,
                 not_found: false,
                 unknown_method: false,
+                refused: false,
             },
             Err(failure) => failure,
         }
@@ -1598,9 +1810,10 @@ mod tests {
     use std::time::Instant;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalDecision, Catchup, Completeness, DirListing, ErrorBody, ErrorCode,
-        FoundFile, HistoryPage, IgnoredSearched, ItemBody, NoticeKind, OlderItems, PlanUsage,
-        Prompt, PromptId, Settings, Snapshot, TranscriptItem,
+        AgentStatus, AnswerParams, AnswerState, ApprovalDecision, Catchup, Completeness, Decline,
+        DirListing, ErrorBody, ErrorCode, FoundFile, HistoryPage, IgnoredSearched, ItemBody,
+        ItemId, NoticeKind, OlderItems, PlanUsage, Prompt, PromptId, Question, Settings, Snapshot,
+        TranscriptItem,
     };
 
     use super::*;
@@ -1609,10 +1822,11 @@ mod tests {
     use crate::prefs::CommentPlacement;
     use crate::state::app_state::ConnectionState;
     use crate::state::docks::Dock;
+    use crate::state::file_reread;
     use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
     use crate::state::folder_field::{self, FieldOwner};
     use crate::state::pages::Page;
-    use crate::state::quotes::{self, Passage, QuoteAnchor};
+    use crate::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
     use crate::state::ui_state::{Block, FileView};
     use crate::state::utf16_offset::Utf16Offset;
 
@@ -1642,6 +1856,7 @@ mod tests {
             [
                 // Once per connection, for the machine.
                 Method::TasksList,
+                Method::MachineHarnesses,
                 Method::AgentSpeechHints,
                 Method::AgentHistory,
                 Method::AgentDetails,
@@ -1653,7 +1868,7 @@ mod tests {
 
     #[test]
     fn an_app_asks_only_for_what_it_shows() {
-        use crate::state::Shown;
+        use crate::state::{Shown, ShownServers};
 
         let asked = |shown: Shown| {
             let mut state = connected_with_selection();
@@ -1666,15 +1881,20 @@ mod tests {
 
         let everything = asked(Shown::EVERYTHING);
         let chat = asked(Shown {
-            git: false,
-            terminals: false,
+            git: GitShown::None,
+            terminals: TerminalsShown::OnScreens,
             dictation: false,
+            harnesses: false,
+            files: false,
+            changed_tabs: false,
+            mcp: ShownServers::None,
         });
 
         let shown_parts = [
             Method::MachineTerminals,
             Method::AgentGitStatus,
             Method::AgentSpeechHints,
+            Method::MachineHarnesses,
         ];
         for method in shown_parts {
             assert!(everything.contains(&method), "{method:?} in {everything:?}");
@@ -1683,6 +1903,70 @@ mod tests {
         for method in [Method::AgentHistory, Method::AgentDetails] {
             assert!(chat.contains(&method), "{method:?} in {chat:?}");
         }
+    }
+
+    /// The committed text and the blame of a file are large, and only a view of a file's git needs
+    /// them.
+    #[test]
+    fn an_app_that_shows_the_branch_alone_asks_nothing_of_a_files_git() {
+        let agent = connected_with_selection().ui.selected.unwrap();
+        let asked = |git| {
+            let mut state = connected_with_selection();
+            let file = PathBuf::from("src/main.rs");
+            actions::open_file(&mut state, agent, file.clone(), None);
+            let read = FileRead::Text {
+                text: "fn main() {}".to_owned(),
+                edits: Vec::new(),
+            };
+            let entry = state.agents.get_mut(&agent).unwrap();
+            entry.files.insert(file, Loadable::Loaded(read));
+            state.ui.shown.git = git;
+            methods(&needed_requests(&mut state))
+        };
+
+        let everything = asked(GitShown::Everything);
+        let checkouts = asked(GitShown::Checkouts(agent));
+
+        assert!(everything.contains(&Method::AgentGitStatus));
+        assert!(everything.contains(&Method::AgentGitFile));
+        assert!(checkouts.contains(&Method::AgentGitStatus));
+        assert!(!checkouts.contains(&Method::AgentGitFile));
+    }
+
+    /// The phone's list opens the menu of an agent whose page is closed.
+    #[test]
+    fn the_branch_of_an_agent_not_selected_is_asked_for() {
+        let mut state = connected_with_selection();
+        let agent = state.ui.selected.unwrap();
+        actions::select_none(&mut state);
+        state.ui.shown.git = GitShown::Checkouts(agent);
+
+        assert!(methods(&needed_requests(&mut state)).contains(&Method::AgentGitStatus));
+    }
+
+    #[test]
+    fn a_file_no_screen_shows_is_read_once_one_does() {
+        let mut state = connected_with_selection();
+        let agent = state.ui.selected.unwrap();
+        state.ui.shown.files = false;
+        actions::open_file(&mut state, agent, PathBuf::from("src/main.rs"), None);
+        let reads = |state: &mut AppState| {
+            let asked = methods(&needed_requests(state));
+            let reads = asked
+                .iter()
+                .filter(|&&method| method == Method::AgentReadFile);
+            reads.count()
+        };
+
+        let covered = reads(&mut state);
+        file_reread::reread(&mut state, agent);
+        let marked = reads(&mut state);
+        state.ui.shown.files = true;
+        let shown = reads(&mut state);
+        let again = reads(&mut state);
+
+        assert_eq!((covered, marked), (0, 0));
+        assert_eq!((shown, again), (1, 0));
     }
 
     #[test]
@@ -1911,6 +2195,7 @@ mod tests {
             [
                 Method::ClaudeDefaults,
                 Method::TasksList,
+                Method::MachineHarnesses,
                 Method::FoldersList
             ]
         );
@@ -1932,7 +2217,7 @@ mod tests {
             None,
             FoundAmong::ListedFiles,
         );
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         needed_requests(&mut state);
         let gone = ErrorBody::new(ErrorCode::NotFound, "notes.md does not exist".to_owned());
 
@@ -1986,7 +2271,7 @@ mod tests {
             None,
             FoundAmong::ListedFiles,
         );
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         needed_requests(&mut state);
         let purpose = Purpose::ReadFile {
             agent,
@@ -2270,12 +2555,12 @@ mod tests {
         let (mut state, path) = not_found_yet();
         let agent = AgentId::new(1);
 
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         let looked_again = state.agents[&agent].files[&path].clone();
         needed_requests(&mut state);
         read_answer(&mut state, &path, None, Ok(quick_not_found()));
         let run = start(&mut state, &path, IgnoredSearch::All);
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         let during = not_found(&state, &path);
         let nothing = ResponseBody::FileNotFound {
             ignored: IgnoredSearched::All { files: 9 },
@@ -2293,7 +2578,7 @@ mod tests {
         let (mut state, path) = not_found_yet();
         let agent = AgentId::new(1);
         start(&mut state, &path, IgnoredSearch::All);
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
 
         actions::stop_search(&mut state, agent, &path);
 
@@ -2364,7 +2649,7 @@ mod tests {
     fn a_window_reads_its_file_again_while_the_main_window_shows_another_agent() {
         let (mut state, agent, path) = popped_out_behind_another_agent();
 
-        crate::state::file_reread::reread(&mut state, agent);
+        file_reread::reread(&mut state, agent);
         let requests = needed_requests(&mut state);
 
         let read = Purpose::ReadFile {
@@ -2399,7 +2684,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2559,11 +2844,11 @@ mod tests {
             &mut quoted,
             agent,
             Passage {
-                anchor: QuoteAnchor {
+                anchor: QuotePlace::Chat(QuoteAnchor {
                     item: ItemId::new(4),
                     start: Utf16Offset::new(0),
                     end: Utf16Offset::new(5),
-                },
+                }),
                 raw: "cache".to_owned(),
                 text: "cache".to_owned(),
                 code: false,
@@ -2742,6 +3027,110 @@ mod tests {
         assert_eq!(after_done, 0, "the daemon's update closes the card");
     }
 
+    /// The card names what is on its way on the button that sent it, and an answer can follow a
+    /// refusal that failed.
+    #[test]
+    fn a_card_tells_its_refusal_from_its_answer_while_either_is_on_its_way() {
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+        let send = |state: &mut AppState, answer: Answer| {
+            let mut requests = vec![Outgoing {
+                request: Request::AgentAnswer(AnswerParams {
+                    agent,
+                    pending: pending.clone(),
+                    answer,
+                }),
+                purpose: Purpose::Answer {
+                    agent,
+                    pending: pending.clone(),
+                },
+                to: MACHINE,
+            }];
+            keep_first_answers(state, &mut requests);
+            let entry = state.agents.get(&agent).unwrap();
+            entry.answers_sent.get(&pending).copied()
+        };
+        let answers = || Answer::Question {
+            answers: Vec::new(),
+        };
+
+        let declined = send(&mut state, Answer::Decline);
+        let entered = send(&mut state, answers());
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            Method::AgentAnswer,
+            Purpose::Answer {
+                agent,
+                pending: pending.clone(),
+            },
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::Internal,
+                "the program is gone".to_owned(),
+            ))),
+            MACHINE,
+        );
+        let after_refusal = send(&mut state, answers());
+
+        assert_eq!(declined, Some(SentAnswer::Decline));
+        assert_eq!(entered, Some(SentAnswer::Decline), "the first one counts");
+        assert_eq!(after_refusal, Some(SentAnswer::Answer));
+    }
+
+    #[test]
+    fn a_question_that_waits_says_why_its_answer_was_refused() {
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-7".to_owned());
+        let question = Question {
+            pending: pending.clone(),
+            questions: Vec::new(),
+            answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
+        };
+        let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.transcript.append(TranscriptItem {
+            id: ItemId::new(1),
+            parent: None,
+            body: ItemBody::Question(question),
+        });
+        let refuse = |state: &mut AppState, pending: &PendingId, error: RequestError| {
+            let purpose = Purpose::Answer {
+                agent,
+                pending: pending.clone(),
+            };
+            let mut drafts = Drafts::default();
+            let method = Method::AgentAnswer;
+            apply_response(state, &mut drafts, method, purpose, Err(error), MACHINE);
+            let entry = state.agents.get(&agent).unwrap();
+            (
+                entry.answers_refused.get(pending).cloned(),
+                state.ui.errors.len(),
+            )
+        };
+        let refused = || {
+            let why = "Hours takes a whole number".to_owned();
+            RequestError::Failed(ErrorBody::new(ErrorCode::InvalidRequest, why))
+        };
+        let gone = PendingId::new("request-8".to_owned());
+
+        let on_the_card = refuse(&mut state, &pending, refused());
+        let mut again = actions::answer_approval(agent, pending.clone(), ApprovalDecision::Allow);
+        keep_first_answers(&mut state, &mut again);
+        let sent_again = state.agents[&agent].answers_refused.clone();
+        let not_sent = refuse(&mut state, &pending, RequestError::NotConnected);
+        let without_a_card = refuse(&mut state, &gone, refused());
+
+        assert_eq!(
+            on_the_card,
+            (Some("Hours takes a whole number".to_owned()), 0)
+        );
+        assert!(sent_again.is_empty(), "a new answer takes the reason away");
+        assert_eq!(not_sent, (None, 1));
+        assert_eq!(without_a_card, (None, 2));
+    }
+
     /// The daemon answers a folder that is gone with `NotFound`: the bar then offers to move the
     /// agent. Any other refusal only says why.
     #[test]
@@ -2784,7 +3173,7 @@ mod tests {
         );
         let failed = reply(
             &mut state,
-            refused(ErrorCode::ClaudeFailed, "cannot start claude"),
+            refused(ErrorCode::HarnessFailed, "cannot start claude"),
         );
         let done = reply(&mut state, Ok(ResponseBody::Done));
 
@@ -2832,12 +3221,12 @@ mod tests {
     fn a_session_whose_agent_lost_its_folder_opens_that_agent() {
         use crate::state::resume::{self, FolderState};
 
-        let session = ClaudeSessionId::new("session-1".to_owned());
+        let session = SessionId::new("session-1".to_owned());
         let mut exited = summary(1, AgentStatus::Exited);
         exited.session = Some(session.clone());
         let mut state = state_with(vec![summary(2, AgentStatus::Idle), exited]);
         state.ui.selected = Some(AgentId::new(2));
-        let resume_session = |state: &mut AppState, session: ClaudeSessionId| {
+        let resume_session = |state: &mut AppState, session: SessionId| {
             let gone = ErrorBody::new(
                 ErrorCode::NotFound,
                 "the folder /work/project-1 no longer exists".to_owned(),
@@ -2849,14 +3238,14 @@ mod tests {
                 Purpose::ResumeSession {
                     project: None,
                     session,
-                    account: AccountId::DEFAULT,
+                    profile: ProfileId::DEFAULT,
                 },
                 Err(RequestError::Failed(gone)),
                 MACHINE,
             );
         };
 
-        resume_session(&mut state, ClaudeSessionId::new("session-9".to_owned()));
+        resume_session(&mut state, SessionId::new("session-9".to_owned()));
         let notes_for_another_session = state.ui.errors.len();
         resume_session(&mut state, session);
 

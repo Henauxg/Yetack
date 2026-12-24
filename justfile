@@ -1,5 +1,15 @@
 # Inside `nix develop`, or from a plain terminal: nix develop -c just <recipe>
-set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+# `docs`, `fmt-check` and `update-standard` are there. The recipes here replace those of the same name.
+import 'docs/standards/just/rust.just'
+
+# The mobile app's features and dictation's GPU module have builds of their own.
+cargo_scope := "--workspace"
+
+# The dev shell's rustfmt is the nightly one, and it has no rustup.
+cargo_fmt := if env("IN_NIX_SHELL", "") == "" { "cargo +nightly fmt" } else { "cargo fmt" }
+
+# Makes Cargo's own warnings errors too, such as the one for an unused dependency.
+deny_warnings := "--config \"build.warnings='deny'\" -- -D warnings"
 
 # Lists the recipes.
 default:
@@ -81,48 +91,91 @@ build: speech-dlls
 build:
     cargo build --release -p yetack -p cockpit_desktop
 
-# Runs what CI runs, and shellcheck on the update script.
-check: test clippy shellcheck
+# Runs what CI runs on this system, and checks the format, the docs' build, the shell scripts and the files the docs name.
+check: check-rust check-js test-js shellcheck check-docs
 
 # Runs the workspace's tests.
 test:
-    cargo test -q --workspace
-    cargo test -q -p cockpit_client --features russh
-    cargo test -q -p cockpit_mobile --features app
+    cargo test -q --workspace --locked
+    cargo test -q -p cockpit_client --features russh --locked
+    cargo test -q -p cockpit_mobile --features app --locked
 
-# Runs clippy as CI does.
+# Runs clippy as CI does, and finds unused dependencies.
 clippy:
-    cargo clippy -q --workspace --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_client --features russh --all-targets -- -D warnings
-    cargo clippy -q -p cockpit_mobile --features app --all-targets -- -D warnings
+    cargo clippy -q --workspace --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
 
-# Checks the shell scripts in contrib/.
+# Dictation's crate builds transcribe.cpp and ggml from C++, which takes minutes in a new worktree.
+# Without it, the app builds without the `voice` feature, so code behind it is left out.
+
+# Runs `check` without dictation and the docs' build: the usual check, unless the change touches dictation.
+check-fast: fmt-check clippy-fast test-fast check-js test-js shellcheck check-docs
+
+# Runs the workspace's tests without dictation.
+test-fast:
+    cargo test -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --locked
+    cargo test -q -p cockpit_desktop --no-default-features --locked
+    cargo test -q -p cockpit_client --features russh --locked
+    cargo test -q -p cockpit_mobile --features app --locked
+
+# Runs clippy without dictation.
+clippy-fast:
+    cargo clippy -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_desktop --no-default-features --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
+
+# deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
+
+# Lints the scripts the apps run in their pages and checks their types, and checks the format of the scripts and the style sheets.
+check-js:
+    deno lint -q
+    deno check -q crates
+    deno fmt -q --check
+
+# The tests of the page scripts are `*_test.js` files beside them, which deno.json finds. They read
+# the scripts and ghostty-web from the files, and import nothing from the network.
+
+# Runs the tests of the scripts the apps run in their pages.
+test-js:
+    deno test -q --allow-read=crates
+
+# Checks the shell scripts in contrib/, and the ones the app runs on a server.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/android/build-apk.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/mockup-stylesheet.sh contrib/android/build-apk.sh contrib/android/github-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
 shellcheck:
     @echo "shellcheck runs on Linux only"
 
-# Formats the code. It needs the dev shell's nightly rustfmt.
+# A path in backticks names a file when it ends with one of the repository's paths, such as
+# `ui/transcript.js`. The standard's copy is left out: its examples name files of no project.
+
+# Checks that the files the docs name exist.
+[unix]
+check-docs:
+    #!/usr/bin/env sh
+    set -eu
+    files=$(git ls-files)
+    missing=$(grep -ohE '`[A-Za-z0-9_./-]+\.(rs|js|css|sh|md|nix|toml)`' AGENTS.md README.md CONTRIBUTING.md docs/*.md crates/*/AGENTS.md | tr -d '`' | sed -E 's#^(\.\.?/)+##' | sort -u | while read -r path; do printf '%s\n' "$files" | grep -qE "(^|/)$(printf '%s' "$path" | sed 's/[.]/[.]/g')$" || echo "$path"; done)
+    [ -z "$missing" ] || { printf 'The docs name files that do not exist:\n%s\n' "$missing" >&2; exit 1; }
+
+# Checks the files the docs name, on Linux only.
+[windows]
+check-docs:
+    @echo "the docs' check runs on Linux only"
+
+# Prints an app's style sheet (desktop or mobile), for a mockup.
+mockup-stylesheet app="desktop":
+    @sh contrib/mockup-stylesheet.sh {{ app }}
+
+# Formats the code: the Rust with nightly rustfmt, the page scripts and the style sheets with Deno.
 fmt:
-    cargo fmt
-
-standard_repo := "https://github.com/Henauxg/rust-standard"
-
-# The copies are replaced whole, so a change goes to rust-standard first.
-
-# Copies the coding standard and the review skills from a rust-standard tag, branch or full commit hash, staged.
-update-standard ref:
-    git fetch -q {{ standard_repo }} '{{ ref }}'
-    git rm -r -q -f --ignore-unmatch docs/standards/rust .claude/skills/review .claude/skills/review-standard .claude/skills/review-architecture
-    git read-tree --prefix=docs/standards/rust/ -u FETCH_HEAD:standard
-    git read-tree --prefix=.claude/skills/review/ -u FETCH_HEAD:skills/review
-    git read-tree --prefix=.claude/skills/review-standard/ -u FETCH_HEAD:skills/review-standard
-    git read-tree --prefix=.claude/skills/review-architecture/ -u FETCH_HEAD:skills/review-architecture
-    git log -1 --format="Copied rust-standard %h (%s). Commit it." FETCH_HEAD
+    {{ cargo_fmt }} --all
+    deno fmt -q
 
 # The service's agents stop with it and resume at its next start. On a server, nothing starts it
 # again by itself.
@@ -183,7 +236,6 @@ release:
         echo "commit or stash your changes first: the release builds HEAD" >&2
         exit 1
     fi
-    docker build -q -t yetack-release contrib/release >/dev/null
     # This version's Windows zip and app stay in dist/ and go into SHA256SUMS. Any other file
     # would be published with the release, so the recipe refuses it.
     version=$(cargo pkgid --locked -p yetack | sed 's/.*[#@]//')
@@ -201,6 +253,14 @@ release:
                 exit 1 ;;
         esac
     done
+    # A release without them leaves the Windows apps with no update.
+    for file in "yetack-desktop-$version-windows-x64.zip" "yetack-desktop-$version-windows-x64.exe"; do
+        if [ ! -e "dist/$file" ]; then
+            echo "dist/ lacks $file: download it from the Release Windows workflow first (docs/releasing.md, step 2)" >&2
+            exit 1
+        fi
+    done
+    docker build -q -t yetack-release contrib/release >/dev/null
     # Git for Windows writes CRLF line ends into an archive, as it does on checkout. The packages
     # need LF. tar -m dates every file now: with the commit's dates, cargo would reuse the cached
     # builds of a later commit.
@@ -232,6 +292,13 @@ mobile *args:
 [unix]
 mobile-apk *abis:
     contrib/android/build-apk.sh {{abis}}
+
+# Needs gh, java and the Android SDK's build tools: see the script. The branch must be pushed.
+# PowerShell finds no `sh` on most Windows computers, and git runs an alias with the one it ships.
+
+# Builds the mobile app's debug APK on GitHub, and signs it with this computer's debug key.
+mobile-apk-github *abis:
+    @git -c alias.sh=!sh sh contrib/android/github-apk.sh {{abis}}
 
 # Needs Xvfb, openbox, wmctrl, xdotool and ImageMagick: see the script.
 

@@ -1,6 +1,6 @@
-//! The search in the text of an account's past sessions, for `sessions.search`.
+//! The search in the text of a profile's past sessions, for `sessions.search`.
 //!
-//! It reads every session file of the account's folder, newest first, line by line, and finds
+//! It reads every session file of the profile's folder, newest first, line by line, and finds
 //! the first message of each session that holds the query, whatever its case. Session files can
 //! be tens of megabytes: a line is parsed only once its text shows that it may count, so most
 //! of Claude's lines are never parsed when the search reads only the user's prompts.
@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::read_file;
 use crate::sessions::{
-    self, AccountFolder, CONTENT_KEY, Heading, MESSAGE_KEY, SIDECHAIN_KEY, SessionFile,
+    self, CONTENT_KEY, Heading, MESSAGE_KEY, ProfileFolder, SIDECHAIN_KEY, SessionFile,
     SessionLine, TEXT_KEY, TEXT_TYPE, TYPE_KEY,
 };
 
@@ -60,7 +60,7 @@ pub(crate) fn query_words(query: &str) -> String {
 /// What a search looks for, and where.
 pub(crate) struct Search<'run> {
     pub(crate) id: SessionSearchId,
-    pub(crate) account: &'run AccountFolder,
+    pub(crate) profile: &'run ProfileFolder,
     /// As [`query_words`] gives it.
     pub(crate) query: &'run str,
     pub(crate) scope: SearchScope,
@@ -75,7 +75,7 @@ pub(crate) fn run(
     report: &mut dyn FnMut(SessionSearchProgress) -> bool,
 ) -> SessionSearchEnd {
     let started = Instant::now();
-    let files = sessions::session_files(search.account);
+    let files = sessions::session_files(search.profile);
     let total = count(files.len());
     let query = Query::new(search.query);
     let mut found: Vec<SessionMatch> = Vec::new();
@@ -204,13 +204,13 @@ fn scan(
                 matched = user_text(&value).and_then(|said| query.cut(&said, Speaker::User));
             }
         } else if answer {
-            matched = answer_text(&value).and_then(|said| query.cut(&said, Speaker::Claude));
+            matched = answer_text(&value).and_then(|said| query.cut(&said, Speaker::Agent));
         }
     }
     let Some(line) = matched else {
         return Scanned::Read(None);
     };
-    let Some(Heading { mut session, .. }) = sessions::read_heading(&file.path, file.account) else {
+    let Some(Heading { mut session, .. }) = sessions::read_heading(&file.path, file.profile) else {
         return Scanned::Read(None);
     };
     session.turns = turns;
@@ -356,7 +356,7 @@ mod tests {
     use std::path::Path;
     use std::time::SystemTime;
 
-    use cockpit_protocol::AccountId;
+    use cockpit_protocol::ProfileId;
     use serde_json::json;
 
     use super::*;
@@ -366,9 +366,9 @@ mod tests {
     const SECOND: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     const THIRD: &str = "00000000-0000-4000-8000-000000000003";
 
-    fn account(folder: &Path) -> AccountFolder {
-        AccountFolder {
-            account: AccountId::DEFAULT,
+    fn profile(folder: &Path) -> ProfileFolder {
+        ProfileFolder {
+            profile: ProfileId::DEFAULT,
             folder: folder.to_owned(),
         }
     }
@@ -427,12 +427,12 @@ mod tests {
         limits: SearchLimits,
         cancel: &AtomicBool,
     ) -> Ran {
-        let folder = account(claude);
+        let folder = profile(claude);
         let mut progress = Vec::new();
         let end = run(
             &Search {
                 id: SessionSearchId::new(7),
-                account: &folder,
+                profile: &folder,
                 query,
                 scope,
                 limits,
@@ -500,7 +500,7 @@ mod tests {
                 ),
                 (
                     FIRST.to_owned(),
-                    Speaker::Claude,
+                    Speaker::Agent,
                     "The [cart total] was wrong.".to_owned()
                 ),
             ]
@@ -731,14 +731,14 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         write_session(temp.path(), FIRST, &[prompt("cart")]);
         write_session(temp.path(), SECOND, &[prompt("cart")]);
-        let folder = account(temp.path());
+        let folder = profile(temp.path());
         let cancel = AtomicBool::new(false);
         let mut reports = 0;
 
         let end = run(
             &Search {
                 id: SessionSearchId::new(7),
-                account: &folder,
+                profile: &folder,
                 query: "cart",
                 scope: SearchScope::Prompts,
                 limits: NO_LIMITS,
@@ -828,7 +828,7 @@ mod tests {
             summary(&ran.end),
             [(
                 FIRST.to_owned(),
-                Speaker::Claude,
+                Speaker::Agent,
                 "The [cart total] is fixed.".to_owned()
             )]
         );

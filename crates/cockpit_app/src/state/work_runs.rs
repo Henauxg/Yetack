@@ -9,13 +9,13 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, TranscriptItem};
+use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, ToolKind, TranscriptItem};
 
 use super::call_stage::CallStage;
 use super::chat_rows::Row;
-use super::{AgentEntry, AppState, actions, file_edits};
+use super::tool_shape::{self, ToolAction};
+use super::{AgentEntry, AppState, actions};
 use crate::format;
-use crate::render::SearchTool;
 
 /// A run shorter than this shows its rows as they are.
 const MIN_RUN: usize = 2;
@@ -34,6 +34,15 @@ impl Unit {
             Self::Row(index) => *index,
             Self::Run(range) => range.start,
         }
+    }
+
+    /// Its rows, among the `rows` it indexes.
+    pub fn rows<'rows, 'items>(&self, rows: &'rows [Row<'items>]) -> &'rows [Row<'items>] {
+        let held = match self {
+            Self::Row(index) => rows.get(*index..=*index),
+            Self::Run(range) => rows.get(range.clone()),
+        };
+        held.unwrap_or_default()
     }
 }
 
@@ -126,11 +135,7 @@ pub fn new_units(rows: &[Row<'_>], units: &[Unit], first_new: Option<ItemId>) ->
     units
         .iter()
         .filter(|unit| {
-            let held = match unit {
-                Unit::Row(index) => rows.get(*index..=*index),
-                Unit::Run(range) => rows.get(range.clone()),
-            };
-            held.unwrap_or_default().iter().any(|row| {
+            unit.rows(rows).iter().any(|row| {
                 let first = row.first();
                 first.id >= first_new && actions::is_counted(first)
             })
@@ -169,7 +174,7 @@ pub fn opens_by_default(
 pub struct WorkSummary {
     commands: usize,
     /// The files read, each once.
-    files_read: BTreeSet<String>,
+    files_read: BTreeSet<PathBuf>,
     searches: usize,
     /// The files edited, each once.
     files_edited: BTreeSet<PathBuf>,
@@ -195,18 +200,25 @@ enum CallKind {
     Other,
 }
 
+/// The file a call changes. Some programs tell the file without its lines.
+fn edited_file(call: &ToolCall) -> Option<&PathBuf> {
+    match (&call.edit, &call.kind) {
+        (Some(edit), _) => Some(&edit.path),
+        (None, Some(ToolKind::FileEdit { path })) => Some(path),
+        (None, _) => None,
+    }
+}
+
 impl CallKind {
     fn of(call: &ToolCall) -> Self {
-        if call.edit.is_some() {
-            Self::Edit
-        } else if call.tool == file_edits::BASH_TOOL {
-            Self::Command
-        } else if call.tool == file_edits::READ_TOOL {
-            Self::Read
-        } else if call.tool.parse::<SearchTool>().is_ok() {
-            Self::Search
-        } else {
-            Self::Other
+        if edited_file(call).is_some() {
+            return Self::Edit;
+        }
+        match ToolAction::of(call) {
+            ToolAction::Command => Self::Command,
+            ToolAction::Read => Self::Read,
+            ToolAction::Search => Self::Search,
+            ToolAction::Skill | ToolAction::Other => Self::Other,
         }
     }
 
@@ -277,13 +289,11 @@ impl WorkSummary {
         }
         match kind {
             CallKind::Edit => {
-                if let Some(edit) = &call.edit {
-                    self.files_edited.insert(edit.path.clone());
-                }
+                self.files_edited.extend(edited_file(call).cloned());
             }
             CallKind::Command => self.commands += 1,
             CallKind::Read => {
-                self.files_read.insert(call.summary.clone());
+                self.files_read.insert(tool_shape::read_file(call));
             }
             CallKind::Search => self.searches += 1,
             CallKind::Other => self.other_calls += 1,
@@ -379,6 +389,7 @@ mod tests {
             ItemBody::ToolCall(ToolCall {
                 tool: tool.to_owned(),
                 summary: summary.to_owned(),
+                kind: None,
                 input: json!({}),
                 status,
                 output: None,
@@ -628,6 +639,19 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_without_its_lines_counts_as_an_edited_file() {
+        let path = PathBuf::from("/home/dev/calc/notes.md");
+        let mut write = call(1, "Edit", "notes.md", ToolCallStatus::Done);
+        if let ItemBody::ToolCall(call) = &mut write.body {
+            call.kind = Some(ToolKind::FileEdit { path });
+        }
+
+        let summary = WorkSummary::of(&[Row::Item(&write)]);
+
+        assert_eq!(summary.words(), "Edited 1 file");
+    }
+
+    #[test]
     fn a_run_says_what_it_did() {
         let mut edit = call(5, "Edit", "src/lexer.rs", ToolCallStatus::Done);
         if let ItemBody::ToolCall(call) = &mut edit.body {
@@ -658,6 +682,32 @@ mod tests {
         );
         assert_eq!(summary.failed, 1);
         assert!(!summary.running);
+    }
+
+    #[test]
+    fn a_run_counts_shell_commands_by_what_they_do() {
+        let shell = |id: u32, command: &str, kind: ToolKind| {
+            let mut item = call(id, "Shell", command, ToolCallStatus::Done);
+            if let ItemBody::ToolCall(call) = &mut item.body {
+                call.kind = Some(kind);
+            }
+            item
+        };
+        let read = || ToolKind::FileRead {
+            path: PathBuf::from("/work/app/a.rs"),
+        };
+        let items = [
+            shell(1, "cargo test", ToolKind::Command),
+            shell(2, "cat a.rs", read()),
+            shell(3, "sed -n 1,20p a.rs", read()),
+            shell(4, "rg total", ToolKind::Search),
+        ];
+        let rows: Vec<Row<'_>> = items.iter().map(Row::Item).collect();
+
+        assert_eq!(
+            WorkSummary::of(&rows).words(),
+            "Ran 1 command, read 1 file, searched once"
+        );
     }
 
     #[test]

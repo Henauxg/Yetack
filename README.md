@@ -7,29 +7,29 @@ Orchestrator to control multiple agents over multiple machines and accounts.
 Features:
 
 - Multiple machines (local & remotes)
+- Claude Code and Codex agents side by side
 - Multiple accounts
 - Multiple apps on one daemon
 - Persistent sessions via daemons
 - Daemons installed and updated from the app
 - Steering, questions, plans, approvals, MCPs, notifications
-- Send later, or when the usage limit resets
-- Scheduled tasks: a prompt that runs on a schedule, in a new agent or an existing one, with the app closed
+- CPU & GPU local voice dictation
+- Scheduled tasks
 - Terminal, file explorer, find, diffs
-- Projects grouping
+- Projects organization
 - Intuitive quotes & replies
 - Messages timeline
 - Usage, context and machine load at a glance
 - Subagent views
-- Dictation, transcribed on your computer
 
 ## Quick look
 
-| ![The agents grouped by machine: one agent asks three questions, the machine's load is open under the header with each agent's cores and memory, the file view shows the changelog that the agent edited, and the files pane lists the agent's folder](docs/images/machines.png) | ![The update of a server's daemon from the app: the daemon was sent and checked, the daemon restarts, and the sidebar shows the update's progress under the server](docs/images/update.png) |
-| --- | --- |
+| ![The agents grouped by machine: one agent asks three questions, the machine's load is open under the header with each agent's cores and memory, the file view shows the changelog that the agent edited, and the files pane lists the agent's folder](docs/images/machines.png) | ![The Machines page beside a chat: this computer and two servers, then a cloud source that lists four machines, three connected and one stopped, whose agents also show in the sidebar](docs/images/machine_list.png) | ![A task that runs every day in an existing agent: the list of scheduled tasks is open, the chat shows the agent's answers to two runs of the task, and the task's page is open beside the chat](docs/images/tasks.png) |
+| --- | --- | --- |
 
 ## Install
 
-Each machine that runs agents needs [Claude Code](https://claude.com/claude-code) installed.
+Each machine that runs agents needs [Claude Code](https://claude.com/claude-code) or [Codex](https://github.com/openai/codex) installed.
 
 Download the app from the [releases page](https://github.com/Henauxg/yetack/releases):
 
@@ -53,9 +53,23 @@ The app asks where local agents run:
 
 You can change it later in Settings › Local.
 
+## Codex
+
+Install Codex, then open **Profiles** at the bottom left and click **Add a profile**.
+Pick Codex, and give the folder `~/.codex` to use the sign-in you already have, or leave it empty for a new one.
+**Sign in with a code** signs a new profile in from any browser.
+An agent runs in the program of the profile you pick for it.
+
+## Other programs
+
+Yetack also runs programs that speak the [Agent Client Protocol](https://agentclientprotocol.com), such as opencode, Qwen Code and goose.
+Install the program, add a profile and pick it from the list. **Another program** takes any other command.
+The program keeps its own models, modes and settings, and shows them in the composer's menus.
+You can resume its past conversations and fork one in its folder, when the program has a way to.
+
 ## Add a server
 
-A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code installed.
+A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code or Codex installed.
 
 1. In the app, open **Machines** at the bottom left, and click **Add a server**.
 2. Type the **SSH host**, as you type it after `ssh`, and leave **Path of yetack on the server** empty.
@@ -71,6 +85,7 @@ When a daemon is older than the app, its row in the sidebar offers **Update**. [
 ## How it works
 
 The daemon runs the official `claude` program without its terminal interface: the daemon writes JSON messages to the program's standard input and reads JSON messages from its standard output. Claude Code runs unmodified and signs in with your own account. The app never sees your credentials.
+Codex runs the same way, through its `codex app-server`, and the other programs through the Agent Client Protocol.
 
 The app reaches a server with your SSH key, and the daemon opens no network port.
 

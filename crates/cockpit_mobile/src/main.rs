@@ -5,26 +5,50 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod add_server_form;
+mod agent_actions;
 mod agents_view;
 mod app;
 mod arguments;
+mod blocks_places;
+mod blocks_view;
 mod chat_view;
 mod composer_view;
 mod demo;
+mod demo_close;
+mod demo_move;
+mod demo_new_agent;
+mod file_pick;
+mod file_view;
+mod files_view;
 mod key;
+mod left_keys;
 mod machines_view;
+mod map_places;
+mod map_view;
+mod mcp_view;
+mod message_images;
 mod needs_user;
+mod new_agent;
+mod page_images;
 mod phone;
 mod phone_state;
 mod platform;
 mod private_file;
+mod quotes_view;
+mod relocate;
+mod saved_agent;
 mod server;
 mod server_feed;
 mod server_link;
 mod server_shell;
 mod startup;
 mod storage;
+mod tabs_view;
+mod terminal_feed;
+mod terminal_view;
 mod ui;
+mod unsent;
+mod waiting_view;
 
 use std::path::PathBuf;
 
@@ -33,6 +57,7 @@ use cockpit_app::state::AppState;
 use tracing_subscriber::EnvFilter;
 
 use crate::arguments::Arguments;
+use crate::page_images::PageImages;
 use crate::phone_state::{Grouping, PhoneState};
 use crate::platform::Platform;
 use crate::startup::{Run, Startup};
@@ -51,13 +76,14 @@ fn main() -> anyhow::Result<()> {
             let samples = demo::samples(&state);
             (state, phone, Run::Demo(samples))
         }
-        None => start(&platform, arguments.data),
+        None => start(&platform, arguments.data, platform::reopens_page()),
     };
     platform::launch(Startup {
         platform,
         state,
         phone,
         run,
+        images: PageImages::default(),
     });
     Ok(())
 }
@@ -72,9 +98,13 @@ fn init_log() {
         .init();
 }
 
-/// The state of an app that starts. An error about its files shows in the app: a phone has no
-/// console.
-fn start(platform: &Platform, data: Option<PathBuf>) -> (AppState, PhoneState, Run) {
+/// The state of an app that starts, on the agent's page that was open last when it `reopens_page`.
+/// An error about its files shows in the app: a phone has no console.
+fn start(
+    platform: &Platform,
+    data: Option<PathBuf>,
+    reopens_page: bool,
+) -> (AppState, PhoneState, Run) {
     let mut state = AppState::new();
     Grouping::ProjectThenMachine.apply(&mut state);
     let opened = data
@@ -83,7 +113,14 @@ fn start(platform: &Platform, data: Option<PathBuf>) -> (AppState, PhoneState, R
         .and_then(|storage| Ok((storage.servers()?, storage)));
     match opened {
         Ok((servers, storage)) => {
-            let phone = PhoneState::with_servers(&mut state, servers);
+            let mut phone = PhoneState::with_servers(&mut state, servers);
+            if reopens_page {
+                let page = storage.open_page().unwrap_or_else(|error| {
+                    tracing::warn!("{}", state::error_chain(&error));
+                    None
+                });
+                phone.reopening = page.and_then(|agent| agent.among(&phone.servers));
+            }
             (state, phone, Run::Live(storage))
         }
         Err(error) => {
@@ -100,7 +137,43 @@ fn start(platform: &Platform, data: Option<PathBuf>) -> (AppState, PhoneState, R
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::machine::MachineId;
+    use cockpit_protocol::AgentId;
+
     use super::*;
+
+    #[test]
+    fn only_an_app_whose_web_view_ended_returns_to_its_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = serde_json::json!({
+            "name": "atlas",
+            "host": "atlas.example.org",
+            "port": 22,
+            "user": "ops",
+            "remote_command": "/opt/yetack/bin/yetack",
+        });
+        let page = serde_json::json!({ "agent": {
+            "host": "atlas.example.org",
+            "port": 22,
+            "user": "ops",
+            "agent": 7,
+        } });
+        let servers = serde_json::json!({ "servers": [server] });
+        std::fs::write(temp.path().join("servers.json"), servers.to_string()).unwrap();
+        std::fs::write(temp.path().join("open_page.json"), page.to_string()).unwrap();
+        let reopening = |reopens_page| {
+            let folder = Some(temp.path().to_owned());
+            let (_, phone, _) = start(&Platform::new().unwrap(), folder, reopens_page);
+            phone.reopening
+        };
+
+        let agent = MachineId::new(1).app_agent(AgentId::new(7));
+        assert_eq!(reopening(true), Some(agent));
+        assert_eq!(reopening(false), None);
+
+        std::fs::write(temp.path().join("open_page.json"), "damaged").unwrap();
+        assert_eq!(reopening(true), None, "the app starts all the same");
+    }
 
     #[test]
     fn a_damaged_servers_file_shows_and_is_kept() {
@@ -108,7 +181,11 @@ mod tests {
         let file = temp.path().join("servers.json");
         std::fs::write(&file, "damaged").unwrap();
 
-        let (state, phone, run) = start(&Platform::new().unwrap(), Some(temp.path().to_owned()));
+        let (state, phone, run) = start(
+            &Platform::new().unwrap(),
+            Some(temp.path().to_owned()),
+            /* reopens_page */ false,
+        );
 
         assert!(state.machines.is_empty());
         assert!(phone.problem.unwrap().contains("servers.json"));

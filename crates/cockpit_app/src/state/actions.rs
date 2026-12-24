@@ -8,15 +8,16 @@ use std::time::{Instant, SystemTime};
 
 use cockpit_client::RequestError;
 use cockpit_protocol::{
-    AccountId, AgentId, AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState,
-    ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, ClaudeSessionId,
-    CommandKind, Effort, EffortSource, IgnoredSearch, Image, ItemBody, ItemId,
-    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope, McpToggleAction,
-    McpToggleParams, MoveParams, PastSession, PendingId, PermissionMode, Placed, PlanAnswer,
-    PlanDecision, Prompt, PromptDelivery, PromptId, PromptParams, Question, QuestionAnswer,
-    QueuedPromptParams, ReadFileParams, RenameParams, Request, Selection, SessionResumeParams,
-    SetEffortParams, SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams,
-    Timestamp, TranscriptItem,
+    AgentId, AgentParams, AgentStatus, AgentSummary, AlwaysChoiceId, Answer, AnswerParams,
+    AnswerState, ApprovalAnswer, ApprovalDecision, BackgroundTaskId, COMMAND_PREFIX, Capability,
+    CommandKind, Decline, Effort, EffortSource, HarnessKind, IgnoredSearch, Image, ItemBody,
+    ItemId, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpRemoveParams, McpScope,
+    McpToggleAction, McpToggleParams, MoveParams, PastSession, PathOrigin, PendingId,
+    PermissionMode, Placed, PlanAnswer, PlanDecision, ProfileId, Prompt, PromptDelivery, PromptId,
+    PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams, RenameParams,
+    Request, Requirement, Selection, SessionId, SessionResumeParams, SetEffortParams,
+    SetModeParams, SetModelParams, SlashCommand, StartParams, StopTaskParams, Timestamp,
+    TranscriptItem,
 };
 use strum::VariantArray;
 
@@ -29,27 +30,30 @@ use super::drafts::{
     Drafts, FolderDraft, NewAgentDraft, Palette, QuestionDraft, SlashWord, SwitcherDraft,
 };
 use super::folder_field::FieldOwner;
+use super::model_menu::{self, ModelMenu};
 use super::pages::{self, Page, PageKey};
+use super::product::Product;
 use super::projects::ProjectKey;
 use super::reload::{self, Reload};
 use super::requests::{Outgoing, Purpose, Shift, history_request};
 use super::transcript::HistoryState;
 use super::ui_state::{
-    Block, Dialog, FileView, FormMenu, NewAgentForm, NewAgentTab, PaletteOrigin, Popout, Popover,
-    Reopening, SelectionRule, TitleEdit, TitlePlace, Travel, ViewMode, WindowSpot, is_markdown,
+    Block, Dialog, FilePlace, FileView, FormMenu, MovedFile, NewAgentForm, NewAgentTab,
+    PaletteOrigin, Popout, Popover, Reopening, SelectionRule, TitleEdit, TitlePlace, Travel,
+    ViewMode, WindowSpot, is_markdown,
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree,
-    folder_field, grouping, list_search, machine_sources, open_file, past_sessions, projects,
-    quotes, send_later, sending, stop_session, terminals, title_emoji,
+    blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree, folder_field,
+    grouping, harnesses, list_search, machine_sources, open_file, past_sessions, profiles,
+    projects, quotes, reopen_files, send_later, sending, stop_session, terminals, title_emoji,
 };
-use crate::format::{self, MODE_CHOICES, MODEL_CHOICES};
+use crate::format::{self, EFFORT_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
 use crate::path_style;
 use crate::prefs::{self, EscStop, GroupBy, HiddenStatuses};
 
-/// The commands the palette's Clear and Compact entries send to Claude as prompts.
+/// The commands the palette's Clear and Compact entries send to the agent as prompts.
 const CLEAR_COMMAND: &str = "clear";
 const COMPACT_COMMAND: &str = "compact";
 
@@ -71,8 +75,8 @@ const MAX_IMAGES_MEGABYTES: usize = MAX_PROMPT_IMAGES_BYTES / MEGABYTE;
 /// An image a prompt refuses for its size, which the draft does not take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ImageTooLarge {
-    /// The image file is over the size Claude reads.
-    #[error("it is {} MB, and Claude reads images up to {MAX_IMAGE_MEGABYTES} MB", megabytes(*.bytes))]
+    /// The image file is over the size a prompt takes.
+    #[error("it is {} MB, and an image can be up to {MAX_IMAGE_MEGABYTES} MB", megabytes(*.bytes))]
     Alone { bytes: usize },
     /// With it, the prompt's images would come to `bytes` of base64, over what a request carries.
     #[error(
@@ -256,9 +260,9 @@ pub enum PaletteChange {
 /// The composer's text changed, with the caret at `caret`. The "/" word the caret is in filters
 /// the palette, and opens it, unless Esc closed it on that word; anywhere else, the caret closes
 /// a palette opened by typing. A palette opened by the slash button has a filter field of its
-/// own, so the composer's text leaves it as it is. Only the drafts change: the caller applies the
-/// returned change with `change_palette`, so that a keystroke that leaves the palette as it is
-/// leaves the rest of the state alone.
+/// own, so the composer's text leaves it as it is. A program without slash commands has no palette
+/// to open. Only the drafts change: the caller applies the returned change with `change_palette`,
+/// so that a keystroke that leaves the palette as it is leaves the rest of the state alone.
 pub fn composer_input(
     state: &AppState,
     drafts: &mut Drafts,
@@ -267,7 +271,7 @@ pub fn composer_input(
     caret: Utf16Offset,
 ) -> Option<PaletteChange> {
     let caret = caret.byte_offset(&text);
-    let word = slash_word_at(&text, caret);
+    let word = slash_word_at(&text, caret).filter(|_| has_commands(state, agent));
     let dismissed = drafts.palette_dismissed.get(&agent).copied();
     if dismissed != word.map(|word| word.start) {
         drafts.palette_dismissed.remove(&agent);
@@ -365,9 +369,10 @@ pub fn toggle_palette(state: &mut AppState, drafts: &mut Drafts, agent: AgentId)
 }
 
 /// A menu of the slash button opens: its filter starts empty, and the agent is asked for its
-/// commands when it reported none yet.
+/// commands when it reported none yet, and its program for the models it did not list.
 pub fn start_menu(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) -> Vec<Outgoing> {
     drafts.palette = Palette::default();
+    model_menu::opened(state, MachineId::of(agent));
     commands_request(state, agent).into_iter().collect()
 }
 
@@ -377,8 +382,16 @@ fn open_palette(state: &mut AppState, agent: AgentId, origin: PaletteOrigin) -> 
     commands_request(state, agent).into_iter().collect()
 }
 
+/// Whether the agent's program has slash commands and skills to list.
+pub fn has_commands(state: &AppState, agent: AgentId) -> bool {
+    !harnesses::agent_lacks(state, agent, Capability::SlashCommands)
+}
+
 /// An agent whose commands the app has not seen yet is asked for them.
 pub(super) fn commands_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
+    if !has_commands(state, agent) {
+        return None;
+    }
     let entry = state.agents.get_mut(&agent)?;
     if !entry.commands.is_empty() || entry.commands_requested {
         return None;
@@ -389,6 +402,36 @@ pub(super) fn commands_request(state: &mut AppState, agent: AgentId) -> Option<O
         purpose: Purpose::Commands { agent },
         to: MachineId::of(agent),
     })
+}
+
+/// The agent's program lists `commands`. In the menu the user has open, the highlight stays on
+/// its entry, since a command that arrives can bring a row above it. Typing's own highlight stays
+/// on the best match.
+pub(super) fn commands_arrived(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    agent: AgentId,
+    commands: Vec<SlashCommand>,
+) {
+    let highlighted = drafts.palette.highlighted;
+    let best_match =
+        state.ui.popover == Some(Popover::Palette(PaletteOrigin::Typed)) && highlighted == 0;
+    let kept = if state.ui.selected == Some(agent) && !best_match {
+        let entries = open_palette_entries(state, drafts, agent);
+        entries.get(highlighted).copied().map(MenuPick::from)
+    } else {
+        None
+    };
+    if let Some(entry) = state.agents.get_mut(&agent) {
+        entry.commands = commands;
+    }
+    if let Some(kept) = kept {
+        let entries = open_palette_entries(state, drafts, agent);
+        let moved_to = entries
+            .into_iter()
+            .position(|entry| MenuPick::from(entry) == kept);
+        drafts.palette.highlighted = moved_to.unwrap_or_default();
+    }
 }
 
 /// How the palette's query picks commands.
@@ -484,13 +527,6 @@ fn ranked_commands<'command>(
     })
 }
 
-fn agent_commands(state: &AppState, agent: AgentId) -> &[SlashCommand] {
-    state
-        .agents
-        .get(&agent)
-        .map_or(&[], |entry| entry.commands.as_slice())
-}
-
 /// An entry of the palette opened by the slash button, other than a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum MenuAction {
@@ -523,10 +559,25 @@ pub enum MenuSection {
     Commands,
 }
 
-/// The slash button's menu, as a screen reader names it.
-pub const MENU_NAME: &str = "Actions, commands and skills";
+/// The slash button's menu, as a screen reader names it. `commands`: it lists the agent's commands
+/// too, as [`has_commands`] says.
+pub fn menu_name(commands: bool) -> &'static str {
+    if commands {
+        "Actions, commands and skills"
+    } else {
+        "Actions"
+    }
+}
+
 /// The menu's filter, as a screen reader names it.
-pub const MENU_FILTER_NAME: &str = "Filter actions, commands and skills";
+pub fn menu_filter_name(commands: bool) -> &'static str {
+    if commands {
+        "Filter actions, commands and skills"
+    } else {
+        "Filter actions"
+    }
+}
+
 /// The filter of the slash button's menu, before anything is typed.
 pub const MENU_FILTER_PLACEHOLDER: &str = "Filter actions…";
 /// The commands section while the agent's commands are on their way.
@@ -591,7 +642,7 @@ impl MenuAction {
         self.section() == MenuSection::Model
     }
 
-    /// The prompt Clear and Compact send to Claude, the way `/effort` changes the effort.
+    /// The prompt Clear and Compact send to the agent, the way `/effort` changes the effort.
     pub fn prompt(self) -> Option<String> {
         let command = match self {
             Self::ClearConversation => CLEAR_COMMAND,
@@ -618,11 +669,14 @@ impl MenuAction {
         self.prompt().is_some()
     }
 
-    /// Whether the label, or for a setting the label of a choice, holds the lowercase `query`.
-    fn matches(self, query: &str) -> bool {
+    /// Whether the label, or for a setting the label of a choice an agent of `harness` has, holds
+    /// the lowercase `query`. The names of the models only the program knows are left out.
+    fn matches(self, harness: HarnessKind, query: &str) -> bool {
         let words: Vec<&str> = match self {
-            Self::Model => MODEL_CHOICES.iter().map(|choice| choice.label).collect(),
-            Self::Effort => Effort::VARIANTS
+            Self::Model if harness == HarnessKind::ClaudeCode => {
+                MODEL_CHOICES.iter().map(|choice| choice.label).collect()
+            }
+            Self::Effort => effort_words(harness)
                 .iter()
                 .flat_map(|&effort| {
                     [
@@ -631,11 +685,12 @@ impl MenuAction {
                     ]
                 })
                 .collect(),
-            Self::Mode => MODE_CHOICES
+            Self::Mode => format::mode_choices(harness)
                 .iter()
-                .map(|&mode| format::mode_label(mode))
+                .map(|&mode| format::mode_label(harness, mode))
                 .collect(),
-            Self::AttachImage
+            Self::Model
+            | Self::AttachImage
             | Self::ClearConversation
             | Self::CompactConversation
             | Self::ExportConversation
@@ -670,31 +725,47 @@ impl PaletteEntry<'_> {
 
 /// The palette's entries, in order. Opened by typing `/`, it lists the matching commands alone;
 /// opened by the slash button, the matching actions first. The commands come best match first,
-/// each rank in the list's order, and the reloads last in their rank.
-pub fn palette_entries<'command>(
-    commands: &'command [SlashCommand],
+/// each rank in the list's order, and the reloads the agent's program has last in their rank.
+pub fn palette_entries<'entry>(
+    state: &AppState,
+    entry: &'entry AgentEntry,
     query: &str,
     how: CommandMatch,
     origin: PaletteOrigin,
-) -> Vec<PaletteEntry<'command>> {
+) -> Vec<PaletteEntry<'entry>> {
     let mut entries = Vec::new();
     if origin == PaletteOrigin::Button {
-        entries.extend(matching_actions(MenuAction::VARIANTS, query));
+        entries.extend(matching_actions(MenuAction::VARIANTS, entry, query));
     }
-    entries.extend(command_entries(commands, query, how));
+    let reloads = reload::offered(state, entry.id());
+    entries.extend(command_entries(&entry.commands, &reloads, query, how));
     entries
 }
 
-/// The actions among `actions` that match the menu's `query`, in their order.
+/// The actions among `actions` that match the menu's `query`, in their order. An ACP agent has no
+/// row for the app's settings: its program's own have their menus beside the prompt. It has one to
+/// compact the conversation only when its program lists the command, since another would take it for
+/// a text.
 pub fn matching_actions<'command>(
     actions: &[MenuAction],
+    entry: &AgentEntry,
     query: &str,
 ) -> Vec<PaletteEntry<'command>> {
     let query = query.trim().to_lowercase();
+    let harness = entry.summary.harness;
+    let compacts = entry
+        .commands
+        .iter()
+        .any(|command| command.name == COMPACT_COMMAND);
+    let offered = |action: &MenuAction| match action {
+        MenuAction::CompactConversation => compacts,
+        action => !action.is_setting(),
+    };
     actions
         .iter()
         .copied()
-        .filter(|action| action.matches(&query))
+        .filter(|action| harness != HarnessKind::Acp || offered(action))
+        .filter(|action| action.matches(harness, &query))
         .map(PaletteEntry::Action)
         .collect()
 }
@@ -703,6 +774,7 @@ pub fn matching_actions<'command>(
 /// and the reloads last in their rank.
 pub fn command_entries<'command>(
     commands: &'command [SlashCommand],
+    reloads: &[Reload],
     query: &str,
     how: CommandMatch,
 ) -> Vec<PaletteEntry<'command>> {
@@ -712,7 +784,7 @@ pub fn command_entries<'command>(
         .filter(|(_, command)| command.name.parse::<Reload>().is_err())
         .map(|(rank, command)| (rank, PaletteEntry::Command(command)))
         .collect();
-    let reloads = Reload::VARIANTS.iter().filter_map(|&reload| {
+    let reloads = reloads.iter().filter_map(|&reload| {
         // By its name alone: its description would match most queries.
         let rank = command_rank(reload.name(), "", &query, how)?;
         Some((rank, PaletteEntry::Reload(reload)))
@@ -728,16 +800,13 @@ fn open_palette_entries<'state>(
     drafts: &Drafts,
     agent: AgentId,
 ) -> Vec<PaletteEntry<'state>> {
-    let Some(Popover::Palette(origin)) = state.ui.popover else {
+    let (Some(Popover::Palette(origin)), Some(entry)) =
+        (state.ui.popover, state.agents.get(&agent))
+    else {
         return Vec::new();
     };
     let how = command_match(&drafts.palette);
-    palette_entries(
-        agent_commands(state, agent),
-        &drafts.palette.query,
-        how,
-        origin,
-    )
+    palette_entries(state, entry, &drafts.palette.query, how, origin)
 }
 
 /// Whether the open palette lists any entry.
@@ -868,7 +937,7 @@ pub fn pick_entry(
             }
         }
         MenuAction::ExportConversation => {
-            let markdown = export::conversation_markdown(entry);
+            let markdown = export::conversation_markdown(state, entry);
             let note = if export::is_complete(entry) {
                 "Copied the conversation to the clipboard as Markdown."
             } else {
@@ -1092,18 +1161,23 @@ pub fn finish_rename(state: &mut AppState, drafts: &mut Drafts) -> Vec<Outgoing>
         return Vec::new();
     };
     let typed = std::mem::take(&mut drafts.title);
+    rename(state, edit.agent, &typed)
+}
+
+/// Gives the agent the title typed, unless it is empty or the one it has.
+pub fn rename(state: &AppState, agent: AgentId, typed: &str) -> Vec<Outgoing> {
     let title = typed.trim();
     let unchanged = state
         .agents
-        .get(&edit.agent)
+        .get(&agent)
         .is_none_or(|entry| entry.summary.title == title);
     if title.is_empty() || unchanged {
         return Vec::new();
     }
     vec![Outgoing::action(
-        edit.agent,
+        agent,
         Request::AgentRename(RenameParams {
-            agent: edit.agent,
+            agent,
             title: title.to_owned(),
         }),
     )]
@@ -1125,54 +1199,79 @@ fn prompt_request(agent: AgentId, text: String) -> Outgoing {
     )
 }
 
+/// The levels the menu's filter finds the effort by.
+fn effort_words(harness: HarnessKind) -> &'static [Effort] {
+    match harness {
+        HarnessKind::ClaudeCode => &EFFORT_CHOICES,
+        HarnessKind::Codex => Effort::VARIANTS,
+        HarnessKind::Acp => &[],
+    }
+}
+
 /// A choice of a setting row of the palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingChoice {
-    pub label: &'static str,
+    pub label: String,
     /// The longer label, or what the mode does.
-    pub title: &'static str,
+    pub title: String,
     pub chosen: bool,
 }
 
-/// The modes the palette offers: the mode menu's, and the agent's own when it is another.
-fn mode_choices(current: PermissionMode) -> Vec<PermissionMode> {
-    let mut modes = MODE_CHOICES.to_vec();
-    if !modes.contains(&current) {
-        modes.push(current);
+/// What a setting row says in place of its choices, `None` when it has some.
+pub fn setting_note(
+    state: &AppState,
+    summary: &AgentSummary,
+    action: MenuAction,
+) -> Option<String> {
+    if !action.is_setting() || !setting_choices(state, summary, action).is_empty() {
+        return None;
     }
-    modes
+    let note = ModelMenu::of_agent(state, summary).listing_note();
+    Some(note.unwrap_or_else(|| {
+        if action == MenuAction::Effort {
+            "This model has no levels".to_owned()
+        } else {
+            format!("{} lists no model", Product::from(summary.harness).name())
+        }
+    }))
 }
 
 /// The choices of a setting row, for the agent of `summary`. Empty for an action.
-pub fn setting_choices(summary: &AgentSummary, action: MenuAction) -> Vec<SettingChoice> {
+pub fn setting_choices(
+    state: &AppState,
+    summary: &AgentSummary,
+    action: MenuAction,
+) -> Vec<SettingChoice> {
     match action {
         MenuAction::Model => {
+            let menu = ModelMenu::of_agent(state, summary);
             let current = summary
                 .model
                 .as_deref()
-                .map(format::model_label)
-                .unwrap_or_default();
-            let choices = MODEL_CHOICES.iter().map(|choice| SettingChoice {
-                label: choice.label,
-                title: choice.label,
-                chosen: current.starts_with(choice.label),
+                .and_then(|model| menu.chosen(model));
+            let choices = menu.models.iter().map(|choice| SettingChoice {
+                label: choice.label.clone(),
+                title: choice.label.clone(),
+                chosen: current == Some(choice),
             });
             choices.collect()
         }
         MenuAction::Effort => {
-            let choices = Effort::VARIANTS.iter().map(|&effort| SettingChoice {
-                label: format::effort_short_label(effort),
-                title: format::effort_label(effort),
+            let menu = ModelMenu::of_agent(state, summary);
+            let efforts = menu.efforts(summary.model.as_deref());
+            let choices = efforts.into_iter().map(|effort| SettingChoice {
+                label: format::effort_short_label(effort).to_owned(),
+                title: format::effort_label(effort).to_owned(),
                 chosen: summary.effort == Some(effort),
             });
             choices.collect()
         }
         MenuAction::Mode => {
-            let choices = mode_choices(summary.mode)
+            let choices = model_menu::modes(summary.harness, Some(summary.mode))
                 .into_iter()
                 .map(|mode| SettingChoice {
-                    label: format::mode_label(mode),
-                    title: format::mode_description(mode),
+                    label: format::mode_label(summary.harness, mode).to_owned(),
+                    title: format::mode_description(summary.harness, mode).to_owned(),
                     chosen: summary.mode == mode,
                 });
             choices.collect()
@@ -1200,14 +1299,17 @@ pub fn choose_setting(
     let Some(entry) = state.agents.get(&agent) else {
         return Vec::new();
     };
+    let summary = &entry.summary;
     let requests = match action {
-        MenuAction::Model => MODEL_CHOICES
+        MenuAction::Model => ModelMenu::of_agent(state, summary)
+            .models
             .get(index)
-            .map(|choice| set_model(agent, choice.alias.to_owned())),
-        MenuAction::Effort => Effort::VARIANTS
+            .map(|choice| set_model(agent, choice.model.clone())),
+        MenuAction::Effort => ModelMenu::of_agent(state, summary)
+            .efforts(summary.model.as_deref())
             .get(index)
             .map(|&effort| set_effort(agent, effort)),
-        MenuAction::Mode => mode_choices(entry.summary.mode)
+        MenuAction::Mode => model_menu::modes(summary.harness, Some(summary.mode))
             .get(index)
             .map(|&mode| set_mode(agent, mode)),
         MenuAction::AttachImage
@@ -1225,9 +1327,9 @@ pub fn choose_setting(
 }
 
 /// Left and Right on the highlighted setting, once Up or Down moved the highlight to it: its
-/// previous or next choice. An unknown effort counts from the default level. Nothing moves past
-/// the first or the last. `None` when the keys are not the setting's: they move the filter's
-/// caret then.
+/// previous or next choice. An unknown effort counts from the default level, and one the menu
+/// lacks from above the last. Nothing moves past the first or the last. `None` when the keys are
+/// not the setting's: they move the filter's caret then.
 pub fn palette_step(
     state: &AppState,
     drafts: &Drafts,
@@ -1247,7 +1349,7 @@ pub fn palette_step(
     if !action.is_setting() {
         return None;
     }
-    let choices = setting_choices(&entry.summary, action);
+    let choices = setting_choices(state, &entry.summary, action);
     let direction = match step {
         Step::Previous => Direction::Up,
         Step::Next => Direction::Down,
@@ -1255,8 +1357,9 @@ pub fn palette_step(
     let current = choices
         .iter()
         .position(|choice| choice.chosen)
-        .or_else(|| unknown_value_choice(action));
+        .or_else(|| unlisted_value_choice(state, &entry.summary, action));
     let next = match current {
+        Some(above) if above >= choices.len() && direction == Direction::Down => above,
         Some(current) => moved(current, choices.len(), direction),
         None => 0,
     };
@@ -1266,13 +1369,23 @@ pub fn palette_step(
     Some(choose_setting(state, agent, action, next))
 }
 
-/// The choice a setting counts from when the agent's value is unknown: the default effort level.
-/// A model counts from its first choice, and a mode is always known.
-fn unknown_value_choice(action: MenuAction) -> Option<usize> {
+/// The choice a setting counts from when the agent's value is none of the choices: the default
+/// level for an unknown effort, and the place after the last for a level above those of the menu. A
+/// model counts from its first choice, and a mode is always one of the choices.
+fn unlisted_value_choice(
+    state: &AppState,
+    summary: &AgentSummary,
+    action: MenuAction,
+) -> Option<usize> {
     match action {
-        MenuAction::Effort => Effort::VARIANTS
-            .iter()
-            .position(|&effort| effort == DEFAULT_EFFORT),
+        MenuAction::Effort => {
+            let menu = ModelMenu::of_agent(state, summary);
+            let efforts = menu.efforts(summary.model.as_deref());
+            if summary.effort > efforts.last().copied() {
+                return Some(efforts.len());
+            }
+            efforts.iter().position(|&effort| effort == DEFAULT_EFFORT)
+        }
         MenuAction::Model
         | MenuAction::Mode
         | MenuAction::AttachImage
@@ -1306,7 +1419,7 @@ pub(super) fn moved(index: usize, count: usize, direction: Direction) -> usize {
     }
 }
 
-/// Adds the image to the draft, unless Claude would refuse it for its size.
+/// Adds the image to the draft, unless it is over the size a prompt takes.
 pub fn add_image(drafts: &mut Drafts, agent: AgentId, image: Image) -> Result<(), ImageTooLarge> {
     let images = drafts
         .draft(agent)
@@ -1337,7 +1450,10 @@ pub fn send_prompt(
     let text = typed
         .as_deref()
         .or_else(|| drafts.draft(agent).map(|draft| draft.text.as_str()));
-    if let Some(reload) = text.and_then(reload::typed) {
+    let reload = text
+        .and_then(reload::typed)
+        .filter(|reload| reload::offered(state, agent).contains(reload));
+    if let Some(reload) = reload {
         let Some(request) = reload::start(state, agent, reload) else {
             return Vec::new();
         };
@@ -1439,7 +1555,7 @@ pub fn follow_stop_dialog(state: &mut AppState) {
 pub fn has_turn(state: &AppState, agent: AgentId) -> bool {
     state.agents.get(&agent).is_some_and(|entry| {
         matches!(
-            accounts::turn_status(&entry.summary),
+            profiles::turn_status(&entry.summary),
             AgentStatus::Working | AgentStatus::NeedsYou
         )
     })
@@ -1476,6 +1592,17 @@ pub fn answer_approval(
     let approval = ApprovalAnswer {
         decision,
         message: None,
+        always: None,
+    };
+    answer(agent, pending, Answer::Approval(approval))
+}
+
+/// Allows the request by one of its program's own "always" answers.
+pub fn answer_always(agent: AgentId, pending: PendingId, always: AlwaysChoiceId) -> Vec<Outgoing> {
+    let approval = ApprovalAnswer {
+        decision: ApprovalDecision::Allow,
+        message: None,
+        always: Some(always),
     };
     answer(agent, pending, Answer::Approval(approval))
 }
@@ -1492,36 +1619,32 @@ fn question_draft<'drafts>(
     drafts: &'drafts mut Drafts,
     question: &Question,
 ) -> &'drafts mut QuestionDraft {
-    let count = question.questions.len();
-    let draft = drafts
-        .questions
-        .entry(question.pending.clone())
-        .or_default();
-    draft.picks.resize_with(count, BTreeSet::new);
-    draft.other.resize_with(count, String::new);
-    draft
+    let draft = drafts.questions.entry(question.pending.clone());
+    draft.or_insert_with(|| QuestionDraft::untouched(question))
 }
 
 /// Picks an option. In a single-choice question, a pick replaces the previous one, and picking the
-/// same option again clears it. A new pick shows the next question. In a multiple-choice question,
-/// a pick toggles.
+/// same option again clears it, but the first pick of the proposed option keeps it. A new pick, or
+/// one that keeps, shows the next question. In a multiple-choice question, a pick toggles.
 pub fn pick_option(drafts: &mut Drafts, question: &Question, asked: usize, option: usize) {
     let Some(selection) = question.questions.get(asked).map(|asked| asked.selection) else {
         return;
     };
+    let single = selection == Selection::Single;
     let draft = question_draft(drafts, question);
+    let keeps_proposed = draft.first_pick(asked) && single;
     let Some(picks) = draft.picks.get_mut(asked) else {
         return;
     };
-    if picks.remove(&option) {
+    if picks.remove(&option) && !keeps_proposed {
         return;
     }
-    if selection == Selection::Single {
+    if single {
         picks.clear();
     }
     picks.insert(option);
-    if selection == Selection::Single && asked + 1 < question.questions.len() {
-        draft.shown = asked + 1;
+    if single && asked + 1 < question.questions.len() {
+        draft.show(asked + 1);
     }
 }
 
@@ -1544,35 +1667,68 @@ pub fn set_other_answer(drafts: &mut Drafts, question: &Question, asked: usize, 
 }
 
 /// The question on screen: the draft's, within the card's questions.
-pub fn shown_question(question: &Question, draft: Option<&QuestionDraft>) -> usize {
-    let shown = draft.map_or(0, |draft| draft.shown);
-    shown.min(question.questions.len().saturating_sub(1))
+pub fn shown_question(question: &Question, draft: &QuestionDraft) -> usize {
+    draft.shown.min(question.questions.len().saturating_sub(1))
 }
 
 /// Shows the question at `asked`, as a click on its tab does.
 pub fn show_question(drafts: &mut Drafts, question: &Question, asked: usize) {
     if asked < question.questions.len() {
-        question_draft(drafts, question).shown = asked;
+        question_draft(drafts, question).show(asked);
     }
 }
 
-/// The next question without an answer after the one on screen. After the last question, the
-/// search goes on from the first.
-pub fn next_unanswered(question: &Question, draft: Option<&QuestionDraft>) -> Option<usize> {
-    let count = question.questions.len();
+/// The first question after the one on screen that `stops` holds for, given its index and whether
+/// it lacks an answer. After the last question, the search goes on from the first, where an optional
+/// question does not count as lacking one.
+fn next_where(
+    question: &Question,
+    draft: &QuestionDraft,
+    stops: impl Fn(usize, bool) -> bool,
+) -> Option<usize> {
     let shown = shown_question(question, draft);
-    (1..count)
-        .map(|step| (shown + step) % count)
-        .find(|&asked| !draft.is_some_and(|draft| draft.has_answer(asked)))
+    let unanswered = |asked: usize| !draft.has_answer(asked);
+    let needs_one = |asked: usize| {
+        let asked = question.questions.get(asked);
+        asked.is_some_and(|asked| asked.requirement == Requirement::Required)
+    };
+    let after =
+        (shown + 1..question.questions.len()).find(|&asked| stops(asked, unanswered(asked)));
+    after.or_else(|| (0..shown).find(|&asked| stops(asked, needs_one(asked) && unanswered(asked))))
 }
 
-/// One answer per question, or `None` while a question has neither a pick nor an "Other" text.
-/// A single-choice question with a pick sends the pick alone.
-pub fn question_answers(
-    question: &Question,
-    draft: Option<&QuestionDraft>,
-) -> Option<Vec<QuestionAnswer>> {
-    let draft = draft?;
+/// The question the phone's "Next" shows: the next one without an answer, else the one after the
+/// question on screen.
+pub fn next_question(question: &Question, draft: &QuestionDraft) -> Option<usize> {
+    let after = shown_question(question, draft) + 1;
+    next_where(question, draft, |_, unanswered| unanswered)
+        .or_else(|| (after < question.questions.len()).then_some(after))
+}
+
+/// What Enter does on a question card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuestionEnter {
+    Send,
+    /// Shows the question at this index.
+    Show(usize),
+}
+
+/// Enter goes to the next question that lacks an answer or was not on screen yet, and sends once
+/// there is none: a proposed answer does not go unread. It never sends a card without any answer:
+/// only its button does.
+pub fn question_enter(question: &Question, draft: &QuestionDraft) -> Option<QuestionEnter> {
+    let stops = |asked: usize, unanswered: bool| unanswered || !draft.was_shown(asked);
+    if let Some(next) = next_where(question, draft, stops) {
+        return Some(QuestionEnter::Show(next));
+    }
+    let answers = question_answers(question, draft)?;
+    let given = answers.iter().any(|answer| !answer.is_empty());
+    given.then_some(QuestionEnter::Send)
+}
+
+/// One answer per question, or `None` while a question that needs one has neither a pick nor an
+/// "Other" text. A single-choice question with a pick sends the pick alone.
+pub fn question_answers(question: &Question, draft: &QuestionDraft) -> Option<Vec<QuestionAnswer>> {
     let mut answers = Vec::with_capacity(question.questions.len());
     for (index, asked) in question.questions.iter().enumerate() {
         let picks = draft.picks.get(index);
@@ -1590,10 +1746,11 @@ pub fn question_answers(
             .map(|text| text.trim())
             .filter(|text| !text.is_empty() && !replaced)
             .map(str::to_owned);
-        if selected.is_empty() && other.is_none() {
+        let answer = QuestionAnswer { selected, other };
+        if asked.requirement == Requirement::Required && answer.is_empty() {
             return None;
         }
-        answers.push(QuestionAnswer { selected, other });
+        answers.push(answer);
     }
     Some(answers)
 }
@@ -1619,7 +1776,7 @@ pub fn submit_question(
     else {
         return Vec::new();
     };
-    let Some(answers) = question_answers(question, drafts.questions.get(&question.pending)) else {
+    let Some(answers) = question_answers(question, &drafts.question(question)) else {
         return Vec::new();
     };
     answer(
@@ -1629,8 +1786,19 @@ pub fn submit_question(
     )
 }
 
-/// Enter on a question card: sends the answers once every question has one, else shows the next
-/// question without an answer. `None` when there is neither.
+/// Refuses the agent's question whole, when its program takes a refusal.
+pub fn decline_question(state: &AppState, agent: AgentId, item: ItemId) -> Vec<Outgoing> {
+    let question = state
+        .agents
+        .get(&agent)
+        .and_then(|entry| waiting_question(entry, item))
+        .filter(|question| question.decline == Decline::Offered);
+    question.map_or_else(Vec::new, |question| {
+        answer(agent, question.pending.clone(), Answer::Decline)
+    })
+}
+
+/// Enter on a question card. `None` when it does nothing.
 pub fn enter_on_question(
     state: &AppState,
     drafts: &mut Drafts,
@@ -1641,13 +1809,14 @@ pub fn enter_on_question(
         .agents
         .get(&agent)
         .and_then(|entry| waiting_question(entry, item))?;
-    let draft = drafts.questions.get(&question.pending);
-    if question_answers(question, draft).is_some() {
-        return Some(submit_question(state, drafts, agent, item));
+    let enter = question_enter(question, &drafts.question(question))?;
+    match enter {
+        QuestionEnter::Send => Some(submit_question(state, drafts, agent, item)),
+        QuestionEnter::Show(next) => {
+            show_question(drafts, question, next);
+            Some(Vec::new())
+        }
     }
-    let next = next_unanswered(question, draft)?;
-    show_question(drafts, question, next);
-    Some(Vec::new())
 }
 
 /// Left and Right: shows the question before or after the one on screen.
@@ -1665,7 +1834,7 @@ pub fn step_question(
     else {
         return;
     };
-    let shown = shown_question(question, drafts.questions.get(&question.pending));
+    let shown = shown_question(question, &drafts.question(question));
     let next = match step {
         Step::Next => shown.checked_add(1),
         Step::Previous => shown.checked_sub(1),
@@ -1690,7 +1859,7 @@ pub fn pick_by_number(
     else {
         return;
     };
-    let asked = shown_question(question, drafts.questions.get(&question.pending));
+    let asked = shown_question(question, &drafts.question(question));
     if let Some(option) = number.checked_sub(1) {
         let exists = question
             .questions
@@ -1850,8 +2019,7 @@ fn open_place(
     open_place_in(state, agent, path, line, arrival, dock);
 }
 
-/// Opens `path` in `dock`'s file view, and creates the view when the dock has none. The side
-/// dock's file tabs include the changed files. The bottom dock's hold only the files opened there.
+/// Opens `path` in `dock`'s file view, and creates the view when the dock has none.
 fn open_place_in(
     state: &mut AppState,
     agent: AgentId,
@@ -1864,10 +2032,10 @@ fn open_place_in(
     let Some(entry) = state.agents.get_mut(&agent) else {
         return;
     };
-    // The side dock lists the changed files. The other docks list only the files opened there.
+    // The side dock may list the changed files. The other docks list only the files opened there.
     let changed_paths = match dock {
-        Dock::Side => entry.changed_paths(),
-        Dock::Bottom | Dock::Window(_) => Vec::new(),
+        Dock::Side if state.ui.shown.changed_tabs => entry.changed_paths(),
+        Dock::Side | Dock::Bottom | Dock::Window(_) => Vec::new(),
     };
     // The changed files cover the whole session, and the loaded messages an edit that just
     // finished.
@@ -1910,6 +2078,18 @@ fn open_place_in(
     }
     state.ui.popover = None;
     state.ui.badge = None;
+}
+
+/// Shows `place` in `dock`, in its own mode when that was settled.
+pub(super) fn show_place_in(state: &mut AppState, agent: AgentId, place: FilePlace, dock: Dock) {
+    open_place_in(state, agent, place.path, place.line, Arrival::Opened, dock);
+    if let Some(view) = state.ui.file_view_in_mut(agent, dock) {
+        if let Some(mode) = place.mode {
+            view.mode = mode;
+            view.mode_settled = true;
+        }
+        view.take_place_commit(place.commit);
+    }
 }
 
 /// A file's tab, or its row in the list of open files. The file under the terminal's tab shows
@@ -1967,11 +2147,23 @@ pub fn pick_file(
         view.opened.retain(|opened| opened != name);
     }
     open_file(state, agent, choice, line);
+    let changed = state
+        .agents
+        .get(&agent)
+        .is_some_and(|entry| entry.has_changed(name));
+    let Some(view) = state.ui.file_view_mut(agent) else {
+        return;
+    };
     // The list of choices is no place to go back to.
-    if let Some(view) = state.ui.file_view_mut(agent)
-        && view.back.last().is_some_and(|place| place.path == name)
-    {
+    if view.back.last().is_some_and(|place| place.path == name) {
         view.back.pop();
+    }
+    // The choices of a changed file are where the agent may have moved it.
+    if changed {
+        view.moved = Some(MovedFile {
+            from: name.to_owned(),
+            to: view.path.clone(),
+        });
     }
 }
 
@@ -2023,6 +2215,7 @@ pub fn search_ignored(
             agent,
             path: path.to_owned(),
             ignored: level,
+            origin: PathOrigin::Text,
         }),
         purpose: Purpose::ReadFile {
             agent,
@@ -2107,9 +2300,14 @@ pub fn ask_where_file_is(state: &AppState, drafts: &mut Drafts, agent: AgentId, 
     drafts.draft_written(agent);
 }
 
-/// Closes a tab. When it is the shown one, the tab after it shows, or the one before it for the
-/// last tab; closing the only tab closes the file view.
+/// Closes a tab, which `reopen_files` can bring back.
 pub fn close_tab(state: &mut AppState, agent: AgentId, path: &Path) {
+    reopen_files::keeping(state, agent, |state| drop_tab(state, agent, path));
+}
+
+/// Takes a tab out of its dock. When it is the shown one, the tab after it shows, or the one
+/// before it for the last tab; without the only tab, the file view closes.
+pub(super) fn drop_tab(state: &mut AppState, agent: AgentId, path: &Path) {
     let Some(entry) = state.agents.get(&agent) else {
         return;
     };
@@ -2182,7 +2380,7 @@ pub fn move_file(
             let text = entry.files.get(path).cloned()?;
             Some((text, entry.file_freshness.get(path).cloned()))
         });
-        close_tab(state, agent, path);
+        drop_tab(state, agent, path);
         if let Some(view) = state.ui.file_view_in_mut(agent, from) {
             view.back.retain(|place| place.path != path);
             view.forward.retain(|place| place.path != path);
@@ -2510,7 +2708,14 @@ pub fn show_read_file(
     if among == FoundAmong::IgnoredFiles {
         entry.ignored_files.insert(found.clone());
     }
+    // The daemon looks a changed file up only where the agent may have moved it. A name looked up
+    // before the details said the agent changed it may be found anywhere.
+    let looked_where_moved = freshness.origin == PathOrigin::Changed;
     entry.file_freshness.insert(found.clone(), freshness);
+    let moved = (found != requested && looked_where_moved).then(|| MovedFile {
+        from: requested.to_owned(),
+        to: found.clone(),
+    });
     let view = state
         .ui
         .file_views
@@ -2518,6 +2723,9 @@ pub fn show_read_file(
         .find(|((owner, _), view)| *owner == agent && view.path == requested)
         .map(|(_, view)| view);
     if let Some(view) = view {
+        if moved.is_some() {
+            view.moved = moved;
+        }
         // A read again keeps the mode the user may have chosen since the first, and so does a
         // place whose mode settled.
         let first = old.loaded().is_none();
@@ -2587,14 +2795,18 @@ pub fn close_file_view(state: &mut AppState, agent: AgentId, dock: Dock) {
 
 /// The side dock's "×": closes its files, and hides its terminals.
 pub fn close_file_panel(state: &mut AppState, agent: AgentId) {
-    terminals::hide_dock(state, agent, Dock::Side);
-    close_file_view(state, agent, Dock::Side);
+    reopen_files::closing_dock(state, agent, |state| {
+        terminals::hide_dock(state, agent, Dock::Side);
+        close_file_view(state, agent, Dock::Side);
+    });
 }
 
 /// The bottom dock's "×": closes its files, and hides its terminals.
 pub fn close_bottom_dock(state: &mut AppState, agent: AgentId) {
-    terminals::hide_dock(state, agent, Dock::Bottom);
-    close_file_view(state, agent, Dock::Bottom);
+    reopen_files::closing_dock(state, agent, |state| {
+        terminals::hide_dock(state, agent, Dock::Bottom);
+        close_file_view(state, agent, Dock::Bottom);
+    });
 }
 
 pub fn set_view_mode(state: &mut AppState, agent: AgentId, mode: ViewMode) {
@@ -2688,18 +2900,30 @@ pub fn step_block(state: &mut AppState, block: Block, direction: Direction, show
 }
 
 /// Folds or unfolds a floating block, or opens its badge's popover while the blocks show as
-/// badges. Opening the MCP servers asks Claude Code for their status.
+/// badges. Opening the MCP servers asks Claude Code for their status. A block the agent's program
+/// has no use for does nothing.
 pub fn toggle_block(state: &mut AppState, agent: AgentId, block: Block) -> Vec<Outgoing> {
+    if !blocks_view::has_block(state, agent, block) {
+        return Vec::new();
+    }
     let opening = if blocks_view::shows_badges(state, agent) {
         let opening = state.ui.badge != Some(block);
         state.ui.badge = opening.then_some(block);
         opening
-    } else if state.ui.open_blocks.remove(&block) {
-        false
     } else {
-        state.ui.open_blocks.insert(block);
-        true
+        state.ui.fold_block(block);
+        state.ui.open_blocks.contains(&block)
     };
+    if opening && block == Block::Mcp {
+        ask_mcp_status(state, agent)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Asks Claude Code for the status of the agent's MCP servers, as they come on screen. An agent
+/// that exited has none.
+pub fn ask_mcp_status(state: &AppState, agent: AgentId) -> Vec<Outgoing> {
     let Some(entry) = state
         .agents
         .get(&agent)
@@ -2707,9 +2931,6 @@ pub fn toggle_block(state: &mut AppState, agent: AgentId, block: Block) -> Vec<O
     else {
         return Vec::new();
     };
-    if !(opening && block == Block::Mcp) {
-        return Vec::new();
-    }
     vec![Outgoing {
         request: Request::AgentMcpStatus(AgentParams { agent }),
         purpose: Purpose::McpStatus {
@@ -2720,7 +2941,8 @@ pub fn toggle_block(state: &mut AppState, agent: AgentId, block: Block) -> Vec<O
     }]
 }
 
-/// Opens or closes the usage card. Opening it asks Claude Code for the context usage now.
+/// Opens or closes the usage card. Opening it asks Claude Code for the context usage now. Codex
+/// tells it by itself, and refuses the request.
 pub fn toggle_usage(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
     state.ui.toggle_popover(Popover::Usage);
     let opened = state.ui.popover == Some(Popover::Usage);
@@ -2728,6 +2950,7 @@ pub fn toggle_usage(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         .agents
         .get_mut(&agent)
         .filter(|entry| opened && entry.summary.status != AgentStatus::Exited)
+        .filter(|entry| entry.summary.harness == HarnessKind::ClaudeCode)
     else {
         return Vec::new();
     };
@@ -2740,6 +2963,16 @@ pub fn toggle_usage(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         },
         to: MachineId::of(agent),
     }]
+}
+
+/// The task that stops the running call `item` of `agent`. `None` when the agent's program cannot
+/// stop one call.
+pub fn call_task(state: &AppState, agent: AgentId, item: ItemId) -> Option<BackgroundTaskId> {
+    if harnesses::agent_lacks(state, agent, Capability::StopTask) {
+        return None;
+    }
+    let task = state.agents.get(&agent)?.call_task(item)?;
+    Some(task.id.clone())
 }
 
 pub fn stop_task(agent: AgentId, task: BackgroundTaskId) -> Vec<Outgoing> {
@@ -3038,11 +3271,17 @@ pub fn show_all_agents(state: &mut AppState) {
         .take_if(|popover| *popover == Popover::ShownStatuses);
 }
 
+/// Whether a closed agent's conversation can be opened again: its harness keeps past sessions.
+pub fn can_reopen(state: &AppState, summary: &AgentSummary) -> bool {
+    let machine = MachineId::of(summary.id);
+    !harnesses::lacks(state, machine, summary.harness, Capability::PastSessions)
+}
+
 /// What closing the agent would lose, as the confirmation says it, or `None` when nothing would
 /// be lost and the agent closes at once.
-pub fn close_warning(entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
+pub fn close_warning(state: &AppState, entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
     let mut losses = Vec::new();
-    match accounts::turn_status(&entry.summary) {
+    match profiles::turn_status(&entry.summary) {
         AgentStatus::Working => losses.push("is working"),
         AgentStatus::NeedsYou => losses.push("waits for your answer"),
         AgentStatus::Idle | AgentStatus::Exited => {}
@@ -3053,10 +3292,27 @@ pub fn close_warning(entry: &AgentEntry, drafts: &Drafts) -> Option<String> {
     {
         losses.push("holds a message you have not sent");
     }
+    if entry.summary.turns > 0 && !can_reopen(state, &entry.summary) {
+        losses.push("cannot be opened again once closed");
+    }
     if losses.is_empty() {
         return None;
     }
     Some(format!("{} {}.", entry.summary.title, losses.join(" and ")))
+}
+
+/// The question before the agent closes: what that would lose, and where its session stays.
+pub fn close_question(state: &AppState, agent: AgentId, drafts: &Drafts) -> Option<String> {
+    let entry = state.agents.get(&agent)?;
+    let question = match close_warning(state, entry, drafts) {
+        Some(warning) => format!("{warning} Close it?"),
+        None => format!("Close {}?", entry.summary.title),
+    };
+    Some(if can_reopen(state, &entry.summary) {
+        format!("{question} Its session stays in Resume a session.")
+    } else {
+        question
+    })
 }
 
 /// Closes the agent, after asking when it works, waits for you, or holds a draft.
@@ -3064,7 +3320,7 @@ pub fn request_close(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) 
     let Some(entry) = state.agents.get(&agent) else {
         return Vec::new();
     };
-    if close_warning(entry, drafts).is_some() {
+    if close_warning(state, entry, drafts).is_some() {
         state.ui.popover = None;
         state.ui.dialog = Some(Dialog::CloseAgent(agent));
         return Vec::new();
@@ -3091,6 +3347,11 @@ pub fn close_agent(state: &mut AppState, drafts: &mut Drafts, agent: AgentId) ->
     };
     state.ui.closing.insert(agent);
     state.ui.note_closed(&entry.summary, before, project);
+    if !can_reopen(state, &entry.summary)
+        && let Some(closed) = &mut state.ui.closed
+    {
+        closed.session = None;
+    }
     if state.ui.selected == Some(agent) {
         match neighbour.filter(|_| state.ui.selection == SelectionRule::FirstRow) {
             Some(next) => select_agent(state, next),
@@ -3124,13 +3385,13 @@ pub fn undo_close(state: &mut AppState) -> Vec<Outgoing> {
     let shared = state.agents.values().any(|entry| {
         MachineId::of(entry.id()) == machine
             && app_state::own_session(&entry.summary) == Some(&session)
-            && entry.summary.account == closed.account
+            && entry.summary.profile == closed.profile
     });
     if !shared {
         state.ui.reopening = Some(Reopening {
             session: session.clone(),
             machine,
-            account: closed.account,
+            profile: closed.profile,
             before: closed.before,
             project: closed.project,
         });
@@ -3138,7 +3399,7 @@ pub fn undo_close(state: &mut AppState) -> Vec<Outgoing> {
     vec![Outgoing {
         request: Request::SessionsResume(SessionResumeParams {
             session,
-            account: closed.account,
+            profile: closed.profile,
         }),
         purpose: Purpose::Reopen,
         to: machine,
@@ -3210,14 +3471,22 @@ const NEW_AGENT_MODEL: &str = format::OPUS.alias;
 /// one the page carries over.
 const NEW_AGENT_MODE: PermissionMode = PermissionMode::Auto;
 
+/// The model a new agent of `harness` starts with when it copies none. The others take the one of
+/// their own settings.
+fn starting_model(harness: HarnessKind) -> Option<String> {
+    match harness {
+        HarnessKind::ClaudeCode => Some(NEW_AGENT_MODEL.to_owned()),
+        HarnessKind::Codex | HarnessKind::Acp => None,
+    }
+}
+
 /// Opens the new agent page as a copy of the selected agent, else of the last agent started
 /// (`AppState::copied_agent`): on its machine, its project when it was picked by hand, its
-/// model, effort and permission mode. The selected agent's folder and account follow too
-/// (`opening_folder`, `accounts::new_agent_account`). A machine that does not answer gives way
-/// to this computer and its last used folder. Without an agent, the model and mode are Opus and
-/// Auto. A mode the mode menu does not offer, or Plan, which is usually for a while, is not
-/// carried over. The past sessions are listed again, since sessions end and start while the app
-/// runs. A new agent page already open shows, with what its fields hold.
+/// model, effort and permission mode (`copy_choices`). The selected agent's folder and profile
+/// follow too (`opening_folder`, `profiles::new_agent_profile`). A machine that does not answer
+/// gives way to this computer and its last used folder. The past sessions are listed again, since
+/// sessions end and start while the app runs. A new agent page already open shows, with what its
+/// fields hold.
 pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
     if state.ui.pages.new_agent().is_some() {
         pages::show(state, PageKey::NewAgent);
@@ -3243,18 +3512,14 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
     let project = copied
         .filter(|summary| MachineId::of(summary.id) == machine)
         .and_then(|summary| projects::moved_to(state, summary.id));
-    let model = copied
-        .and_then(|summary| summary.model.as_deref())
-        .and_then(format::model_alias)
-        .unwrap_or(NEW_AGENT_MODEL)
-        .to_owned();
-    let effort = copied
-        .filter(|summary| summary.effort_source == EffortSource::Chosen)
-        .and_then(|summary| summary.effort);
-    let mode = copied
-        .map(|summary| summary.mode)
-        .filter(|mode| MODE_CHOICES.contains(mode) && *mode != PermissionMode::Plan)
-        .unwrap_or(NEW_AGENT_MODE);
+    let mut form = NewAgentForm {
+        machine,
+        selected,
+        project,
+        defaults_folder: PathBuf::from(folder.trim()),
+        ..NewAgentForm::default()
+    };
+    copy_choices(state, copied, &mut form);
     if let Some(known) = state.machines.get_mut(machine) {
         if known.sessions != Loadable::Loading {
             known.sessions = Loadable::NotRequested;
@@ -3262,24 +3527,43 @@ pub fn open_new_agent(state: &mut AppState, drafts: &mut Drafts) {
         known.sign_ins.refresh();
         claude_defaults::forget_failures(known);
     }
-    pages::open(
-        state,
-        Page::NewAgent(NewAgentForm {
-            machine,
-            model: Some(model),
-            effort,
-            mode: Some(mode),
-            selected,
-            project,
-            defaults_folder: PathBuf::from(folder.trim()),
-            ..NewAgentForm::default()
-        }),
-    );
+    pages::open(state, Page::NewAgent(form));
     drafts.new_agent = NewAgentDraft::default();
     *drafts.folder_mut(FieldOwner::NewAgent) = FolderDraft {
         text: folder,
         highlighted: None,
     };
+}
+
+/// Gives `form` the model, the effort and the permission mode of the agent it copies. The model and
+/// the effort come only from an agent of the same program, and but for Claude Code of the same
+/// profile, since another login may have other models. A mode Claude Code's menu does not offer is
+/// left out, and so is Plan, which is usually for a while.
+fn copy_choices(state: &AppState, copied: Option<&AgentSummary>, form: &mut NewAgentForm) {
+    let profile = profiles::new_agent_profile(state, form);
+    let harness = profiles::harness(state, form.machine, profile);
+    let same_models = copied.filter(|summary| match harness {
+        HarnessKind::ClaudeCode => summary.harness == harness,
+        HarnessKind::Codex | HarnessKind::Acp => {
+            MachineId::of(summary.id) == form.machine && summary.profile == profile
+        }
+    });
+    form.model = same_models
+        .and_then(|summary| summary.model.as_deref())
+        .and_then(|model| match harness {
+            HarnessKind::ClaudeCode => format::model_alias(model),
+            HarnessKind::Codex | HarnessKind::Acp => Some(model),
+        })
+        .map(str::to_owned)
+        .or_else(|| starting_model(harness));
+    form.effort = same_models
+        .filter(|summary| summary.effort_source == EffortSource::Chosen)
+        .and_then(|summary| summary.effort);
+    let mode = copied.map(|summary| summary.mode).filter(|mode| {
+        let offered = format::mode_choices(HarnessKind::ClaudeCode).contains(mode);
+        offered && *mode != PermissionMode::Plan
+    });
+    form.mode = Some(mode.unwrap_or(NEW_AGENT_MODE));
 }
 
 /// A field of the new agent page's "Start in a folder" tab.
@@ -3305,15 +3589,59 @@ pub fn with_new_agent_form(state: &mut AppState, change: impl FnOnce(&mut NewAge
     }
 }
 
+/// Changes the page's profile, or the machine it follows. A model or an effort of one harness
+/// means nothing to another: both start again when the change ends in another harness. A profile of
+/// the same harness keeps those it has too.
+pub(super) fn change_new_agent_profile(
+    state: &mut AppState,
+    change: impl FnOnce(&mut NewAgentForm),
+) {
+    let runs = |state: &AppState| {
+        let form = state.ui.pages.new_agent()?;
+        let profile = profiles::new_agent_profile(state, form);
+        let harness = profiles::harness(state, form.machine, profile);
+        Some((form.machine, profile, harness))
+    };
+    let before = runs(state);
+    with_new_agent_form(state, change);
+    let after = runs(state);
+    let Some((machine, profile, harness)) = after.filter(|_| after != before) else {
+        return;
+    };
+    let same_harness = before.is_some_and(|(.., before)| before == harness);
+    let menu = ModelMenu::of(state, machine, profile);
+    with_new_agent_form(state, |form| {
+        if same_harness {
+            (form.model, form.effort) = menu.kept(form.model.take(), form.effort);
+        } else {
+            form.model = starting_model(harness);
+            form.effort = None;
+            form.mode = harnesses::accepted_mode(harness, form.mode);
+        }
+    });
+}
+
 pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     let Some(form) = state.ui.pages.new_agent() else {
         return Vec::new();
     };
-    let folder = drafts.folder(FieldOwner::NewAgent).trim();
-    if folder.is_empty() || form.starting || form.tab != NewAgentTab::Start {
+    if drafts.folder(FieldOwner::NewAgent).trim().is_empty()
+        || form.starting
+        || form.tab != NewAgentTab::Start
+    {
         return Vec::new();
     }
-    let account = accounts::new_agent_account(state, form);
+    let folder = match folder_field::typed(state, drafts, FieldOwner::NewAgent) {
+        Ok(folder) => folder,
+        Err(error) => {
+            with_new_agent_form(state, |form| form.error = Some(error.to_owned()));
+            return Vec::new();
+        }
+    };
+    let Some(form) = state.ui.pages.new_agent() else {
+        return Vec::new();
+    };
+    let profile = profiles::new_agent_profile(state, form);
     let machine = form.machine;
     let project = form.project.clone();
     let prompt = &drafts.new_agent.prompt;
@@ -3324,7 +3652,7 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
     let text = prompt.text.trim();
     let name = drafts.new_agent.name.trim();
     let params = StartParams {
-        folder: PathBuf::from(folder),
+        folder,
         title: (!name.is_empty()).then(|| name.to_owned()),
         model: form.model.clone(),
         effort: form.effort,
@@ -3333,9 +3661,12 @@ pub fn start_agent(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
             text: text.to_owned(),
             images: prompt.images.clone(),
         }),
-        account,
+        profile,
     };
-    with_new_agent_form(state, |form| form.starting = true);
+    with_new_agent_form(state, |form| {
+        form.starting = true;
+        form.error = None;
+    });
     vec![Outgoing {
         request: Request::AgentStart(params),
         purpose: Purpose::Start { project },
@@ -3411,10 +3742,10 @@ pub fn pick_new_agent_machine(
         draft.text.clone_from(text);
         draft.highlighted = None;
     }
-    with_new_agent_form(state, |form| {
+    change_new_agent_profile(state, |form| {
         form.machine = machine;
         form.folders = None;
-        form.account = None;
+        form.profile = None;
         form.menu = None;
         form.defaults_folder = claude_defaults::field_folder(drafts);
     });
@@ -3455,11 +3786,18 @@ pub fn pick_new_agent_project(
     new_folder
 }
 
-/// Picks the new agent's model, `None` for Claude Code's default, and closes the menu. The
-/// page asks for its defaults in the folder the field names now.
+/// Picks the new agent's model, `None` for the default one, and closes the menu. The page asks for
+/// the defaults of the folder the field names now.
 pub fn pick_new_agent_model(state: &mut AppState, drafts: &Drafts, model: Option<String>) {
+    let Some(form) = state.ui.pages.new_agent() else {
+        return;
+    };
+    let profile = profiles::new_agent_profile(state, form);
+    let efforts = ModelMenu::of(state, form.machine, profile).efforts(model.as_deref());
     with_new_agent_form(state, |form| {
         form.model = model;
+        // The model may lack the effort picked for another.
+        form.effort = form.effort.filter(|effort| efforts.contains(effort));
         form.menu = None;
     });
     claude_defaults::take_folder(state, drafts);
@@ -3478,13 +3816,13 @@ pub fn toggle_new_agent_menu(state: &mut AppState, drafts: &Drafts, menu: FormMe
     }
 }
 
-/// The past sessions the "Resume a session" tab lists: those no agent runs, of `account` when
-/// it is one the daemon has, whose title or folder holds the query, newest first. A session's
-/// title is its first prompt unless it was named.
+/// The past sessions the "Resume a session" tab lists: those no agent runs, of `profile` when
+/// it is one the daemon has, whose title or folder holds the query, or whose id it is, newest
+/// first. A session's title is its first prompt unless it was named.
 pub fn resumable_sessions<'state>(
     state: &'state AppState,
     query: &str,
-    account: Option<AccountId>,
+    profile: Option<ProfileId>,
 ) -> Vec<&'state PastSession> {
     let machine = state
         .ui
@@ -3495,8 +3833,8 @@ pub fn resumable_sessions<'state>(
     let Some(machine) = machine else {
         return Vec::new();
     };
-    let account = account.filter(|&id| accounts::account(state, machine, id).is_some());
-    let running: BTreeSet<&ClaudeSessionId> = state
+    let profile = profile.filter(|&id| profiles::profile(state, machine, id).is_some());
+    let running: BTreeSet<&SessionId> = state
         .agents
         .values()
         .filter_map(|entry| app_state::own_session(&entry.summary))
@@ -3508,9 +3846,10 @@ pub fn resumable_sessions<'state>(
         .flat_map(|known| known.sessions.loaded())
         .flatten()
         .filter(|session| !running.contains(&session.id))
-        .filter(|session| account.is_none_or(|id| session.account == id))
+        .filter(|session| profile.is_none_or(|id| session.profile == id))
         .filter(|session| {
             list_search::matches(query, &[&session.title, &session.folder.to_string_lossy()])
+                || session.id.as_str() == query.trim()
         })
         .collect();
     sessions.sort_by_key(|session| Reverse(session.last_activity));
@@ -3524,14 +3863,14 @@ pub fn session_query(drafts: &mut Drafts, query: String, now: Instant) {
     drafts.new_agent.session_typed_at = Some(now);
 }
 
-/// The sessions the "Resume a session" tab lists: those of the page's account that its search
+/// The sessions the "Resume a session" tab lists: those of the page's profile that its search
 /// finds.
 pub fn listed_sessions<'state>(
     state: &'state AppState,
     drafts: &Drafts,
 ) -> Vec<&'state PastSession> {
-    let account = accounts::resume_account(state);
-    resumable_sessions(state, &drafts.new_agent.sessions.query, account)
+    let profile = profiles::resume_profile(state);
+    resumable_sessions(state, &drafts.new_agent.sessions.query, profile)
 }
 
 pub fn session_move(state: &AppState, drafts: &mut Drafts, direction: Direction) {
@@ -3554,21 +3893,21 @@ pub fn session_pick(state: &mut AppState, drafts: &Drafts, index: Option<usize>)
     }
     let index = index.unwrap_or(drafts.new_agent.sessions.highlighted);
     let view = past_sessions::view(state, drafts);
-    let Some((session, account)) = view
+    let Some((session, profile)) = view
         .rows()
         .get(index)
-        .map(|session| (session.id.clone(), session.account))
+        .map(|session| (session.id.clone(), session.profile))
     else {
         return Vec::new();
     };
-    resume_session(state, session, account)
+    resume_session(state, session, profile)
 }
 
-/// Resumes a session of the account's folder.
+/// Resumes a session of the profile's folder.
 pub fn resume_session(
     state: &mut AppState,
-    session: ClaudeSessionId,
-    account: AccountId,
+    session: SessionId,
+    profile: ProfileId,
 ) -> Vec<Outgoing> {
     let mut machine = state.machines.first();
     let mut project = None;
@@ -3586,12 +3925,12 @@ pub fn resume_session(
     vec![Outgoing {
         request: Request::SessionsResume(SessionResumeParams {
             session: session.clone(),
-            account,
+            profile,
         }),
         purpose: Purpose::ResumeSession {
             project,
             session,
-            account,
+            profile,
         },
         to: machine,
     }]
@@ -3604,10 +3943,11 @@ mod tests {
 
     use cockpit_client::RequestError;
     use cockpit_protocol::{
-        Account, AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
-        CredentialSource, EditTexts, ErrorBody, ErrorCode, FileEdit, HistoryPage, ImageMediaType,
-        Method, NoticeKind, OlderItems, Position, QuestionOption, Repository, ResponseBody,
-        SessionUse, Timestamp, ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
+        AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
+        CredentialSource, Decline, EditTexts, ErrorBody, ErrorCode, FileEdit, FreeText,
+        HarnessInfo, HistoryPage, ImageMediaType, Method, NoticeKind, OlderItems, Position,
+        Profile, QuestionOption, Repository, Requirement, ResponseBody, SessionUse, Timestamp,
+        ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
     };
 
     use super::*;
@@ -3615,7 +3955,8 @@ mod tests {
     use crate::prefs::{CommentPlacement, ProjectSplit};
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, ids, placed, state_with, summary, the_machine, the_machine_mut,
+        MACHINE, acp_state, codex_state, codex_state_on_an_older_daemon, ids, placed, profile_of,
+        state_with, summary, the_machine, the_machine_mut,
     };
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
@@ -3734,8 +4075,12 @@ mod tests {
                 text: "What should happen to the fixtures?".to_owned(),
                 options,
                 selection,
+                requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         }
     }
 
@@ -3811,7 +4156,49 @@ mod tests {
         );
         // The palette opened again while the request was on its way asks nothing more.
         assert_eq!((first.len(), second.len()), (1, 0));
-        assert_eq!(agent_commands(&state, agent()).len(), 1);
+        assert_eq!(state.agents[&agent()].commands.len(), 1);
+    }
+
+    /// The commands of an ACP program arrive after the menu opened, and bring the row that compacts
+    /// the conversation: Enter still picks the row the highlight was on.
+    #[test]
+    fn the_highlight_stays_on_its_row_when_the_commands_arrive() {
+        let mut state = acp_state("example-agent acp", vec![summary(AGENT, AgentStatus::Idle)]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        state.ui.selected = Some(agent());
+        with_commands(&mut state, Vec::new());
+        let mut drafts = Drafts::default();
+        let highlighted = |state: &AppState, drafts: &Drafts| {
+            let entries = open_palette_entries(state, drafts, agent());
+            entries
+                .get(drafts.palette.highlighted)
+                .copied()
+                .map(MenuPick::from)
+        };
+        let export = Some(MenuPick::Action(MenuAction::ExportConversation));
+        toggle_palette(&mut state, &mut drafts, agent());
+        let row = open_palette_entries(&state, &drafts, agent())
+            .into_iter()
+            .position(|entry| Some(MenuPick::from(entry)) == export);
+        palette_point(
+            &state,
+            &mut drafts,
+            agent(),
+            row.expect("a row that exports"),
+        );
+
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::AgentCommands,
+            Purpose::Commands { agent: agent() },
+            Ok(ResponseBody::Commands {
+                commands: vec![command(COMPACT_COMMAND, "")],
+            }),
+            MACHINE,
+        );
+
+        assert_eq!(highlighted(&state, &drafts), export);
     }
 
     /// Appends a notice with the id `id` to the agent's transcript.
@@ -4356,6 +4743,83 @@ mod tests {
         assert_eq!(pick_on("").as_deref(), Some("/review "));
     }
 
+    #[test]
+    fn a_running_call_stops_alone_only_where_the_program_can_stop_a_task() {
+        use cockpit_protocol::{BackgroundTask, BackgroundTaskKind, BackgroundTaskStatus};
+
+        let call = ItemId::new(1);
+        let stops = |mut state: AppState| {
+            let entry = state.agents.get_mut(&agent()).unwrap();
+            entry.transcript.append(TranscriptItem {
+                id: call,
+                parent: None,
+                body: ItemBody::ToolCall(ToolCall {
+                    tool: "Shell".to_owned(),
+                    summary: "cargo test".to_owned(),
+                    kind: None,
+                    input: serde_json::Value::Null,
+                    status: ToolCallStatus::Running,
+                    output: None,
+                    exit_code: None,
+                    edit: None,
+                }),
+            });
+            entry.details = Loadable::Loaded(AgentDetails {
+                background_tasks: vec![BackgroundTask {
+                    id: BackgroundTaskId::new("task-1".to_owned()),
+                    kind: BackgroundTaskKind::Command,
+                    description: "cargo test".to_owned(),
+                    status: BackgroundTaskStatus::Running,
+                    started_at: Timestamp::from_unix_millis(0),
+                    ended_at: None,
+                    tool_calls: 0,
+                    call: Some(call),
+                }],
+                ..AgentDetails::default()
+            });
+            call_task(&state, agent(), call).is_some()
+        };
+        let working = || vec![summary(1, AgentStatus::Working)];
+
+        assert!(stops(state_with(working())));
+        assert!(!stops(codex_state(working())));
+    }
+
+    #[test]
+    fn a_program_without_commands_opens_its_menu_on_the_actions_alone() {
+        let mut state = codex_state_on_an_older_daemon(vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let mut drafts = Drafts::default();
+        let slash = "/reload-skills".to_owned();
+        let caret = Utf16Offset::end_of(&slash);
+
+        let typed = composer_input(&state, &mut drafts, agent(), slash, caret);
+        let sent = send_prompt(
+            &mut state,
+            &mut drafts,
+            agent(),
+            None,
+            PromptDelivery::Steer,
+        );
+        let asked = toggle_palette(&mut state, &mut drafts, agent());
+        let entries = open_palette_entries(&state, &drafts, agent());
+
+        assert_eq!(typed, None);
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [Outgoing {
+                    request: Request::AgentPrompt(_),
+                    ..
+                }]
+            ),
+            "Codex gets it as text"
+        );
+        assert!(asked.is_empty());
+        assert_eq!(entries.len(), MenuAction::VARIANTS.len());
+        assert!(entries.contains(&PaletteEntry::Action(MenuAction::CompactConversation)));
+    }
+
     /// Opens the palette with the slash button, filtered by `query` as if typed in its field.
     fn open_menu(state: &mut AppState, drafts: &mut Drafts, query: &str) {
         if state.ui.popover != Some(Popover::Palette(PaletteOrigin::Button)) {
@@ -4366,7 +4830,10 @@ mod tests {
 
     /// The entries as the palette names them.
     fn entry_names(commands: &[SlashCommand], query: &str, origin: PaletteOrigin) -> Vec<String> {
-        let entries = palette_entries(commands, query, CommandMatch::Anywhere, origin);
+        let mut entry = AgentEntry::new(summary(1, AgentStatus::Idle));
+        entry.commands = commands.to_vec();
+        let state = AppState::new();
+        let entries = palette_entries(&state, &entry, query, CommandMatch::Anywhere, origin);
         let names = entries.into_iter().map(|entry| match entry {
             PaletteEntry::Action(action) => action.label().to_owned(),
             PaletteEntry::Command(command) => format!("/{}", command.name),
@@ -4381,7 +4848,7 @@ mod tests {
         query: &str,
         how: CommandMatch,
     ) -> Vec<&'command SlashCommand> {
-        let entries = palette_entries(commands, query, how, PaletteOrigin::Typed);
+        let entries = command_entries(commands, Reload::VARIANTS, query, how);
         let commands = entries.into_iter().filter_map(|entry| match entry {
             PaletteEntry::Command(command) => Some(command),
             PaletteEntry::Action(_) | PaletteEntry::Reload(_) => None,
@@ -4405,10 +4872,7 @@ mod tests {
         let mut state = ordered();
         for entry in state.agents.values_mut() {
             entry.summary.status = AgentStatus::Idle;
-            entry.summary.session = Some(ClaudeSessionId::new(format!(
-                "session-{}",
-                entry.id().get()
-            )));
+            entry.summary.session = Some(SessionId::new(format!("session-{}", entry.id().get())));
         }
         state
     }
@@ -4492,7 +4956,7 @@ mod tests {
         let mut drafts = Drafts::default();
         drafts.draft_mut(AgentId::new(3)).text = "One more thing".to_owned();
         let warning = |state: &AppState, drafts: &Drafts, agent: u32| {
-            close_warning(&state.agents[&AgentId::new(agent)], drafts)
+            close_warning(state, &state.agents[&AgentId::new(agent)], drafts)
         };
 
         let working = warning(&state, &drafts, 2);
@@ -4639,6 +5103,56 @@ mod tests {
     }
 
     #[test]
+    fn undo_leaves_the_open_agent_selected_where_only_the_user_selects() {
+        let mut state = idle_ordered();
+        state.ui.selection = SelectionRule::Explicit;
+        let mut drafts = Drafts::default();
+        let mut back = state.agents[&AgentId::new(2)].summary.clone();
+        close_agent(&mut state, &mut drafts, AgentId::new(2));
+        select_agent(&mut state, AgentId::new(1));
+
+        undo_close(&mut state);
+        back.id = AgentId::new(4);
+        crate::state::apply::apply(
+            &mut state,
+            &mut drafts,
+            event(cockpit_protocol::Event::AgentAdded(back)),
+            MACHINE,
+        );
+        apply_response(
+            &mut state,
+            &mut drafts,
+            Method::SessionsResume,
+            Purpose::Reopen,
+            Ok(ResponseBody::AgentStarted {
+                agent: AgentId::new(4),
+            }),
+            MACHINE,
+        );
+
+        assert!(state.agents.contains_key(&AgentId::new(4)));
+        assert_eq!(state.ui.selected, Some(AgentId::new(1)));
+    }
+
+    #[test]
+    fn the_close_question_says_what_is_lost_and_where_the_session_stays() {
+        let mut state = idle_ordered();
+        let agent = AgentId::new(2);
+        let title = state.agents[&agent].summary.title.clone();
+
+        let idle = close_question(&state, agent, &Drafts::default());
+        state.agents.get_mut(&agent).unwrap().summary.status = AgentStatus::Working;
+        let working = close_question(&state, agent, &Drafts::default());
+
+        let stays = "Its session stays in Resume a session.";
+        assert_eq!(idle, Some(format!("Close {title}? {stays}")));
+        assert_eq!(
+            working,
+            Some(format!("{title} is working. Close it? {stays}"))
+        );
+    }
+
+    #[test]
     fn undo_brings_the_session_back_to_its_row_in_the_apps_order() {
         let undone = |group_by| {
             let mut state = idle_ordered();
@@ -4688,14 +5202,14 @@ mod tests {
     }
 
     #[test]
-    fn undo_leaves_another_accounts_agent_with_the_session_alone() {
+    fn undo_leaves_another_profiles_agent_with_the_session_alone() {
         let mut state = idle_ordered();
         let mut drafts = Drafts::default();
         let closed = AgentId::new(3);
-        let work_account = AccountId::new(2);
+        let work_profile = ProfileId::new(2);
         if let Some(entry) = state.agents.get_mut(&closed) {
-            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
-            entry.summary.account = work_account;
+            entry.summary.session = Some(SessionId::new("session-1".to_owned()));
+            entry.summary.profile = work_profile;
         }
         let work = ProjectKey::Kept(projects::create(&mut state, "Work"));
         projects::move_agent(&mut state, closed, &work);
@@ -4732,7 +5246,7 @@ mod tests {
         let mut drafts = Drafts::default();
         let fork = AgentId::new(3);
         if let Some(entry) = state.agents.get_mut(&fork) {
-            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+            entry.summary.session = Some(SessionId::new("session-1".to_owned()));
             entry.summary.session_use = SessionUse::Fork;
         }
         let source =
@@ -5201,8 +5715,8 @@ mod tests {
         assert_eq!(
             notes,
             [
-                "Reload plugins needs the agent's Claude Code to run: resume the agent first.",
-                "Reload skills needs the agent's Claude Code to run: resume the agent first.",
+                "Reload plugins needs the agent's process to run: resume the agent first.",
+                "Reload skills needs the agent's process to run: resume the agent first.",
             ]
         );
         assert_eq!(
@@ -5622,7 +6136,7 @@ mod tests {
             })]
         );
         assert!(
-            setting_choices(summary, MenuAction::Effort)
+            setting_choices(&state, summary, MenuAction::Effort)
                 .iter()
                 .all(|choice| !choice.chosen)
         );
@@ -5630,6 +6144,83 @@ mod tests {
             state.ui.popover,
             Some(Popover::Palette(PaletteOrigin::Button))
         );
+    }
+
+    /// Codex has levels above those of the menu, and a client can set them.
+    #[test]
+    fn a_level_the_menu_lacks_counts_above_its_last() {
+        for level in [Effort::Ultra, Effort::Persistent] {
+            let mut state = state(AgentStatus::Idle);
+            let mut drafts = Drafts::default();
+            if let Some(entry) = state.agents.get_mut(&agent()) {
+                entry.summary.effort = Some(level);
+            }
+            open_menu(&mut state, &mut drafts, "effort");
+            palette_move(&state, &mut drafts, agent(), Direction::Up);
+
+            let lower = palette_step(&state, &drafts, agent(), Step::Previous).unwrap_or_default();
+            let higher = palette_step(&state, &drafts, agent(), Step::Next);
+
+            assert_eq!(
+                sent(&lower),
+                [&Request::AgentSetEffort(SetEffortParams {
+                    agent: agent(),
+                    effort: Effort::Max,
+                })]
+            );
+            assert_eq!(higher, Some(Vec::new()), "{level:?} stays");
+        }
+    }
+
+    #[test]
+    fn the_menus_filter_finds_a_level_that_codex_alone_has() {
+        let shows_effort = |harness| {
+            let mut summary = summary(1, AgentStatus::Idle);
+            summary.harness = harness;
+            let entry = AgentEntry::new(summary);
+            let entries = matching_actions(MenuAction::VARIANTS, &entry, "ultra");
+            entries.contains(&PaletteEntry::Action(MenuAction::Effort))
+        };
+
+        assert!(shows_effort(HarnessKind::Codex));
+        assert!(!shows_effort(HarnessKind::ClaudeCode));
+    }
+
+    #[test]
+    fn an_acp_agent_compacts_only_when_its_program_lists_the_command() {
+        let compacts = |harness, commands: &[&str]| {
+            let mut summary = summary(1, AgentStatus::Idle);
+            summary.harness = harness;
+            let mut entry = AgentEntry::new(summary);
+            entry.commands = commands.iter().map(|name| command(name, "")).collect();
+            let entries = matching_actions(MenuAction::VARIANTS, &entry, "");
+            entries.contains(&PaletteEntry::Action(MenuAction::CompactConversation))
+        };
+
+        assert!(compacts(HarnessKind::Acp, &["review", "compact"]));
+        assert!(!compacts(HarnessKind::Acp, &["review", "compact-notes"]));
+        assert!(!compacts(HarnessKind::Acp, &[]));
+        assert!(compacts(HarnessKind::ClaudeCode, &[]));
+        assert!(compacts(HarnessKind::Codex, &[]));
+    }
+
+    /// The app does not know this agent's models, and Codex would fail each turn on one of Claude.
+    #[test]
+    fn the_arrow_keys_give_a_codex_agent_no_claude_model() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        if let Some(entry) = state.agents.get_mut(&agent()) {
+            entry.summary.harness = HarnessKind::Codex;
+            entry.summary.model = Some("gpt-example".to_owned());
+        }
+        open_menu(&mut state, &mut drafts, "model");
+        palette_move(&state, &mut drafts, agent(), Direction::Up);
+
+        for step in [Step::Previous, Step::Next] {
+            let requests = palette_step(&state, &drafts, agent(), step);
+
+            assert_eq!(requests, Some(Vec::new()));
+        }
     }
 
     /// Typing "eff" highlights Effort: Left to fix a typo must move the caret, not send
@@ -5718,11 +6309,11 @@ mod tests {
         let mut state = state(AgentStatus::Idle);
         let mut drafts = Drafts::default();
         let passage = |item: u32, text: &str| quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(item),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::end_of(text),
-            },
+            }),
             raw: text.to_owned(),
             text: text.to_owned(),
             code: false,
@@ -5803,7 +6394,7 @@ mod tests {
         assert_eq!(
             ImageTooLarge::check(7_654_321).map_err(|too_large| too_large.note("shot.png")),
             Err(
-                "shot.png was not attached: it is 7.3 MB, and Claude reads images up to 5 MB."
+                "shot.png was not attached: it is 7.3 MB, and an image can be up to 5 MB."
                     .to_owned()
             )
         );
@@ -5898,7 +6489,7 @@ mod tests {
         pick_option(&mut drafts, &question, 0, 0);
         pick_option(&mut drafts, &question, 0, 2);
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         assert_eq!(
             answers,
             Some(vec![QuestionAnswer {
@@ -5918,7 +6509,7 @@ mod tests {
         pick_option(&mut drafts, &question, 0, 0);
         set_other_answer(&mut drafts, &question, 0, " Ask the owner ".to_owned());
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         assert_eq!(
             answers,
             Some(vec![QuestionAnswer {
@@ -5981,7 +6572,7 @@ mod tests {
     }
 
     fn shown(drafts: &Drafts, question: &Question) -> usize {
-        shown_question(question, drafts.questions.get(&question.pending))
+        shown_question(question, &drafts.question(question))
     }
 
     #[test]
@@ -6000,7 +6591,7 @@ mod tests {
         pick_by_number(&state, &mut drafts, agent(), item, 1);
         assert_eq!(shown(&drafts, &question), 2);
 
-        let answers = question_answers(&question, drafts.questions.get(&question.pending));
+        let answers = question_answers(&question, &drafts.question(&question));
         let picked: Vec<Vec<String>> = answers
             .unwrap()
             .into_iter()
@@ -6046,6 +6637,231 @@ mod tests {
     }
 
     #[test]
+    fn an_optional_question_can_be_left_empty() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut drafts = Drafts::default();
+        let mut question = three_questions();
+        question.questions[0].requirement = Requirement::Optional;
+        question.questions[2].requirement = Requirement::Optional;
+        let item = with_question(&mut state, question.clone());
+        let enter = |drafts: &mut Drafts| {
+            let sent = enter_on_question(&state, drafts, agent(), item);
+            (
+                sent.map(|requests| requests.len()),
+                shown(drafts, &question),
+            )
+        };
+
+        assert_eq!(enter(&mut drafts), (Some(0), 1), "past the empty one");
+        assert_eq!(enter(&mut drafts), (Some(0), 2));
+        assert_eq!(enter(&mut drafts), (Some(0), 1), "back to the required one");
+        pick_option(&mut drafts, &question, 1, 0);
+        assert_eq!(enter(&mut drafts), (Some(1), 2), "the first stays empty");
+
+        let answers = question_answers(&question, &drafts.question(&question));
+        let empty: Vec<bool> = answers
+            .unwrap()
+            .iter()
+            .map(QuestionAnswer::is_empty)
+            .collect();
+        assert_eq!(empty, [true, false, true]);
+    }
+
+    #[test]
+    fn a_card_starts_with_what_its_program_proposes_and_sends_it() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let drafts = Drafts::default();
+        let proposed = |selected: &[&str], other: Option<&str>| QuestionAnswer {
+            selected: selected.iter().map(|&label| label.to_owned()).collect(),
+            other: other.map(str::to_owned),
+        };
+        let mut question = three_questions();
+        question.questions[0].default_answer = Some(proposed(&["Rewrite"], None));
+        question.questions[1].default_answer = Some(proposed(&[], Some("Ask the owner")));
+        question.questions[2].default_answer = Some(proposed(&["Keep", "Drop"], Some("Later")));
+        let item = with_question(&mut state, question.clone());
+
+        let pressed = submit_question(&state, &drafts, agent(), item);
+
+        let answer = Answer::Question {
+            answers: vec![
+                proposed(&["Rewrite"], None),
+                proposed(&[], Some("Ask the owner")),
+                proposed(&["Keep", "Drop"], Some("Later")),
+            ],
+        };
+        assert!(matches!(
+            pressed.as_slice(),
+            [Outgoing { request: Request::AgentAnswer(params), .. }]
+                if params.answer == answer
+        ));
+    }
+
+    /// Three questions, each with an answer its program proposes.
+    fn three_proposals() -> Question {
+        let mut question = three_questions();
+        for asked in &mut question.questions {
+            asked.default_answer = Some(QuestionAnswer {
+                selected: vec!["Rewrite".to_owned()],
+                other: None,
+            });
+        }
+        question
+    }
+
+    #[test]
+    fn enter_shows_every_question_before_it_sends_proposed_answers() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let question = three_proposals();
+        let item = with_question(&mut state, question.clone());
+        let enter = |drafts: &mut Drafts| {
+            let sent = enter_on_question(&state, drafts, agent(), item);
+            (
+                sent.map(|requests| requests.len()),
+                shown(drafts, &question),
+            )
+        };
+
+        let mut in_order = Drafts::default();
+        assert_eq!(enter(&mut in_order), (Some(0), 1));
+        assert_eq!(enter(&mut in_order), (Some(0), 2));
+        show_question(&mut in_order, &question, 0);
+        assert_eq!(enter(&mut in_order), (Some(1), 0), "all were shown");
+
+        let mut from_the_last = Drafts::default();
+        show_question(&mut from_the_last, &question, 2);
+        assert_eq!(enter(&mut from_the_last), (Some(0), 1), "round the end");
+        assert_eq!(enter(&mut from_the_last), (Some(1), 1));
+    }
+
+    #[test]
+    fn the_first_pick_of_a_proposed_option_keeps_it_and_moves_on() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut drafts = Drafts::default();
+        let question = three_proposals();
+        let item = with_question(&mut state, question.clone());
+        let picks = |drafts: &Drafts, asked: usize| drafts.question(&question).picks[asked].clone();
+
+        pick_by_number(&state, &mut drafts, agent(), item, 2);
+        assert_eq!(picks(&drafts, 0), BTreeSet::from([1]));
+        assert_eq!(shown(&drafts, &question), 1);
+        pick_option(&mut drafts, &question, 0, 1);
+        assert_eq!(picks(&drafts, 0), BTreeSet::new(), "the second clears it");
+
+        pick_option(&mut drafts, &question, 1, 0);
+        pick_option(&mut drafts, &question, 1, 1);
+        pick_option(&mut drafts, &question, 1, 1);
+        assert_eq!(picks(&drafts, 1), BTreeSet::new(), "picked by the user");
+
+        pick_option(&mut drafts, &question, 2, 1);
+        assert_eq!(picks(&drafts, 2), BTreeSet::new(), "any choice toggles");
+    }
+
+    #[test]
+    fn next_goes_past_answered_questions_and_else_to_the_one_after() {
+        let mut drafts = Drafts::default();
+        let mut question = three_proposals();
+        let next = |drafts: &Drafts, question: &Question| {
+            next_question(question, &drafts.question(question))
+        };
+
+        assert_eq!(next(&drafts, &question), Some(1), "all have an answer");
+        show_question(&mut drafts, &question, 2);
+        assert_eq!(next(&drafts, &question), None);
+
+        question.pending = PendingId::new("request-8".to_owned());
+        question.questions[2].default_answer = None;
+        assert_eq!(next(&drafts, &question), Some(2));
+    }
+
+    #[test]
+    fn what_the_user_changes_leaves_the_other_defaults() {
+        let mut drafts = Drafts::default();
+        let mut question = three_questions();
+        for asked in &mut question.questions {
+            asked.requirement = Requirement::Optional;
+            asked.default_answer = Some(QuestionAnswer {
+                selected: vec!["Keep".to_owned()],
+                other: None,
+            });
+        }
+
+        pick_option(&mut drafts, &question, 0, 0);
+        pick_option(&mut drafts, &question, 0, 0);
+        set_other_answer(&mut drafts, &question, 1, "Ask the owner".to_owned());
+
+        let answers = question_answers(&question, &drafts.question(&question)).unwrap();
+        let given: Vec<(&[String], Option<&str>)> = answers
+            .iter()
+            .map(|answer| (answer.selected.as_slice(), answer.other.as_deref()))
+            .collect();
+        assert_eq!(
+            given,
+            [
+                (&[][..], None),
+                (&[][..], Some("Ask the owner")),
+                (&["Keep".to_owned()][..], None),
+            ]
+        );
+    }
+
+    /// A daemon can propose what the card has no place for.
+    #[test]
+    fn a_proposal_the_question_does_not_take_is_left_out() {
+        let mut question = question(Selection::Single);
+        question.questions[0].free_text = FreeText::Refused;
+        question.questions[0].default_answer = Some(QuestionAnswer {
+            selected: vec!["Burn".to_owned()],
+            other: Some("Ask the owner".to_owned()),
+        });
+        let mut both = question.clone();
+        both.questions[0].default_answer = Some(QuestionAnswer {
+            selected: vec!["Drop".to_owned(), "Keep".to_owned()],
+            other: None,
+        });
+
+        let none = QuestionDraft::untouched(&question);
+        let one = QuestionDraft::untouched(&both);
+
+        assert!(!none.has_answer(0));
+        assert_eq!(one.picks, [BTreeSet::from([0])]);
+    }
+
+    /// Enter in an empty message would answer the agent without a word from the user.
+    #[test]
+    fn enter_sends_no_card_without_an_answer() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut drafts = Drafts::default();
+        let mut question = question(Selection::Single);
+        question.questions[0].requirement = Requirement::Optional;
+        let item = with_question(&mut state, question);
+
+        let entered = enter_on_question(&state, &mut drafts, agent(), item);
+        let pressed = submit_question(&state, &drafts, agent(), item);
+
+        assert_eq!(entered, None);
+        assert_eq!(pressed.len(), 1);
+    }
+
+    #[test]
+    fn only_a_question_that_offers_it_can_be_declined() {
+        let mut state = state(AgentStatus::NeedsYou);
+        let mut offered = question(Selection::Single);
+        offered.decline = Decline::Offered;
+        let asked = with_question(&mut state, question(Selection::Single));
+        let refused = decline_question(&state, agent(), asked);
+        let asked = with_question(&mut state, offered);
+        let declined = decline_question(&state, agent(), asked);
+
+        assert!(refused.is_empty());
+        assert!(matches!(
+            declined.as_slice(),
+            [Outgoing { request: Request::AgentAnswer(params), .. }]
+                if params.answer == Answer::Decline
+        ));
+    }
+
+    #[test]
     fn left_and_right_move_between_questions_and_stop_at_the_ends() {
         let mut state = state(AgentStatus::NeedsYou);
         let mut drafts = Drafts::default();
@@ -6067,7 +6883,7 @@ mod tests {
         let mut drafts = Drafts::default();
         let question = question(Selection::Single);
         let sent = |drafts: &Drafts| {
-            question_answers(&question, drafts.questions.get(&question.pending))
+            question_answers(&question, &drafts.question(&question))
                 .and_then(|answers| answers.into_iter().next())
         };
 
@@ -6702,6 +7518,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Edit".to_owned(),
                 summary: "src/cart.rs".to_owned(),
+                kind: None,
                 input: serde_json::Value::Null,
                 status: ToolCallStatus::Done,
                 output: None,
@@ -7000,6 +7817,131 @@ mod tests {
         );
     }
 
+    /// The agent wrote `flake.nix`, then moved it into `hosts/nixos/`.
+    fn with_changed_flake(state: &mut AppState) {
+        state.agents.get_mut(&agent()).unwrap().details = Loadable::Loaded(AgentDetails {
+            changed_files: vec![ChangedFile {
+                path: PathBuf::from("/work/project-1/flake.nix"),
+                lines_added: 16,
+                lines_removed: 0,
+            }],
+            ..AgentDetails::default()
+        });
+    }
+
+    fn read_origins(state: &mut AppState) -> Vec<(PathBuf, PathOrigin)> {
+        let requests = needed_requests(state).into_iter();
+        let reads = requests.filter_map(|outgoing| match outgoing.request {
+            Request::AgentReadFile(params) => Some((params.path, params.origin)),
+            _ => None,
+        });
+        reads.collect()
+    }
+
+    #[test]
+    fn a_changed_file_found_elsewhere_shows_where_it_may_have_moved() {
+        let mut state = state(AgentStatus::Idle);
+        state.ui.selected = Some(agent());
+        with_changed_flake(&mut state);
+
+        open_file(&mut state, agent(), PathBuf::from("flake.nix"), None);
+        let changed = read_origins(&mut state);
+        let found = ResponseBody::File {
+            path: Some(PathBuf::from("/work/project-1/hosts/nixos/flake.nix")),
+            text: "{ }\n".to_owned(),
+            edits: Some(Vec::new()),
+            ignored: false,
+        };
+        read_answer(&mut state, "flake.nix", Ok(found));
+        let view = state.ui.file_view(agent()).unwrap();
+        assert_eq!(view.path, Path::new("hosts/nixos/flake.nix"));
+        assert_eq!(view.moved_from(), Some(Path::new("flake.nix")));
+
+        open_file(&mut state, agent(), PathBuf::from("README.md"), None);
+        let named = read_origins(&mut state);
+
+        assert_eq!(changed, [(PathBuf::from("flake.nix"), PathOrigin::Changed)]);
+        assert_eq!(named, [(PathBuf::from("README.md"), PathOrigin::Text)]);
+        assert_eq!(state.ui.file_view(agent()).unwrap().moved_from(), None);
+    }
+
+    #[test]
+    fn a_pick_among_the_namesakes_of_a_changed_file_shows_where_it_may_have_moved() {
+        let mut state = state(AgentStatus::Idle);
+        with_changed_flake(&mut state);
+        let mut pick = |name: &str, choice: &str| {
+            open_file(&mut state, agent(), PathBuf::from(name), None);
+            pick_file(
+                &mut state,
+                agent(),
+                Path::new(name),
+                PathBuf::from(choice),
+                None,
+            );
+            let view = state.ui.file_view(agent()).unwrap();
+            view.moved_from().map(Path::to_owned)
+        };
+
+        let changed = pick("flake.nix", "/work/project-1/hosts/nixos/flake.nix");
+        let named = pick("widget.ts", "/work/project-1/src/a/widget.ts");
+
+        assert_eq!(changed, Some(PathBuf::from("flake.nix")));
+        assert_eq!(named, None);
+    }
+
+    /// A tab kept from before a restart reads its file before the details say the agent changed
+    /// it: the lookup goes by name, whichever of the two answers comes first.
+    #[test]
+    fn a_changed_file_looked_up_by_name_before_the_details_came_is_asked_again() {
+        let matches = ResponseBody::FileMatches {
+            matches: vec![
+                PathBuf::from("/work/project-1/hosts/nixos/flake.nix"),
+                PathBuf::from("/work/project-1_review/flake.nix"),
+            ],
+        };
+        let mut asked = Vec::new();
+        for details_first in [false, true] {
+            let mut state = state(AgentStatus::Idle);
+            open_file(&mut state, agent(), PathBuf::from("flake.nix"), None);
+            let by_name = read_origins(&mut state);
+            if details_first {
+                with_changed_flake(&mut state);
+            }
+            read_answer(&mut state, "flake.nix", Ok(matches.clone()));
+            with_changed_flake(&mut state);
+            asked.push((by_name, read_origins(&mut state)));
+        }
+
+        let by_name = vec![(PathBuf::from("flake.nix"), PathOrigin::Text)];
+        let changed = vec![(PathBuf::from("flake.nix"), PathOrigin::Changed)];
+        assert_eq!(
+            asked,
+            [(by_name.clone(), changed.clone()), (by_name, changed)]
+        );
+    }
+
+    /// A name looked up before the details came finds one file elsewhere: nothing says that is
+    /// where the agent may have moved it, as the lookup went through more than its checkout.
+    #[test]
+    fn a_file_found_by_name_is_not_shown_as_where_a_changed_file_moved() {
+        let mut state = state(AgentStatus::Idle);
+        open_file(&mut state, agent(), PathBuf::from("flake.nix"), None);
+        read_origins(&mut state);
+        with_changed_flake(&mut state);
+        let found = ResponseBody::File {
+            path: Some(PathBuf::from("/work/project-1_review/flake.nix")),
+            text: "{ }\n".to_owned(),
+            edits: Some(Vec::new()),
+            ignored: false,
+        };
+
+        read_answer(&mut state, "flake.nix", Ok(found));
+
+        let view = state.ui.file_view(agent()).unwrap();
+        assert_eq!(view.path, Path::new("/work/project-1_review/flake.nix"));
+        assert_eq!(view.moved_from(), None);
+    }
+
     #[test]
     fn a_move_shows_at_once_and_sends_the_request() {
         let mut state = ordered();
@@ -7122,7 +8064,7 @@ mod tests {
     fn undo_on_a_server_leaves_this_computers_agent_with_the_session_alone() {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
-        let session = ClaudeSessionId::new("shared".to_owned());
+        let session = SessionId::new("shared".to_owned());
         let local = AgentId::new(1);
         let closed = devbox.app_agent(AgentId::new(2));
         for agent in [local, closed] {
@@ -7452,7 +8394,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_agent_starts_on_the_machine_picked_with_its_default_account() {
+    fn a_new_agent_starts_on_the_machine_picked_with_its_default_profile() {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
@@ -7479,7 +8421,7 @@ mod tests {
             panic!("expected a start, got {started:?}");
         };
         assert_eq!(*to, devbox);
-        assert_eq!(params.account, AccountId::DEFAULT);
+        assert_eq!(params.profile, ProfileId::DEFAULT);
     }
 
     #[test]
@@ -7487,11 +8429,13 @@ mod tests {
         let (mut state, devbox) = two_machines();
         let mut drafts = Drafts::default();
         if let Some(known) = state.machines.get_mut(devbox) {
-            known.accounts = vec![Account {
-                id: AccountId::DEFAULT,
+            known.profiles = vec![Profile {
+                id: ProfileId::DEFAULT,
                 name: "Default".to_owned(),
                 folder: PathBuf::from("/home/dev/.claude"),
                 credentials: CredentialSource::SignIn,
+                harness: HarnessKind::ClaudeCode,
+                program: None,
             }];
             known.sign_ins.checked_at = Some(SystemTime::UNIX_EPOCH);
         }
@@ -7503,7 +8447,7 @@ mod tests {
         assert!(
             asked
                 .iter()
-                .any(|outgoing| outgoing.request == Request::AccountsList && outgoing.to == devbox),
+                .any(|outgoing| outgoing.request == Request::ProfilesList && outgoing.to == devbox),
             "{asked:?}"
         );
     }
@@ -7560,8 +8504,8 @@ mod tests {
             serial: 1,
             agent: remote,
             title: "Release notes".to_owned(),
-            session: Some(ClaudeSessionId::new("session-9".to_owned())),
-            account: AccountId::DEFAULT,
+            session: Some(SessionId::new("session-9".to_owned())),
+            profile: ProfileId::DEFAULT,
             before: None,
             project: None,
         });
@@ -7799,6 +8743,54 @@ mod tests {
         assert!(second.is_empty());
     }
 
+    /// The daemon takes only an absolute folder: a relative one stays in the field, and the page
+    /// says why, rather than the daemon's refusal arriving as a note.
+    #[test]
+    fn start_agent_keeps_a_relative_folder_in_the_field() {
+        let mut state = state(AgentStatus::Idle);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+
+        let cases = [
+            ("~sam", folder_field::WHOLE_PATH),
+            ("work/shop", folder_field::WHOLE_PATH),
+            ("~", folder_field::HOME_UNKNOWN),
+        ];
+        for (relative, error) in cases {
+            drafts.folder_mut(FieldOwner::NewAgent).text = relative.to_owned();
+
+            let started = start_agent(&mut state, &drafts);
+
+            assert!(started.is_empty(), "{relative}: {started:?}");
+            let form = state.ui.pages.new_agent().expect("the page is open");
+            assert_eq!(form.error.as_deref(), Some(error), "{relative}");
+            assert!(!form.starting, "{relative}");
+            assert_eq!(drafts.folder(FieldOwner::NewAgent), relative);
+        }
+    }
+
+    #[test]
+    fn start_agent_expands_the_home_folder() {
+        let mut state = state(AgentStatus::Idle);
+        the_machine_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        drafts.folder_mut(FieldOwner::NewAgent).text = "~/shop".to_owned();
+
+        let started = start_agent(&mut state, &drafts);
+
+        let [
+            Outgoing {
+                request: Request::AgentStart(params),
+                ..
+            },
+        ] = started.as_slice()
+        else {
+            panic!("expected a start, got {started:?}");
+        };
+        assert_eq!(params.folder, PathBuf::from("/home/dev/shop"));
+    }
+
     /// A first message of images alone still goes, as the composer's would.
     #[test]
     fn the_first_message_carries_its_images() {
@@ -7872,6 +8864,166 @@ mod tests {
                 Some(PermissionMode::Default)
             )
         );
+    }
+
+    /// A Codex agent of the profile Side selected, beside the Claude Code profile Main.
+    fn with_codex_agent() -> AppState {
+        let mut codex = summary(1, AgentStatus::Idle);
+        codex.harness = HarnessKind::Codex;
+        codex.profile = ProfileId::new(1);
+        codex.model = Some("gpt-example".to_owned());
+        codex.effort = Some(Effort::Ultra);
+        codex.mode = PermissionMode::Auto;
+        codex.session = Some(SessionId::new("thread-1".to_owned()));
+        let mut state = state_with(vec![codex]);
+        let known = the_machine_mut(&mut state);
+        known.connection = ConnectionState::Connected;
+        known.profiles = vec![
+            profile_of(HarnessKind::ClaudeCode, 0, "Main"),
+            profile_of(HarnessKind::Codex, 1, "Side"),
+        ];
+        state.ui.selected = Some(AgentId::new(1));
+        state
+    }
+
+    fn form_choices(state: &AppState) -> (Option<String>, Option<Effort>, Option<PermissionMode>) {
+        match state.ui.pages.new_agent() {
+            Some(form) => (form.model.clone(), form.effort, form.mode),
+            None => panic!("expected the new agent page"),
+        }
+    }
+
+    /// A Codex agent on "opus" fails its first turn, and Claude Code refuses "ultra". Codex has no
+    /// plan mode.
+    #[test]
+    fn the_new_agent_form_gives_each_harness_choices_it_takes() {
+        let mut state = with_codex_agent();
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let copied = form_choices(&state);
+
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::DEFAULT);
+        let claude = form_choices(&state);
+        with_new_agent_form(&mut state, |form| {
+            form.effort = Some(Effort::Max);
+            form.mode = Some(PermissionMode::Plan);
+        });
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::DEFAULT);
+        let same = form_choices(&state);
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::new(1));
+        let codex = form_choices(&state);
+
+        let auto = Some(PermissionMode::Auto);
+        let opus = Some("opus".to_owned());
+        let model = Some("gpt-example".to_owned());
+        assert_eq!(copied, (model, Some(Effort::Ultra), auto));
+        assert_eq!(claude, (opus.clone(), None, auto));
+        assert_eq!(same, (opus, Some(Effort::Max), Some(PermissionMode::Plan)));
+        assert_eq!(codex, (None, None, Some(PermissionMode::Default)));
+    }
+
+    /// Two logins to Codex may have other models, and a model may lack a level another has.
+    #[test]
+    fn the_new_agent_form_keeps_a_model_only_for_a_profile_that_has_it() {
+        let mut state = model_menu::tests::listed_state();
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.effort = Some(Effort::Ultra);
+            entry.summary.effort_source = EffortSource::Chosen;
+        }
+        let lab = profile_of(HarnessKind::Codex, 2, "Lab");
+        the_machine_mut(&mut state).profiles.push(lab);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+        let copied = form_choices(&state);
+
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::new(1));
+        let same = form_choices(&state);
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, ProfileId::new(2));
+        let other = form_choices(&state);
+
+        let mode = Some(PermissionMode::Default);
+        let large = Some("model-large".to_owned());
+        assert_eq!(copied, (large, Some(Effort::Ultra), mode));
+        assert_eq!(same, copied);
+        assert_eq!(other, (None, None, mode));
+    }
+
+    #[test]
+    fn a_machine_whose_profile_has_another_harness_takes_its_own_choices() {
+        let mut state = with_codex_agent();
+        let devbox = MachineId::new(1);
+        let mut known = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        known.connection = ConnectionState::Connected;
+        known.profiles = vec![profile_of(HarnessKind::ClaudeCode, 0, "Main")];
+        state.machines.insert(devbox, known);
+        let mut drafts = Drafts::default();
+        open_new_agent(&mut state, &mut drafts);
+
+        pick_new_agent_machine(&mut state, &mut drafts, devbox);
+
+        assert_eq!(
+            form_choices(&state),
+            (Some("opus".to_owned()), None, Some(PermissionMode::Auto))
+        );
+    }
+
+    /// An older daemon lists no past session of Codex, so nothing brings the conversation back.
+    #[test]
+    fn closing_an_agent_that_cannot_come_back_asks_first_and_offers_no_undo() {
+        let mut state = with_codex_agent();
+        let mut drafts = Drafts::default();
+        the_machine_mut(&mut state).harnesses = vec![HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: vec![Capability::PlanUsage],
+        }];
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.turns = 3;
+        }
+
+        let asked = request_close(&mut state, &mut drafts, AgentId::new(1));
+        let dialog = state.ui.dialog.clone();
+        close_agent(&mut state, &mut drafts, AgentId::new(1));
+
+        assert!(asked.is_empty());
+        assert_eq!(dialog, Some(Dialog::CloseAgent(AgentId::new(1))));
+        assert_eq!(state.ui.closed.map(|closed| closed.session), Some(None));
+    }
+
+    #[test]
+    fn a_harness_with_past_sessions_and_an_agent_without_a_turn_close_at_once() {
+        let mut past_sessions = with_codex_agent();
+        the_machine_mut(&mut past_sessions).harnesses = vec![HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: vec![Capability::PastSessions],
+        }];
+        if let Some(entry) = past_sessions.agents.get_mut(&AgentId::new(1)) {
+            entry.summary.turns = 3;
+        }
+        let mut no_turn = with_codex_agent();
+        the_machine_mut(&mut no_turn).harnesses = vec![HarnessInfo {
+            kind: HarnessKind::Codex,
+            capabilities: Vec::new(),
+        }];
+
+        for state in [&mut past_sessions, &mut no_turn] {
+            let requests = request_close(state, &mut Drafts::default(), AgentId::new(1));
+
+            assert_eq!(sent_close(&requests), Some(AgentId::new(1)));
+        }
+        let undo = past_sessions.ui.closed.and_then(|closed| closed.session);
+        assert_eq!(undo, Some(SessionId::new("thread-1".to_owned())));
+    }
+
+    /// Codex tells its context by itself, and refuses the request with an error.
+    #[test]
+    fn the_usage_card_of_a_codex_agent_asks_nothing() {
+        let mut state = with_codex_agent();
+
+        let requests = toggle_usage(&mut state, AgentId::new(1));
+
+        assert!(requests.is_empty(), "{requests:?}");
+        assert_eq!(state.ui.popover, Some(Popover::Usage));
+        assert!(!state.agents[&AgentId::new(1)].context_loading);
     }
 
     #[test]
@@ -7959,19 +9111,19 @@ mod tests {
     }
 
     #[test]
-    fn the_start_tab_beside_accounts_focuses_the_field_its_folder_calls_for() {
+    fn the_start_tab_beside_profiles_focuses_the_field_its_folder_calls_for() {
         let mut state = state_with(Vec::new());
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
         let before = start_focus(&drafts);
         drafts.folder_mut(FieldOwner::NewAgent).text = "/work/calc".to_owned();
 
-        accounts::open_accounts(&mut state, None);
-        let both_open = state.ui.pages.new_agent().is_some() && state.ui.pages.accounts().is_some();
-        pages::close(&mut state, PageKey::Accounts);
+        profiles::open_profiles(&mut state, None);
+        let both_open = state.ui.pages.new_agent().is_some() && state.ui.pages.profiles().is_some();
+        pages::close(&mut state, PageKey::Profiles);
 
         assert_eq!(before, StartField::Folder);
-        assert!(both_open, "the new agent page stays open beside Accounts");
+        assert!(both_open, "the new agent page stays open beside Profiles");
         assert!(state.ui.pages.new_agent().is_some());
         assert_eq!(start_focus(&drafts), StartField::Message);
     }
@@ -8030,20 +9182,20 @@ mod tests {
 
     fn past_session(id: &str, title: &str, folder: &str, minutes_ago: u64) -> PastSession {
         PastSession {
-            id: ClaudeSessionId::new(id.to_owned()),
+            id: SessionId::new(id.to_owned()),
             title: title.to_owned(),
             folder: PathBuf::from(folder),
             last_activity: Timestamp::from_unix_millis(10_000_000 - minutes_ago * 60_000),
             turns: 4,
             first_prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }
     }
 
     #[test]
     fn a_session_only_a_fork_names_is_one_to_resume() {
         let mut fork = summary(1, AgentStatus::Idle);
-        fork.session = Some(ClaudeSessionId::new("lexer".to_owned()));
+        fork.session = Some(SessionId::new("lexer".to_owned()));
         fork.session_use = SessionUse::Fork;
         let mut state = state_with(vec![fork]);
         the_machine_mut(&mut state).sessions = Loadable::Loaded(vec![past_session(
@@ -8064,7 +9216,7 @@ mod tests {
     #[test]
     fn the_session_search_filters_by_title_and_folder_and_resumes_the_highlighted_one() {
         let mut running = summary(1, AgentStatus::Idle);
-        running.session = Some(ClaudeSessionId::new("running".to_owned()));
+        running.session = Some(SessionId::new("running".to_owned()));
         let mut state = state_with(vec![running]);
         let mut drafts = Drafts::default();
         open_new_agent(&mut state, &mut drafts);
@@ -8094,8 +9246,8 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new("lexer".to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new("lexer".to_owned()),
+                profile: ProfileId::DEFAULT,
             }))
         );
         session_query(&mut drafts, "nothing like it".to_owned(), Instant::now());
@@ -8128,8 +9280,8 @@ mod tests {
         assert_eq!(
             requests.first().map(|outgoing| &outgoing.request),
             Some(&Request::SessionsResume(SessionResumeParams {
-                session: ClaudeSessionId::new("lexer".to_owned()),
-                account: AccountId::DEFAULT,
+                session: SessionId::new("lexer".to_owned()),
+                profile: ProfileId::DEFAULT,
             }))
         );
     }
@@ -8239,5 +9391,50 @@ mod tests {
         ));
         assert_eq!(state.ui.dialog, None);
         assert_eq!(state.prefs.chat.esc_stop, EscStop::AtOnce);
+    }
+
+    /// The program's own menus hold its settings: a row here would say that it has none.
+    #[test]
+    fn the_menu_of_an_acp_agent_has_no_row_for_the_settings_of_the_app() {
+        let mut state = acp_state("opencode acp", vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let mut drafts = Drafts::default();
+
+        open_menu(&mut state, &mut drafts, "");
+        let entries = open_palette_entries(&state, &drafts, agent());
+
+        assert!(entries.contains(&PaletteEntry::Action(MenuAction::Rename)));
+        for setting in [MenuAction::Model, MenuAction::Effort, MenuAction::Mode] {
+            assert!(
+                !entries.contains(&PaletteEntry::Action(setting)),
+                "{setting:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_export_names_the_program_of_an_acp_agent() {
+        let mut state = acp_state("opencode acp", vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        let answer = TranscriptItem {
+            id: ItemId::new(1),
+            parent: None,
+            body: ItemBody::AssistantText {
+                markdown: "Done.".to_owned(),
+                sent_at: None,
+            },
+        };
+        state
+            .agents
+            .get_mut(&agent())
+            .unwrap()
+            .transcript
+            .append(answer);
+
+        let entry = MenuPick::Action(MenuAction::ExportConversation);
+        let picked = pick_entry(&mut state, &mut drafts, agent(), entry);
+
+        let copied = "# Agent 1\n\n## opencode\n\nDone.\n".to_owned();
+        assert_eq!(picked.window, Some(WindowAction::Copy(copied)));
     }
 }

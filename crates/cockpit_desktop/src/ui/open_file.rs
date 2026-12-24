@@ -8,7 +8,8 @@ use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::state::actions::Direction;
-use cockpit_app::state::open_file::{self, NameSearch, Row, Take};
+use cockpit_app::state::file_names::ShortPath;
+use cockpit_app::state::open_file::{self, NameSearch, Row, Take, UP_ROW};
 use cockpit_app::state::{FileSearch, Loadable, OpenFileView};
 use cockpit_protocol::{Completeness, DirEntry, EntryKind, EntryLink};
 use dioxus::prelude::*;
@@ -16,11 +17,8 @@ use dioxus::prelude::*;
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList, OPEN_FILE_FIELD_ID};
 use crate::connection::Cockpit;
 use crate::ui::dialogs::{PointerMoves, use_pointer_moves};
-use crate::ui::file_view::{ShortPath, short_path};
+use crate::ui::file_view::short_path;
 use crate::ui::icons::{Icon, IconKind};
-
-/// The row of the folder above, and its key.
-pub const UP_ROW: &str = "..";
 
 /// How long typing pauses before a bare name is searched for in the project.
 const SEARCH_PAUSE: Duration = Duration::from_millis(300);

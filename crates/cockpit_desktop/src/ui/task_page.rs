@@ -3,12 +3,15 @@
 //! in one grid. Runs lists its last runs. The prompt is the shared prompt box, and the pickers are
 //! the new agent page's.
 
+use std::rc::Rc;
+
 use cockpit_app::format;
-use cockpit_app::state::accounts;
-use cockpit_app::state::claude_defaults::{Lookup, PageDefaults};
+use cockpit_app::state::claude_defaults::PageDefaults;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::pages::{self, PageKey};
+use cockpit_app::state::profiles;
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::task_runs::{self, HeadStatus, RunNowDialog, RunRowOutcome, TaskHead};
 use cockpit_app::state::tasks::{
@@ -24,12 +27,12 @@ use strum::VariantArray;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS};
 use crate::connection::{Clock, Cockpit};
-use crate::ui::accounts::AccountPicker;
 use crate::ui::dialogs::use_pointer_moves;
-use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
+use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
 use crate::ui::presence::Presence;
+use crate::ui::profiles::ProfilePicker;
 use crate::ui::prompt_box::{PromptBox, PromptTarget, SubmitKey, prompt_field_id};
 use crate::ui::prompt_menus::{ModePick, ModelPick};
 use crate::ui::search_field::{KeptRows, Marked, SearchField};
@@ -65,19 +68,23 @@ pub fn TaskPage(form: TaskForm) -> Element {
     } else {
         "New scheduled task"
     };
-    let (machines, account, machine_name, preview, choices, head) = {
+    let (machines, profile, machine_name, preview, choices, head, menu) = {
         let state = cockpit.state.read();
-        let account = accounts::shows_labels(&state, form.machine)
-            .then(|| tasks::form_account(&state, &form));
+        let profile = profiles::shows_labels(&state, form.machine)
+            .then(|| tasks::form_profile(&state, &form));
         (
             tasks::machine_options(&state, &form),
-            account,
+            profile,
             MachineName::of(&state, form.machine),
             tasks::preview(&state, &form, now()),
             tasks::agent_choices(&state, form.machine),
             task_runs::head(&state, &form),
+            ModelMenu::of(&state, form.machine, form.profile),
         )
     };
+    let harness = menu.product.harness();
+    let defaults = PageDefaults::of_menu(&menu, form.model.as_deref());
+    let machine = form.machine;
     let picked = form
         .agent
         .and_then(|agent| choices.iter().find(|choice| choice.agent == agent).cloned());
@@ -87,17 +94,20 @@ pub fn TaskPage(form: TaskForm) -> Element {
         format!("If {} was off", machine_name.name)
     };
     let where_label = if machines.is_empty() {
-        "Account"
+        "Profile"
     } else {
         "Machine"
     };
     // Hooks keep the menus' handlers: a callback made in each render, as the clock ticks, stays
     // allocated until the page closes.
     let toggle_model = use_callback(move |()| {
-        cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Model));
+        cockpit.update(|state| {
+            model_menu::opened(state, machine);
+            tasks::toggle_menu(state, tab, TaskMenu::Model);
+        });
     });
     let pick_model = use_callback(move |model| {
-        cockpit.update(|state| tasks::with_form(state, tab, |form| form.model = model));
+        cockpit.update(|state| tasks::pick_model(state, tab, model));
     });
     let pick_effort = use_callback(move |effort| {
         cockpit.update(|state| tasks::with_form(state, tab, |form| form.effort = effort));
@@ -120,6 +130,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
         if stop_dictation_first(voice, |to| to == dictated) {
             return;
         }
+        show_resolved(cockpit, FieldOwner::Task(tab));
         cockpit.change_with_drafts(|state, drafts| {
             tasks::save(state, drafts, tab, then, now())
                 .into_iter()
@@ -148,8 +159,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
         div {
             class: "page-form task-form",
             aria_label: heading,
-            onclick: move |event| {
-                event.stop_propagation();
+            onclick: move |_| {
                 if menu_open {
                     cockpit.update(|state| tasks::with_form(state, tab, |form| form.menu = None));
                 }
@@ -182,15 +192,17 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                     numbered_after: usize::try_from(unloaded_images(&form.images)).unwrap_or_default(),
                                     head: rsx! { TaskImages { images: form.images.clone(), tab } },
                                     model: ModelPick::Form {
+                                        menu: Rc::new(menu),
                                         model: form.model.clone(),
                                         effort: form.effort,
-                                        defaults: PageDefaults { effort: Lookup::Nothing, model: None },
+                                        defaults,
                                         open: form.menu == Some(TaskMenu::Model),
                                         on_toggle: toggle_model,
                                         on_model: pick_model,
                                         on_effort: pick_effort,
                                     },
                                     mode: ModePick::Form {
+                                        harness,
                                         mode: form.mode,
                                         open: form.menu == Some(TaskMenu::Mode),
                                         on_toggle: toggle_mode,
@@ -215,7 +227,7 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                 })),
                             }
                             if form.place == Place::NewAgent {
-                                if !machines.is_empty() || account.is_some() {
+                                if !machines.is_empty() || profile.is_some() {
                                     span { class: "task-label", "{where_label}" }
                                     div { class: "task-line",
                                         if !machines.is_empty() {
@@ -228,15 +240,15 @@ pub fn TaskPage(form: TaskForm) -> Element {
                                                 on_pick: move |machine| cockpit.update(|state| tasks::pick_machine(state, tab, machine)),
                                             }
                                         }
-                                        if let Some(account) = account {
-                                            AccountPicker {
+                                        if let Some(profile) = profile {
+                                            ProfilePicker {
                                                 machine: form.machine,
-                                                account,
-                                                open: form.menu == Some(TaskMenu::Account),
-                                                title: "Account each run's agent runs with".to_owned(),
+                                                profile,
+                                                open: form.menu == Some(TaskMenu::Profile),
+                                                title: "The profile each run's agent runs with".to_owned(),
                                                 manage: false,
-                                                on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Account)),
-                                                on_pick: move |id| cockpit.update(|state| tasks::pick_account(state, tab, id)),
+                                                on_toggle: move |()| cockpit.update(|state| tasks::toggle_menu(state, tab, TaskMenu::Profile)),
+                                                on_pick: move |id| cockpit.update(|state| tasks::pick_profile(state, tab, id)),
                                             }
                                         }
                                     }
@@ -978,7 +990,7 @@ mod tests {
     /// must not move as the user types a time.
     #[test]
     fn the_when_line_keeps_the_height_of_two_lines() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
         let px = |selector: &str, property: &str| -> Option<f64> {
             let (_, rest) = STYLESHEET.split_once(&format!("\n{selector} {{"))?;
             let (body, _) = rest.split_once('}')?;

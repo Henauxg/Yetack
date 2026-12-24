@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use cockpit_app::format;
 use cockpit_app::state::prompt_box::PromptField;
 use cockpit_app::state::quotes::Opening;
-use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions, pages};
+use cockpit_app::state::{AgentEntry, AppState, Drafts, NewAgentTab, actions, cards, pages};
 use cockpit_protocol::{AgentId, AgentStatus, ItemId};
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +101,10 @@ impl CpuBecause {
     /// Why, as Settings' "Runs on" says it.
     pub fn sentence(&self) -> String {
         match self {
-            Self::NotBuilt => "This build has no GPU support.".to_owned(),
+            Self::NotBuilt => {
+                "This build has no GPU support. Build it with --features gpu, as just run-gpu does."
+                    .to_owned()
+            }
             Self::NoneFound => "No GPU found that can run it.".to_owned(),
             Self::LowMemory { gpu, free, needs } => format!(
                 "{gpu} has only {} free, and the model needs {}.",
@@ -492,7 +495,8 @@ fn answer_waits(state: &AppState, agent: AgentId, item: ItemId, asked: usize) ->
         .agents
         .get(&agent)
         .and_then(|entry| actions::waiting_question(entry, item))
-        .is_some_and(|question| asked < question.questions.len())
+        .and_then(|question| question.questions.get(asked))
+        .is_some_and(|asked| cards::text_field(asked).is_some())
 }
 
 /// What became of the field `to` names.
@@ -536,7 +540,7 @@ pub fn field_state(
 /// at the end of its text. A comment or an answer takes the text only while its field is open,
 /// and never sends anything: once closed, it leaves the text at the end of the message. A message
 /// under a dialog, or whose recording a dialog stopped, sends nothing either. The new agent
-/// page's first message keeps the text while the page shows its other tab or "Accounts". A
+/// page's first message keeps the text while the page shows its other tab or "Profiles". A
 /// field gone with its agent or its page takes nothing: the text can come in before the cancel.
 pub fn landing(
     finished: Finished,
@@ -935,8 +939,8 @@ mod tests {
     use cockpit_app::state::pages::{Page, PageKey};
     use cockpit_app::state::{Dialog, NewAgentForm, state_with, summary};
     use cockpit_protocol::{
-        AnswerState, AskedQuestion, ItemBody, PendingId, Question, QuestionOption, Selection,
-        TranscriptItem,
+        AnswerState, AskedQuestion, Decline, FreeText, ItemBody, PendingId, Question,
+        QuestionOption, Requirement, Selection, TranscriptItem,
     };
 
     use super::*;
@@ -976,11 +980,15 @@ mod tests {
                 description: String::new(),
             }],
             selection: Selection::Single,
+            requirement: Requirement::Required,
+            free_text: FreeText::Accepted,
+            default_answer: None,
         };
         let question = Question {
             pending: PendingId::new("request-9".to_owned()),
             questions: vec![asked("The fixtures?"), asked("The snapshots?")],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         };
         if let Some(entry) = state.agents.get_mut(&agent()) {
             entry.transcript.append(TranscriptItem {
@@ -1014,14 +1022,14 @@ mod tests {
     /// Opens the comment field for `agent` on a passage, and returns its opening.
     fn open_comment(drafts: &mut Drafts, agent: AgentId) -> Opening {
         use cockpit_app::state::Utf16Offset;
-        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor};
+        use cockpit_app::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
 
         let passage = Passage {
-            anchor: QuoteAnchor {
+            anchor: QuotePlace::Chat(QuoteAnchor {
                 item: ItemId::new(7),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "lexer".to_owned(),
             text: "lexer".to_owned(),
             code: false,
@@ -1277,6 +1285,29 @@ mod tests {
         assert_eq!(
             landing(finished(into_message), after, &state, &drafts, false),
             Some(Landing::MessageEnd(agent()))
+        );
+    }
+
+    #[test]
+    fn a_question_that_only_its_options_answer_takes_no_dictation() {
+        let (mut state, item) = asking();
+        let entry = state.agents.get_mut(&agent()).unwrap();
+        let mut changed = entry.transcript.get(item).cloned().unwrap();
+        let ItemBody::Question(question) = &mut changed.body else {
+            panic!("a question card");
+        };
+        question.questions[0].free_text = FreeText::Refused;
+        entry.transcript.change(changed);
+        let into = |asked| target(Field::Answer { item, asked }, &state, &Drafts::default());
+
+        assert_eq!(into(0), into_message());
+        assert_eq!(
+            into(1),
+            Some(Destination::Answer {
+                agent: agent(),
+                item,
+                asked: 1
+            })
         );
     }
 
@@ -1625,8 +1656,8 @@ mod tests {
     }
 
     #[test]
-    fn accounts_opened_from_the_new_agent_page_stop_its_dictation_and_keep_the_text() {
-        use cockpit_app::state::accounts;
+    fn profiles_opened_from_the_new_agent_page_stop_its_dictation_and_keep_the_text() {
+        use cockpit_app::state::profiles;
 
         let mut state = state_with(Vec::new());
         let drafts = Drafts::default();
@@ -1637,7 +1668,7 @@ mod tests {
             Instant::now(),
         );
 
-        accounts::open_accounts(&mut state, None);
+        profiles::open_profiles(&mut state, None);
 
         assert_eq!(
             voice.fields_changed(&state, &drafts, false),

@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::ids::{AccountId, AgentId, ClaudeSessionId, TaskId};
+use crate::harness::HarnessKind;
+use crate::ids::{AgentId, ProfileId, SessionId, TaskId};
 use crate::position::Position;
 use crate::repository::Repository;
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
@@ -19,7 +20,7 @@ use crate::usage::CostUsd;
 pub enum AgentStatus {
     /// From a prompt until the turn ends.
     Working,
-    /// An approval, a question or a plan waits for an answer, or the agent's account needs a
+    /// An approval, a question or a plan waits for an answer, or the agent's profile needs a
     /// sign-in.
     NeedsYou,
     /// The turn ended and nothing waits.
@@ -53,6 +54,10 @@ pub enum Effort {
     High,
     Xhigh,
     Max,
+    /// Codex only.
+    Ultra,
+    /// Codex only.
+    Persistent,
 }
 
 /// The task list's progress, shown as "3/5".
@@ -111,7 +116,7 @@ pub struct AgentSummary {
     #[serde(default)]
     pub turn_started_at: Option<Timestamp>,
     /// `None` until Claude Code reports its session.
-    pub session: Option<ClaudeSessionId>,
+    pub session: Option<SessionId>,
     /// Whether `session` is the agent's own, or the one a fork copies until its `claude` reports
     /// its own. `Own` when missing, as from a daemon that predates forks being told apart.
     #[serde(default)]
@@ -119,10 +124,14 @@ pub struct AgentSummary {
     /// Where the agent shows in the list. An event logged before positions existed reads 0.
     #[serde(default)]
     pub position: Position,
-    /// The account the agent's `claude` runs with. The default account when missing, as for an
-    /// agent from a daemon that predates accounts.
+    /// The profile the agent's `claude` runs with. The default profile when missing, as for an
+    /// agent from a daemon that predates profiles.
+    #[serde(default, alias = "account")]
+    pub profile: ProfileId,
+    /// The program the agent runs in, its profile's. Claude Code when missing, as in the event
+    /// logs of a daemon that predates harnesses.
     #[serde(default)]
-    pub account: AccountId,
+    pub harness: HarnessKind,
     /// `NotWaiting` when missing, so a summary saved without it still loads. Event logs of older
     /// daemons hold `waits_for_sign_in`, a `bool`, in its place.
     #[serde(
@@ -143,10 +152,20 @@ pub struct AgentSummary {
     /// a repository without a remote, and from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<Repository>,
-    /// The Claude Code version of the agent's latest `system/init` line. `None` until its
-    /// `claude` writes one, and from a daemon that predates it.
+    /// The version of its harness that the agent's process last reported. `None` until it reports
+    /// one, and from a daemon that predates it. `claude_code_version` in an older daemon's logs.
+    #[serde(
+        default,
+        alias = "claude_code_version",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub harness_version: Option<HarnessVersion>,
+    /// Whether the agent's program can fork a conversation, as it said when it last opened one.
+    /// Kept while the agent is stopped. `None` while the program has not said, from a daemon that
+    /// predates it, and for a Claude Code or a Codex agent, whose harness always can: a client
+    /// then offers the fork, and the daemon refuses one that cannot be made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_code_version: Option<ClaudeCodeVersion>,
+    pub fork_support: Option<ForkSupport>,
     /// When the soonest of the agent's scheduled prompts goes, for the sidebar, which has no
     /// details of the agents it does not show. `None` without one, and from a daemon that predates
     /// them.
@@ -158,12 +177,22 @@ pub struct AgentSummary {
     pub task: Option<TaskId>,
 }
 
-/// A Claude Code version as `claude` reports it, such as "2.1.319".
+impl AgentSummary {
+    /// Whether a restart of the agent's process would cut nothing short: it is idle, with no
+    /// background task. The daemon also refuses an agent that starts or moves, or that may hold a
+    /// scheduled job.
+    #[must_use]
+    pub fn can_restart(&self) -> bool {
+        self.status == AgentStatus::Idle && self.background_running == 0
+    }
+}
+
+/// A harness's version as its program reports it, such as "2.1.319" for Claude Code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ClaudeCodeVersion(String);
+pub struct HarnessVersion(String);
 
-impl ClaudeCodeVersion {
+impl HarnessVersion {
     #[must_use]
     pub fn new(raw: String) -> Self {
         Self(raw)
@@ -175,10 +204,19 @@ impl ClaudeCodeVersion {
     }
 }
 
-impl fmt::Display for ClaudeCodeVersion {
+impl fmt::Display for HarnessVersion {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
     }
+}
+
+/// Whether an agent's program can fork a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkSupport {
+    Supported,
+    /// The daemon refuses `agent.fork`.
+    Unsupported,
 }
 
 /// Where an agent's effort comes from.
@@ -190,23 +228,25 @@ pub enum EffortSource {
     /// A client gave it, at the start or with `agent.set_effort`.
     #[default]
     Chosen,
-    /// Claude Code applies it by itself, from its settings or the model's default. An agent in
+    /// The harness applies it by itself, from its settings or the model's default. An agent in
     /// another folder or on another model may not get it: a client that starts a new agent like
     /// this one leaves its effort out.
-    ClaudeCodeDefault,
+    /// `claude_code_default` in an older daemon's logs.
+    #[serde(alias = "claude_code_default")]
+    HarnessDefault,
 }
 
 impl FromStoredBool for EffortSource {
     fn from_stored_bool(is_default: bool) -> Self {
         if is_default {
-            Self::ClaudeCodeDefault
+            Self::HarnessDefault
         } else {
             Self::Chosen
         }
     }
 }
 
-/// Whether an agent waits for its account to sign in.
+/// Whether an agent waits for its profile to sign in.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, VariantArray,
 )]
@@ -214,8 +254,8 @@ impl FromStoredBool for EffortSource {
 pub enum SignInWait {
     #[default]
     NotWaiting,
-    /// The last turn found no valid login for the account, and the agent waits for you until you
-    /// send a message or the account signs in.
+    /// The last turn found no valid login for the profile, and the agent waits for you until you
+    /// send a message or the profile signs in.
     Waiting,
 }
 

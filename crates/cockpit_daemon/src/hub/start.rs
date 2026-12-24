@@ -8,28 +8,33 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use claude_protocol::ControlRequest;
+use acp_protocol::SessionId as AcpSessionId;
 use cockpit_protocol::{
-    AccountId, AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Prompt,
-    ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
+    AcpProgram, AgentId, ErrorBody, ErrorCode, ImportStartParams, MessageOrigin, Profile,
+    ProfileId, Prompt, ResponseBody, ScheduledPromptId, StartParams, TranscriptItem,
 };
+use codex_protocol::{ThreadId, ThreadOptions};
 use tokio::sync::mpsc;
 use tokio::time;
 
-use crate::accounts::ClaudeEnv;
 use crate::blocking::{self, BlockingError, Scope};
-use crate::hub::agents::{STOPPED_WHILE_STARTING, respond};
+use crate::harness::acp::{self, AcpCommand, AcpEnv};
+use crate::harness::claude::{ClaudeCommand, InterruptedTurn, UserSetup, words};
+use crate::harness::codex::{self, CodexCommand, CodexEnv, CodexServer, Permissions};
+use crate::harness::{AgentCommand, HarnessKind, HarnessRequest, ProcessSession};
+use crate::hub::agents::{cannot_start, respond, stopped_while_starting};
 use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
+use crate::hub::restart::Restart;
 use crate::hub::state::{Agent, Hub};
 use crate::hub::tasks::{TaskSave, TaskStart};
 use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
-use crate::process::{ClaudeCommand, InterruptedTurn, Spawned, UserSetup};
-use crate::store::{AgentRecord, RawLog};
-use crate::transcript::{ProcessSession, words};
+use crate::process::Spawned;
+use crate::profiles::ClaudeEnv;
+use crate::store::{AgentRecord, RawLog, TakenUp};
 use crate::{machine_load, read_file};
 
 /// How long resolving a folder, or checking it and starting `claude` or a terminal's shell in it,
@@ -69,6 +74,8 @@ pub(crate) enum AfterStart {
     /// The daemon resumes an agent that ran when it stopped. A failed start shows in the
     /// transcript.
     Restored,
+    /// The agent's process ended to start again.
+    Restarted(Restart),
     /// `agent.resume`, or `sessions.resume` of an agent that has the session: `answer` once
     /// `claude` runs.
     Resume { answer: ResponseBody, reply: Reply },
@@ -121,6 +128,7 @@ impl AfterStart {
     fn stopping(self) {
         match self {
             Self::New(new) => respond(new.reply, Err(errors::stopping())),
+            Self::Restarted(restart) => restart.answer(Err(errors::stopping())),
             Self::Resume { reply, .. } | Self::Back { reply, .. } => {
                 respond(reply, Err(errors::stopping()));
             }
@@ -190,7 +198,7 @@ impl Hub {
         };
         // Taken now, so that another new agent cannot get it meanwhile.
         self.next_agent = next;
-        let command = self.claude_command(&record, InterruptedTurn::Leave);
+        let command = self.agent_command(&record, InterruptedTurn::Leave);
         let starting = StartingAgent {
             record,
             also_waiting: Vec::new(),
@@ -222,7 +230,7 @@ impl Hub {
     ) {
         let command = self
             .agent(id)
-            .and_then(|agent| self.claude_command(&agent.record, interrupted_turn));
+            .and_then(|agent| self.agent_command(&agent.record, interrupted_turn));
         let Some(agent) = self.agents.get_mut(&id) else {
             let start = Start {
                 agent: id,
@@ -244,26 +252,150 @@ impl Hub {
         }
     }
 
-    /// How to start `claude` for the agent of `record`. Fails with `ClaudeFailed` when its
-    /// account is gone.
-    fn claude_command(
+    /// How to start the process of the agent of `record`. Fails with `HarnessFailed` when its
+    /// profile is gone.
+    fn agent_command(
         &self,
         record: &AgentRecord,
         interrupted_turn: InterruptedTurn,
+    ) -> Result<AgentCommand, ErrorBody> {
+        let profile = self
+            .profile(record.profile)
+            .map_err(|_| profile_gone(record.profile))?;
+        match HarnessKind::from(record.harness) {
+            HarnessKind::Claude => self
+                .claude_command(record, &profile, interrupted_turn)
+                .map(AgentCommand::Claude),
+            HarnessKind::Codex => self
+                .codex_command(record, &profile)
+                .map(AgentCommand::Codex),
+            HarnessKind::Acp => self.acp_command(record, &profile).map(AgentCommand::Acp),
+        }
+    }
+
+    pub(super) fn codex_server(&self, profile: &Profile) -> CodexServer {
+        CodexServer {
+            program: self.config.codex_program.clone(),
+            env: CodexEnv {
+                home: profile.folder.clone(),
+                credentials: profile.credentials.into(),
+            },
+        }
+    }
+
+    fn codex_command(
+        &self,
+        record: &AgentRecord,
+        profile: &Profile,
+    ) -> Result<CodexCommand, ErrorBody> {
+        let mode = record.mode.unwrap_or(codex::DEFAULT_MODE);
+        let permissions =
+            Permissions::of(mode).ok_or_else(|| errors::no_mode(HarnessKind::Codex, mode))?;
+        let mut options = ThreadOptions {
+            cwd: Some(record.folder.clone()),
+            model: record.model.clone(),
+            ..ThreadOptions::default()
+        };
+        permissions.set_in(&mut options);
+        let thread = record
+            .session
+            .as_ref()
+            .map(|session| ThreadId::new(session.as_str().to_owned()));
+        Ok(CodexCommand {
+            server: self.codex_server(profile),
+            folder: record.folder.clone(),
+            agent_tools: self
+                .agent_tools
+                .as_ref()
+                .map(|tools| tools.codex_args(record.id))
+                .unwrap_or_default(),
+            opening: codex::Opening {
+                thread,
+                options,
+                mode,
+                effort: record.effort,
+                name: record.named.then(|| record.title.clone()),
+                shows_past: record.taken_up == Some(TakenUp::ToShow),
+            },
+        })
+    }
+
+    /// How to start the program of an ACP profile for a question of the daemon's, without a
+    /// session.
+    pub(super) fn acp_helper_command(&self, profile: &Profile) -> Result<AcpCommand, ErrorBody> {
+        let program = acp_program(profile)?;
+        Ok(AcpCommand {
+            command: program.command.clone(),
+            env: AcpEnv::new(profile.folder.clone(), program, profile.credentials),
+            folder: self.home.clone().unwrap_or_else(std::env::temp_dir),
+            opening: acp::Opening {
+                sign_in: self.sign_in_notice(profile.id),
+                ..acp::Opening::default()
+            },
+        })
+    }
+
+    fn acp_command(
+        &self,
+        record: &AgentRecord,
+        profile: &Profile,
+    ) -> Result<AcpCommand, ErrorBody> {
+        let harness = HarnessKind::Acp;
+        if let Some(mode) = record.mode.filter(|&mode| !harness.has_mode(mode)) {
+            return Err(errors::no_mode(harness, mode));
+        }
+        if let Some(effort) = record.effort {
+            return Err(errors::no_effort(harness, effort));
+        }
+        let program = acp_program(profile)?;
+        let session = record
+            .session
+            .as_ref()
+            .map(|session| AcpSessionId::new(session.as_str().to_owned()));
+        Ok(AcpCommand {
+            command: program.command.clone(),
+            env: AcpEnv::new(profile.folder.clone(), program, profile.credentials),
+            folder: record.folder.clone(),
+            opening: acp::Opening {
+                session,
+                shows_past: record.taken_up == Some(TakenUp::ToShow),
+                folder: record.folder.clone(),
+                mcp_servers: self
+                    .agent_tools
+                    .iter()
+                    .map(|tools| tools.acp_server(record.id))
+                    .collect(),
+                model: record.model.clone(),
+                options: record.options.clone(),
+                title: record.named.then(|| record.title.clone()),
+                sign_in: self.sign_in_notice(profile.id),
+            },
+        })
+    }
+
+    fn claude_command(
+        &self,
+        record: &AgentRecord,
+        profile: &Profile,
+        interrupted_turn: InterruptedTurn,
     ) -> Result<ClaudeCommand, ErrorBody> {
-        let account = self
-            .account(record.account)
-            .map_err(|_| account_gone(record.account))?;
+        let effort = record
+            .effort
+            .map(|effort| {
+                words::effort_word(effort)
+                    .ok_or_else(|| errors::no_effort(HarnessKind::Claude, effort))
+            })
+            .transpose()?;
         Ok(ClaudeCommand {
             launcher: self.claude_launcher(),
             folder: record.folder.clone(),
             model: record.model.clone(),
             mode: record.mode.map(words::mode_to_claude),
-            effort: record.effort.and_then(words::effort_word),
+            effort: effort.map(str::to_owned),
             resume: record.session.clone(),
             resume_as: record.resume_as,
             interrupted_turn,
-            env: ClaudeEnv::new(&account),
+            env: ClaudeEnv::new(profile),
             agent_tools: self
                 .agent_tools
                 .as_ref()
@@ -276,7 +408,7 @@ impl Hub {
     /// Checks the agent's folder and starts `claude` in it, in a task with [`FOLDER_TIME`], then
     /// hands the process to the hub. No event of the process reaches the hub before it runs the
     /// process's task.
-    fn spawn_start(&self, start: Start, command: ClaudeCommand) {
+    fn spawn_start(&self, start: Start, command: AgentCommand) {
         let raw_log = RawLog::open(&self.raw_log_path(start.agent))
             .inspect_err(|error| {
                 tracing::warn!(error = %errors::chain(error), "cannot open the raw log");
@@ -286,7 +418,7 @@ impl Hub {
         tokio::spawn(async move {
             let (agent, generation) = (start.agent, start.generation);
             let events = inputs.clone();
-            let folder = command.folder.clone();
+            let folder = command.folder().to_owned();
             let deadline = time::Instant::now() + FOLDER_TIME;
             let spawned = blocking::run(deadline, Scope::Folder(&folder), move || {
                 spawn_in_folder(&command, raw_log, events, agent, generation)
@@ -333,6 +465,17 @@ impl Hub {
                     self.publish(id);
                 }
             }
+            AfterStart::Restarted(restart) => {
+                let result = self.finish_start(id, current, started);
+                if current {
+                    if let Err(error) = &result {
+                        self.exited_at_start(id, &error.message);
+                    }
+                    self.publish(id);
+                }
+                let answer = result.map(|()| ResponseBody::Done);
+                restart.answer(self.unless_gone(id, answer));
+            }
             AfterStart::Resume { answer, reply } => {
                 let result = self.finish_start(id, current, started);
                 if current && let Some(agent) = self.agents.get_mut(&id) {
@@ -350,7 +493,10 @@ impl Hub {
             AfterStart::Scheduled { prompts } => {
                 let result = self.finish_start(id, current, started);
                 if !current {
-                    self.scheduled_failed(id, &prompts, STOPPED_WHILE_STARTING);
+                    if let Some(agent) = self.agents.get(&id) {
+                        let reason = stopped_while_starting(agent.harness.kind());
+                        self.scheduled_failed(id, &prompts, &reason);
+                    }
                     return;
                 }
                 match result {
@@ -364,8 +510,10 @@ impl Hub {
                     }
                     Err(error) => {
                         self.exited_at_start(id, &error.message);
-                        let reason = format!("cannot start claude: {}", error.message);
-                        self.scheduled_failed(id, &prompts, &reason);
+                        if let Some(agent) = self.agents.get(&id) {
+                            let reason = cannot_start(agent, &error.message);
+                            self.scheduled_failed(id, &prompts, &reason);
+                        }
                     }
                 }
                 self.publish(id);
@@ -423,6 +571,7 @@ impl Hub {
             Err(error) => {
                 if current && let Some(agent) = self.agents.get_mut(&id) {
                     end_start(agent);
+                    self.answer_history_waits(id);
                 }
                 Err(error)
             }
@@ -431,26 +580,31 @@ impl Hub {
 
     /// The agent runs the process that started for it, and gets the prompts that waited.
     pub(super) fn attach(&mut self, id: AgentId, spawned: Spawned<ControlPurpose>) {
-        let account_folder = self
+        let profile_folder = self
             .agent(id)
-            .and_then(|agent| self.account(agent.record.account))
-            .map(|account| account.folder);
+            .and_then(|agent| self.profile(agent.record.profile))
+            .map(|profile| profile.folder);
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
         };
         let process = spawned.run();
-        if let Err(purpose) =
-            process.control(ControlRequest::Initialize, ControlPurpose::Initialize)
-        {
+        if let Err(purpose) = process.control(HarnessRequest::Open, ControlPurpose::Initialize) {
             purpose.fail(errors::agent_exited(id));
         }
         agent.starting = false;
         agent.record.process = process.pid().and_then(machine_load::record_process);
         agent.process = Some(process);
+        agent.process_since = Some(SystemTime::now());
         let generation = agent.generation;
-        agent.view.process_started(process_session(&agent.record));
-        if let (Some(session), Ok(folder)) = (agent.record.session.clone(), account_folder) {
-            self.read_restored_cost(id, generation, folder, session);
+        let session = process_session(&agent.record);
+        agent.harness.process_started(&mut agent.view, session);
+        if agent.harness.kind() == HarnessKind::Claude {
+            if let Some(version) = self.claude_code.version() {
+                agent.view.assume_harness_version(version);
+            }
+            if let (Some(session), Ok(folder)) = (agent.record.session.clone(), profile_folder) {
+                self.read_restored_cost(id, generation, folder, session);
+            }
         }
         self.send_next_queued(id);
         self.save_agents();
@@ -479,13 +633,13 @@ impl Hub {
             Opening::Import(arrival) => !self.transfers.started(arrival.transfer),
             Opening::Start { .. } | Opening::Session | Opening::Fork(_) => false,
         };
-        // `accounts.remove` does not see an agent before it is listed.
+        // `profiles.remove` does not see an agent before it is listed.
         let started = started.and_then(|spawned| {
             if cancelled {
                 return Err(transfers::no_transfer());
             }
-            self.account(record.account)
-                .map_err(|_| account_gone(record.account))?;
+            self.profile(record.profile)
+                .map_err(|_| profile_gone(record.profile))?;
             Ok(spawned)
         });
         let spawned = match started {
@@ -526,11 +680,17 @@ impl Hub {
     }
 }
 
-/// Whether `claude` takes up the agent's session or makes a new one.
+fn acp_program(profile: &Profile) -> Result<&AcpProgram, ErrorBody> {
+    let program = profile.program.as_ref();
+    program.ok_or_else(|| errors::invalid(format!("the profile {} names no program", profile.name)))
+}
+
+/// Whether the agent's program takes up a session or makes a new one.
 pub(super) fn process_session(record: &AgentRecord) -> ProcessSession {
-    match record.session {
-        Some(_) => ProcessSession::Resumed,
-        None => ProcessSession::New,
+    match (&record.session, record.taken_up) {
+        (Some(_), Some(_)) => ProcessSession::TakenUp,
+        (Some(_), None) => ProcessSession::Resumed,
+        (None, _) => ProcessSession::New,
     }
 }
 
@@ -587,20 +747,21 @@ fn agent_folder(folder: &Path) -> Result<PathBuf, ErrorBody> {
 /// Checks the agent's folder, then starts `claude` in it. Its events reach the hub as those of
 /// the agent's process `generation`.
 fn spawn_in_folder(
-    command: &ClaudeCommand,
+    command: &AgentCommand,
     raw_log: Option<RawLog>,
     inputs: mpsc::Sender<HubInput>,
     agent: AgentId,
     generation: u32,
 ) -> Result<Spawned<ControlPurpose>, ErrorBody> {
-    check_folder(&command.folder)?;
+    check_folder(command.folder())?;
     let wrap = move |event| HubInput::Process {
         agent,
         generation,
         event,
     };
-    crate::process::spawn(command, raw_log, inputs, wrap)
-        .map_err(|error| ErrorBody::new(ErrorCode::ClaudeFailed, errors::chain(&error)))
+    command
+        .spawn(raw_log, inputs, wrap)
+        .map_err(|error| ErrorBody::new(ErrorCode::HarnessFailed, errors::chain(&error)))
 }
 
 /// Refuses a folder that is gone, as after a rename, with `NotFound`, so that a client can offer
@@ -617,7 +778,7 @@ fn check_folder(folder: &Path) -> Result<(), ErrorBody> {
             format!("the folder {} no longer exists", folder.display()),
         )),
         Err(error) => Err(ErrorBody::new(
-            ErrorCode::ClaudeFailed,
+            ErrorCode::HarnessFailed,
             format!("cannot open the folder {}: {error}", folder.display()),
         )),
     }
@@ -634,10 +795,10 @@ pub(super) fn not_answered(folder: &Path, error: &BlockingError) -> ErrorBody {
     }
 }
 
-fn account_gone(account: AccountId) -> ErrorBody {
+fn profile_gone(profile: ProfileId) -> ErrorBody {
     ErrorBody::new(
-        ErrorCode::ClaudeFailed,
-        format!("the agent's account {} no longer exists", account.get()),
+        ErrorCode::HarnessFailed,
+        format!("the agent's profile {} no longer exists", profile.get()),
     )
 }
 
@@ -685,7 +846,7 @@ mod tests {
             &claude,
             "#!/bin/sh\n[ $# -gt 0 ] || exit 0\necho $$ > claude.pid\nexec sleep 600\n",
         );
-        let command = ClaudeCommand {
+        let command = AgentCommand::Claude(ClaudeCommand {
             launcher: ClaudeLauncher::Program(claude),
             folder: folder.clone(),
             model: None,
@@ -697,7 +858,7 @@ mod tests {
             env: ClaudeEnv::for_tests(),
             agent_tools: Vec::new(),
             setup: UserSetup::Full,
-        };
+        });
         let (inputs, _received) = mpsc::channel(16);
         let pid_file = folder.join("claude.pid");
         let (answer, answered) = std::sync::mpsc::channel::<()>();

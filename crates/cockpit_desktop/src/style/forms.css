@@ -1,0 +1,1819 @@
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* The new agent page's name field: its label inside it, and "optional" at its end. Both
+   classes, to win over `.folder-field`, which comes later. */
+.folder-field.name-field {
+  min-height: 36px;
+  cursor: text;
+}
+
+.name-field .folder-input {
+  min-height: 34px;
+  font-size: 13.5px;
+}
+
+.name-field-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.field-note {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+/* A question mark after a label, outside it, so that the input's name stays the label's text. Its
+   tooltip spans the field's group, below the label. */
+.field-group {
+  position: relative;
+}
+
+.field-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.field-help.tooltip-anchor {
+  position: static;
+}
+
+.field-help-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  cursor: help;
+  transition:
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.field-help-button:hover,
+.field-help-button:focus-visible {
+  color: var(--text);
+}
+
+.field-help-button:active {
+  transform: scale(var(--press-scale));
+}
+
+/* A "?" after a line whose title holds its help: it brightens while the line is hovered. */
+.help-mark {
+  display: inline-flex;
+  margin-left: 6px;
+  vertical-align: -2px;
+  color: var(--dim);
+  cursor: help;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+[title]:hover .help-mark {
+  color: var(--text);
+}
+
+.field-help-text.tooltip {
+  top: 22px;
+  left: 0;
+  right: auto;
+  width: max-content;
+  max-width: min(100%, 340px);
+  min-width: min(100%, 240px);
+  padding: 8px 11px;
+  font-weight: 400;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.folder-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-control);
+  background: var(--bg);
+  color: var(--dim);
+  transition: border-color var(--motion-hover) var(--ease), box-shadow var(--motion-hover)
+    var(--ease);
+}
+
+.folder-field:hover {
+  border-color: #4d4d4d;
+}
+
+.folder-field:focus-within {
+  border-color: rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+  color: var(--teal);
+}
+
+.folder-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+
+.folder-browse-button {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line-control);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.folder-browse-button:hover {
+  background: var(--hover);
+}
+
+/* The machine and the profile, above the tabs, which both use them. */
+.new-agent-target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  padding: 4px 20px 14px;
+}
+
+/* A long machine, profile or project name is cut in its button. */
+.new-agent-target .field-group {
+  min-width: 0;
+}
+
+.new-agent-target .menu-button {
+  max-width: min(100%, 260px);
+}
+
+.new-agent-target .acct-button,
+.new-agent-target .project-button {
+  border: 1px solid var(--line-control);
+}
+
+.project-button {
+  gap: 6px;
+}
+
+.new-agent-target .form-menu {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.new-agent-target .menu {
+  --enter-y: -4px;
+  transform-origin: top left;
+}
+
+.folder-input::placeholder {
+  color: var(--dim);
+  font-family: var(--sans);
+}
+
+.folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* As tall as six recent folders, whose place it takes, so the Start button stays in view. */
+.folder-browse {
+  max-height: 214px;
+  padding: 0;
+}
+
+/* The pointer lights its row, which stays lit over the gap between rows. A fade would light two
+   rows at each row it crosses. The field's folder only has a teal icon. */
+.folder-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: none;
+}
+
+.folder-option.highlighted {
+  background: var(--hover);
+  border-color: var(--line-control);
+}
+
+.folder-icon {
+  display: inline-flex;
+  color: var(--dim);
+}
+
+.folder-option.highlighted .folder-icon {
+  color: var(--text-soft);
+}
+
+.folder-option.checked .folder-icon {
+  color: var(--teal);
+}
+
+/* One line per folder, cut at its start: the end of a path tells folders apart. */
+.folder-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+/* Keeps the path's characters in order inside the right-to-left box. */
+.folder-path-text {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.folder-parent {
+  color: var(--dim);
+}
+
+.folder-name {
+  color: var(--text);
+}
+
+.folder-used {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+/* The project an agent started in the folder joins. */
+.folder-project {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 160px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.folder-project-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The first message, in the composer's box. */
+.prompt-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 10px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  transition: border-color var(--motion-hover) var(--ease);
+}
+
+.prompt-box:hover {
+  border-color: #444444;
+}
+
+.prompt-box:focus-within {
+  border-color: #525252;
+}
+
+.prompt-input {
+  min-height: 60px;
+  max-height: 200px;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+}
+
+.prompt-input::placeholder {
+  color: var(--dim);
+}
+
+.prompt-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.menu-anchor {
+  position: relative;
+}
+
+.menu-button.open {
+  background: var(--line-divider);
+  color: var(--text);
+}
+
+.form-menu {
+  bottom: calc(100% + 6px);
+  z-index: 8;
+}
+
+.form-menu.model-menu {
+  left: 0;
+  width: 330px;
+}
+
+.form-menu.project-menu {
+  left: 0;
+  width: 280px;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+}
+
+.project-menu .menu-item:not(.two-lines) {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.form-menu.mode-menu {
+  right: 0;
+  left: auto;
+  width: 340px;
+}
+
+/* The name of a model can be any length. */
+.prompt-tools .menu-anchor {
+  min-width: 0;
+}
+
+.prompt-tools .menu-anchor > .menu-button {
+  max-width: min(100%, 280px);
+}
+
+.effort-row.with-default {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* More levels than one row holds. */
+.effort-row.two-rows {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.dialog-actions,
+.page-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dialog-actions .button.primary,
+.page-actions .button.primary {
+  padding-right: 8px;
+}
+
+.session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* The pointer moves the highlight. A fade would light two rows, and show two Resume buttons, at
+   each row it crosses. */
+.session-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: none;
+}
+
+.session-row.highlighted {
+  background: var(--hover);
+  border-color: var(--line-control);
+}
+
+.session-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.session-title {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-row .folder-path {
+  font-size: 12px;
+}
+
+.session-meta {
+  flex: none;
+  min-width: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+/* Over the time and turns, which it replaces on the highlighted row. */
+.session-resume {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  min-height: 28px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 7px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 12.5px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.session-row.highlighted .session-meta {
+  opacity: 0;
+}
+
+.session-row.highlighted .session-resume {
+  opacity: 1;
+}
+
+/* The line under a session's title: its first prompt, or the line of a conversation that holds
+   the query. */
+.session-line {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.session-speaker {
+  color: var(--dim);
+}
+
+.session-hit {
+  border-radius: 3px;
+  background: var(--find-match);
+  color: var(--text-bright);
+}
+
+/* A row the search found after the list first showed comes in; one that goes folds shut, so the
+   rows under it move up with it rather than at once. */
+.session-row.arrived {
+  animation: unfold var(--motion-in) var(--ease-out) backwards;
+}
+
+.session-row.leaving {
+  overflow: hidden;
+  animation: session-row-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes session-row-out {
+  from {
+    max-height: 80px;
+  }
+
+  to {
+    max-height: 0;
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    opacity: 0;
+  }
+}
+
+/* The "Resume a session" tab's sections, its search's state and its foot fold open and shut. */
+.resume-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.resume-fold.leaving,
+.presence.leaving > .resume-fold {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* The note that no session matches and the foot sit in the page's body: its gap closes with
+   them. */
+.resume-empty,
+.resume-foot-fold {
+  --fold-gap: 14px;
+}
+
+/* Most programs answer before the line shows. */
+.resume-starting {
+  animation-delay: 1s;
+}
+
+.resume-starting .page-note {
+  padding: 0 10px 8px;
+}
+
+/* `overflow: hidden` lets the row shut to 0. An explicit `min-height: 0` would make WebKitGTK keep
+   the clip's old height when a resized dock wraps its content, and cut its last line. */
+.resume-fold-clip {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.resume-section-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 10px 4px;
+}
+
+.resume-section-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.resume-section-title {
+  flex: none;
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dim);
+}
+
+.resume-status {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.resume-spinner {
+  animation:
+    spinner-frame var(--motion-steps) steps(8) infinite,
+    fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.presence.leaving > .resume-spinner {
+  animation:
+    spinner-frame var(--motion-steps) steps(8) infinite,
+    fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.resume-status-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resume-answers {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.resume-answers:hover {
+  color: var(--text);
+}
+
+.resume-answers input {
+  margin: 0;
+  accent-color: var(--teal);
+  transition: transform var(--motion-hover) var(--ease);
+}
+
+.resume-answers:active input {
+  transform: scale(var(--press-scale));
+}
+
+.resume-id-note {
+  padding: 4px 10px;
+}
+
+.resume-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 10px 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* A long failure wraps beside its button. */
+.resume-foot > .button {
+  flex: none;
+}
+
+.resume-foot-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.resume-foot-error {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--red);
+}
+
+/* The spinner takes the text's place while the next sessions load, so the button keeps its
+   size. */
+.resume-older {
+  position: relative;
+  flex: none;
+}
+
+.resume-older-text.hidden {
+  visibility: hidden;
+}
+
+.resume-older-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin: -0.5em 0 0 -0.5em;
+}
+
+/* Profiles. Each profile has a color, which `--acct` carries: its tag, its dot, the
+   profile picker, the "Profiles" and "Add a profile" pages, the plan card's profiles, and the
+   card of an agent whose profile is not signed in. */
+.acct-tag {
+  flex: none;
+  max-width: 200px;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--acct) 17%, transparent);
+  color: color-mix(in srgb, var(--acct) 80%, #ffffff);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.title-line .acct-tag {
+  min-width: 36px;
+  height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.row-activity.warning {
+  color: var(--amber);
+}
+
+/* What stands for an agent's program and profile, where their names have no room. It is grey on a
+   machine with one profile. */
+.agent-badge {
+  --badge-color: var(--acct, #888888);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 18px;
+  height: 18px;
+  margin-left: -2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--badge-color) 38%, transparent);
+  color: var(--text-bright);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* One letter, without the logos: `:where` lets the chip of a row still size it. */
+.agent-badge:where(.letters-alone:not(.with-letters)) {
+  min-width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10.5px;
+}
+
+.agent-badge.with-letters {
+  padding: 0 4px;
+}
+
+/* Letters alone are in the profile's color. */
+.agent-badge.letters-alone {
+  background: color-mix(in srgb, var(--badge-color) 18%, transparent);
+  color: color-mix(in srgb, var(--badge-color) 85%, var(--text-bright));
+}
+
+.agent-badge .harness-logo {
+  width: 13px;
+  height: 13px;
+}
+
+.acct-dot {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--acct);
+}
+
+.acct-mini {
+  flex: none;
+  max-width: 140px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+/* The name in a profile's tag or mini label. Its own line height keeps the "_", "g" and "y" that
+   the tag's `line-height: 1` would cut. */
+.acct-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: normal;
+}
+
+.acct-mini .acct-dot,
+.chip .acct-dot,
+.segment .acct-dot {
+  width: 7px;
+  height: 7px;
+}
+
+.segment .acct-dot {
+  margin-right: 6px;
+}
+
+.acct-button {
+  gap: 6px;
+}
+
+.form-menu.profile-menu {
+  left: 0;
+  width: 320px;
+  max-height: min(620px, calc(100vh - 230px));
+  overflow-y: auto;
+}
+
+.acct-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 13px;
+}
+
+.acct-item:hover,
+.acct-item.chosen {
+  background: var(--selected);
+}
+
+.acct-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.acct-item-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.acct-item-detail {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.acct-item-detail .warn {
+  color: var(--amber);
+}
+
+.acct-item .icon {
+  color: var(--text-soft);
+}
+
+.default-word {
+  flex: none;
+  font-size: 11px;
+  color: var(--dim);
+  font-weight: 400;
+}
+
+.menu-item.quiet {
+  justify-content: flex-start;
+  gap: 8px;
+  color: var(--text-soft);
+}
+
+.menu-item.quiet .icon {
+  color: var(--dim);
+}
+
+/* Focused as it opens, so that Tab starts inside it, without a ring around the page. */
+.page-form.profiles:focus {
+  outline: none;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 16px;
+  align-items: end;
+}
+
+.form-row:has(> .letters-field) {
+  grid-template-columns: 1fr 74px auto;
+}
+
+.text-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-control);
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+
+.text-input:focus {
+  border-color: rgba(45, 212, 191, 0.55);
+  box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.12);
+}
+
+.swatches {
+  display: flex;
+  gap: 6px;
+  min-height: 40px;
+  align-items: center;
+}
+
+.swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 0;
+  background: var(--acct);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.swatch.chosen {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--acct);
+}
+
+.swatch:not(.chosen):hover {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--muted);
+}
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  cursor: pointer;
+}
+
+.check-row input {
+  margin: 3px 0 0;
+  accent-color: var(--teal);
+}
+
+.check-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.check-text code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.step-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.step-number {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--line-divider);
+  color: var(--text-soft);
+  font-size: 11.5px;
+}
+
+.command-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--code-bg);
+}
+
+.command-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-soft);
+}
+
+.command-box .copy-button,
+.code-step .copy-button {
+  position: static;
+  flex: none;
+  align-self: flex-start;
+}
+
+.code-step .copy-button {
+  align-self: center;
+}
+
+/* The choice of the login a sign-in command makes, above the command. */
+.segmented.login-kind {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
+/* Each login's command and note sit in the same cell, so the page keeps the height of the
+   tallest whichever is picked. */
+.login-commands {
+  display: grid;
+  gap: inherit;
+}
+
+.login-command {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--motion-out) var(--ease-in), visibility 0s linear var(--motion-out);
+}
+
+.login-command.chosen {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity var(--motion-in) var(--ease-out);
+}
+
+.signin-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+  font-size: 13px;
+  --status: var(--muted);
+  --status-fill: transparent;
+}
+
+.signin-status .status-dot {
+  width: 9px;
+  height: 9px;
+}
+
+.signin-status.signed {
+  border-color: rgba(74, 194, 107, 0.35);
+  background: rgba(74, 194, 107, 0.06);
+}
+
+.signin-status.missing {
+  --status: var(--amber);
+  --status-fill: transparent;
+}
+
+.signin-status.ok {
+  --status: var(--green);
+  --status-fill: var(--green);
+}
+
+/* A program above its profiles, in a menu and on the Profiles page. */
+.program-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.acct-list > .program-head {
+  padding: 6px 2px 0;
+}
+
+.program-head .harness-tile,
+.acct-button .harness-tile,
+.header-program .harness-tile {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-size: 14px;
+}
+
+.program-anchor {
+  align-self: flex-start;
+}
+
+.program-anchor .acct-button {
+  border: 1px solid var(--line-control);
+}
+
+/* The list opens under its button: nothing is above it. */
+.form-menu.program-menu {
+  --enter-y: -4px;
+  top: calc(100% + 6px);
+  bottom: auto;
+  width: 380px;
+  max-height: min(620px, calc(100vh - 250px));
+}
+
+.program-menu .acct-item {
+  flex: none;
+  min-height: 42px;
+}
+
+.program-menu .menu-divider {
+  flex: none;
+}
+
+.program-warning {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--amber) 35%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--amber) 7%, transparent);
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.program-warning .icon {
+  flex: none;
+  color: var(--amber);
+}
+
+.code-start,
+.other-way {
+  align-self: flex-start;
+}
+
+.code-or-command,
+.code-sign-in,
+.code-fold-clip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The page and the code of a sign-in, or its command, unfold and fold away. */
+.code-fold {
+  --fold-gap: 8px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.code-fold.leaving,
+.presence.leaving > .code-fold {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.code-fold-clip {
+  overflow: hidden;
+}
+
+.code-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--well);
+}
+
+.code-label {
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.code-value {
+  overflow-wrap: anywhere;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  user-select: text;
+}
+
+.code-failure {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.signin-state {
+  font-weight: 500;
+}
+
+.signin-detail {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.hint {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.form-error {
+  font-size: 12.5px;
+  color: var(--red);
+}
+
+.sep {
+  flex: none;
+  height: 1px;
+  background: var(--line-divider);
+  margin: 2px 0;
+}
+
+.page-footer.row {
+  flex-direction: row;
+  align-items: center;
+}
+
+.page-footer.row .page-actions {
+  flex: none;
+}
+
+.page-footer.row .hint {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.dialog .button,
+.page-form .button {
+  white-space: nowrap;
+}
+
+.acct-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.acct-card {
+  flex: none;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+}
+
+.acct-card.open {
+  border-color: var(--line-control);
+  background: var(--panel);
+}
+
+.acct-card-head,
+.added-profile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  border-radius: 10px;
+}
+
+.added-profile {
+  border: 1px solid var(--line-strong);
+  background: var(--well);
+}
+
+.acct-card-head:hover {
+  background: var(--hover);
+}
+
+/* A row of the "Copy profiles" page: a tick, the profile, and what the copy does with it. */
+.copy-row {
+  padding: 10px 12px;
+  transition: background var(--motion-hover) var(--ease);
+}
+
+.copy-row:hover {
+  background: var(--hover);
+}
+
+.copy-row:not(.already):active {
+  background: var(--pressed);
+}
+
+.copy-row.already {
+  cursor: default;
+}
+
+.copy-row.already:hover {
+  background: var(--well);
+}
+
+.copy-row.already .check-text {
+  opacity: 0.55;
+}
+
+.copy-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.acct-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--acct);
+}
+
+.acct-card-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.acct-card-name b {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.acct-card-folder {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acct-card-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  --status: var(--muted);
+  --status-fill: transparent;
+}
+
+.acct-card-state .status-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.acct-card-state.ok {
+  --status: var(--green);
+  --status-fill: var(--green);
+}
+
+.added-profile .acct-card-state.ok {
+  color: var(--green);
+}
+
+.acct-card-state.missing {
+  --status: var(--amber);
+  --status-fill: transparent;
+  color: var(--amber);
+}
+
+.acct-card-state.key {
+  --status: var(--muted);
+  --status-fill: var(--muted);
+}
+
+.acct-card-agents {
+  font-size: 12px;
+  color: var(--dim);
+  min-width: 56px;
+  text-align: right;
+}
+
+.acct-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 14px 14px 34px;
+}
+
+.acct-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.acct-card-actions .button:disabled {
+  opacity: 0.5;
+}
+
+/* The Projects tab of the settings: cards as the profiles', with each project's rules. */
+.acct-swatch.temporary {
+  border: 1.5px dashed var(--acct);
+  background: transparent;
+}
+
+.projects-intro {
+  margin: 0;
+}
+
+.projects-grouping {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.acct-list.projects {
+  margin-top: 4px;
+}
+
+.rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 4px 0 10px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--dim);
+}
+
+.rule-row.adding {
+  margin-top: 6px;
+  border-color: var(--teal);
+}
+
+.rule-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.rule-kind {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.rule-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.rule-adds {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.projects-foot {
+  display: flex;
+}
+
+.default-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line-control);
+  color: var(--muted);
+}
+
+.usage-card.profiles-card {
+  width: 420px;
+}
+
+.plan-acct {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-divider);
+}
+
+.plan-acct.current {
+  border-color: var(--line-control);
+  background: var(--raised);
+}
+
+.plan-acct-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+/* The head stays on one line, whatever the minutes since the last update: a long name shortens. */
+.plan-acct-head .name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.plan-acct-head .kind {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--dim);
+}
+
+.this-agent {
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--teal);
+}
+
+.plan-windows {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 16px;
+}
+
+.plan-window {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plan-window .card-row {
+  font-size: 12.5px;
+}
+
+.plan-window .muted.small {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "Plans", and at its top right a refresh of every plan and the Profiles page. */
+.plans-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.plans-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: -6px -6px -6px 0;
+}
+
+.icon-button.plans-tool {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.plans-tool .spinner {
+  font-size: 13px;
+}
+
+/* A small outlined button at a line's end: a plan's refresh, which says when the plan was
+   updated, or a spend's reset. */
+.outline-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line-control);
+  background: transparent;
+  color: var(--dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.outline-chip[aria-busy="true"] {
+  cursor: default;
+}
+
+/* At the end of a head, it keeps the head's height. */
+.plan-acct-head .outline-chip,
+.plan-head .outline-chip {
+  margin: -3px -6px -3px auto;
+}
+
+.plan-head {
+  align-items: center;
+}
+
+/* Why a plan's last refresh failed. It folds open and shut by its height, so what is under it
+   moves with it, and the gap above it closes with it. */
+.refresh-failure {
+  --fold-gap: 6px;
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.plan-acct > .refresh-failure {
+  --fold-gap: 8px;
+}
+
+.refresh-failure-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.refresh-failure-text {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--amber);
+  overflow-wrap: anywhere;
+}
+
+/* What a Console login's agents spent on the machine, and its reset. */
+.spend-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.spend-lines .card-row {
+  font-size: 12.5px;
+}
+
+.spend-place {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spend-note {
+  align-items: center;
+}
+
+/* A profile card's head: its fullest plan window, or its spend on the machine. */
+.acct-card-usage {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.acct-card-usage.warning {
+  color: var(--amber);
+}
+
+/* An open card's Usage: a plan's windows in a box, with its refresh by the title, or a Console
+   login's spend on one line. */
+.usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.usage-head .outline-chip {
+  margin: -3px 0;
+}
+
+.usage-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-divider);
+}
+
+.usage-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 4px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-divider);
+  font-size: 13px;
+}
+
+.usage-place {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-sum {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip-full .acct-dot {
+  margin-right: 2px;
+}
+
+.signin-card .card-note b {
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.signin-card .command-box {
+  background: var(--bg);
+}
+
+.resume-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.resume-tools .session-search {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.session-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.session-title-line .session-title {
+  min-width: 0;
+}
+
+.foot-profiles {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.foot-profiles:hover,
+.add-machine:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.foot-profiles .dots {
+  display: inline-flex;
+}
+
+.foot-profiles .dots .acct-dot {
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 2px var(--sidebar);
+}
+
+.foot-profiles .dots .acct-dot + .acct-dot {
+  margin-left: -2px;
+}

@@ -1,0 +1,8 @@
+{
+  "id": 1,
+  "method": "thread/name/set",
+  "params": {
+    "threadId": "thread-1",
+    "name": "Cart totals"
+  }
+}

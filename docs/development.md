@@ -4,19 +4,26 @@ Read [AGENTS.md](../AGENTS.md) first: it says how to develop, and points to the 
 
 ## Build and run
 
-Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck and the WebKitGTK libraries:
+Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno and the WebKitGTK libraries:
 
 ```sh
 nix develop
-just          # lists the recipes
-just run      # builds the Linux daemons it carries, then builds and runs the app
-just check    # the tests and clippy as CI runs them, and shellcheck on the scripts in contrib/
-just fmt      # formats the code
+just             # lists the recipes
+just run         # builds the Linux daemons it carries, then builds and runs the app
+just check       # the tests, clippy and Deno's checks as CI runs them, the format, the docs' build, and shellcheck on the shell scripts
+just check-fast  # the same without the docs' build and dictation's crate, which builds C++: the usual check, unless the change touches dictation
+just fmt         # formats the code: the Rust, the page scripts and the style sheets
 ```
 
-The recipes run cargo with quiet flags, so the output stays short.
+With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the dev shell then loads whenever you enter the folder, with no `nix develop`. [nix-direnv](https://github.com/nix-community/nix-direnv) caches it, so that it loads at once after the first time. Put your own additions in `.envrc.local`, which git ignores.
+
+The recipes run cargo with quiet flags, so the output stays short. [standards/just/](./standards/just/README.md) holds those that all projects share, and the rules for the others.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one.
+
+The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them and the style sheets, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
+
+`just test-js` runs the page scripts' tests with Deno, and `just check` and CI run it too. A test is a `*_test.js` file beside the script it tests, which the root `deno.json` finds. A page script's pure logic goes in a file of its own that uses no `dioxus`, and the Rust code joins it in front of the script that calls it, with `concat!` of the two `include_str!`s, so that the page still gets one script; `page_scripts.d.ts` declares its functions for the type check, as for `ui/find_stops.js`. A page script is no module, since Dioxus runs it whole, so a test loads its top-level functions with `loadPageScript` from `ui/page_script_testing.js`, which also has an `assertEquals`. The tests import no `node:` module, whose types would change the page scripts' timers in the type check, and no package, which would need the network. They may read the files under `crates/` and nothing else. A test of code that may hang, as ghostty-web's WebAssembly, runs it in a `Worker` and stops the worker on a timeout, as `terminal_page/osc8_filter_test.js` does.
 
 On Wayland, the desktop finds the window's icon through a desktop entry, which a build from source does not install, so KWin and the taskbar show a generic icon. `just desktop-entry` installs one for your user in `~/.local/share`, kept out of the app menu, with the icon. Restart the app to see it. Delete both files before you install a packaged Yetack, whose menu entry this one would hide: `rm ~/.local/share/applications/yetack-desktop.desktop ~/.local/share/icons/hicolor/scalable/apps/yetack.svg`.
 
@@ -39,7 +46,7 @@ transcribe.cpp builds as shared libraries: its own, ggml's two, and a CPU module
 
 On Windows the app starts without the DLLs, with dictation off, and Settings' Voice tab says why.
 The dev shell turns off `NIX_ENFORCE_PURITY`: its check would drop the paths into `target` from the app's link and its run path.
-A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as [releasing.md](./releasing.md) sets it, in step 2.
+A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as the release's workflow, `.github/workflows/release-windows.yml`, sets it ([releasing.md](./releasing.md), step 2).
 
 Releases are built as [releasing.md](./releasing.md) says.
 
@@ -58,6 +65,7 @@ cargo test -p cockpit_mobile --features app -- --ignored   # needs sshd and ssh-
 - `just mobile` opens the app in a window of a phone's size, with the libraries the desktop app needs. `just mobile --demo` shows made-up servers and agents, and `just mobile --demo machines` opens another scene: `src/demo.rs` lists them. `just mobile --data <folder>` keeps the app's files in that folder.
 - `just mobile-screenshots` takes a picture of each scene under Xvfb, in `target/mobile-screenshots/`.
 - `just mobile-apk` builds the debug APK, `target/android/yetack-mobile-debug.apk`. [contrib/android/build-apk.sh](../contrib/android/build-apk.sh) says what it needs.
+- `just mobile-apk-github` builds that APK on GitHub instead, from the current branch as it is pushed, and signs it here with this computer's debug key, which never leaves it. The phone can then install it over an app this computer signed before: `adb install -r <the APK it names>`. Uninstalling the app first would delete its SSH key and its servers. [contrib/android/github-apk.sh](../contrib/android/github-apk.sh) says what it needs.
 
 To check the Android code without an APK, give `ring`'s build the NDK's compiler, `<llvm>` being `toolchains/llvm/prebuilt/linux-x86_64/bin` in the NDK:
 
@@ -69,11 +77,22 @@ AR_aarch64_linux_android=<llvm>/llvm-ar \
 
 ## CI
 
-CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request.
-It runs plain cargo, without Nix, on Linux and on Windows: it checks, lints and tests the workspace and the mobile app's window, and keeps the Windows desktop app's release build as an artifact.
+CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request, and a newer push to the same branch cancels the older one's run.
+It runs plain cargo, without Nix, on Linux and on Windows: it lints and tests the workspace and the mobile app's window.
+Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
 Its Windows job is the only real Windows test.
-Its Linux job also puts the app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there.
-To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab.
+To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
+The Release check (`.github/workflows/release-check.yml`) builds what only a release needs, and runs only when started by hand, before each release ([releasing.md](./releasing.md)): it puts the Linux app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there, and it builds the Windows zip and app with the Release Windows workflow, as the release does.
+The Release Windows workflow (`.github/workflows/release-windows.yml`), started by hand on a release's tag, builds that release's Windows zip and app ([releasing.md](./releasing.md), step 2). The Release check runs it on its own commit.
+[test-and-ci-speed.md](./test-and-ci-speed.md) says how to keep the tests and CI fast.
+
+## Updates
+
+On the first of each month, Dependabot opens pull requests that update the actions, the crates and `flake.lock`, as its settings in `.github/dependabot.yml` say. CI tests the first two. It does not use Nix, so before merging an update of `flake.lock`, run `just check` in its dev shell.
+
+`flake.lock` also decides the version of Deno. When `deno --version` changes in the dev shell, put the new version in `ci.yml` in the same pull request.
+
+Dependabot leaves Dioxus alone, since it comes from a fork whose hash `flake.nix` also names. CI takes the latest stable Rust by itself.
 
 ## Checking Unix code from Windows
 
@@ -92,7 +111,7 @@ The daemon crates have no C dependencies, so their Linux tests build on Windows 
 3. Run the test binaries in WSL.
 
 The tests find their programs and scripts through `env!`, which gives Windows paths that Linux reads as relative names.
-For the run, replace those paths in the test files with absolute Linux paths, such as `BINARY` and `SCRIPT` in `update_daemon.rs` or the fake `claude` in `e2e.rs`, and don't commit that change.
+For the run, replace those paths in the test files with absolute Linux paths, such as the paths of `yetack` and of the update script in `update_daemon.rs`, or the fake `claude` in `e2e.rs`, and don't commit that change.
 The `update_daemon` tests fail in about 4 of 10 full runs in WSL, on `main` too, because a start or a stop of the daemon times out over `/mnt/c`.
 Run a failing test again on its own.
 

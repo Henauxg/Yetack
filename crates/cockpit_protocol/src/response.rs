@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::account::{AccountState, EnvironmentCredentials};
 use crate::agent::Effort;
 use crate::base64_bytes::Base64;
 use crate::details::{AgentDetails, ContextUsage, McpServer, SlashCommand};
 use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
-use crate::ids::{AccountId, AgentId, ClaudeSessionId, Seq};
+use crate::harness::{HarnessModels, MachineHarness};
+use crate::ids::{AgentId, ProfileId, Seq, SessionId};
 use crate::machine_load::MachineLoad;
+use crate::profile::{EnvironmentCredentials, ProfileState};
 use crate::request::Prompt;
 use crate::session_search::{SessionCount, SessionSearchEnd};
 use crate::speech_hints::SpeechHintsFile;
@@ -78,7 +79,7 @@ pub enum ResponseBody {
     History(HistoryPage),
     /// The details as the agent's last details event left them.
     Details {
-        details: AgentDetails,
+        details: Box<AgentDetails>,
         /// The daemon's last event when it answered: a details event after it changes these
         /// details, and one up to it is in them. `None` before the daemon's first event.
         last_seq: Option<Seq>,
@@ -88,6 +89,13 @@ pub enum ResponseBody {
         servers: Vec<McpServer>,
     },
     McpSignIn(McpSignIn),
+    /// Open `url` in a browser on any device, and type `code` there.
+    CodeSignIn {
+        url: String,
+        code: String,
+    },
+    /// For `profiles.models`.
+    Models(HarnessModels),
     Commands {
         commands: Vec<SlashCommand>,
     },
@@ -202,6 +210,10 @@ pub enum ResponseBody {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cut_short: bool,
     },
+    /// For `agent.locate_files`, where each file asked for is now, in the order asked.
+    FileLocations {
+        locations: Vec<FileLocation>,
+    },
     /// For `agent.read_file`, no file matches the relative path asked for, after a search that
     /// went as far as `ignored` says.
     FileNotFound {
@@ -226,7 +238,7 @@ pub enum ResponseBody {
     /// For `sessions.list`, `sessions.lookup` and `sessions.older`.
     Sessions {
         sessions: Vec<PastSession>,
-        /// For `sessions.list`, each account's count; for `sessions.older`, the account's. A
+        /// For `sessions.list`, each profile's count; for `sessions.older`, the profile's. A
         /// daemon that sends the counts to `sessions.list` also answers `sessions.search`,
         /// `sessions.search_cancel`, `sessions.lookup` and `sessions.older`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,18 +246,22 @@ pub enum ResponseBody {
     },
     SessionSearchEnded(SessionSearchEnd),
     MachineLoad(MachineLoad),
+    /// For `machine.harnesses`.
+    Harnesses {
+        harnesses: Vec<MachineHarness>,
+    },
     ClaudeDefaults(ClaudeDefaults),
-    /// Every account, the default one first.
-    Accounts {
-        accounts: Vec<AccountState>,
+    /// Every profile, the default one first.
+    Profiles {
+        profiles: Vec<ProfileState>,
         /// Whether the daemon's environment has `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`,
-        /// which an account that takes its credentials from it passes to its agents. Older
+        /// which a profile that takes its credentials from it passes to its agents. Older
         /// daemons write `environment_api_key`, about the key alone.
         #[serde(alias = "environment_api_key")]
         environment_credentials: EnvironmentCredentials,
     },
-    /// The account added or changed.
-    Account(AccountState),
+    /// The profile added or changed.
+    Profile(ProfileState),
     /// For `tasks.list`: every task, oldest first.
     Tasks {
         tasks: Vec<Task>,
@@ -300,6 +316,30 @@ pub fn is_pdf_name(name: &str) -> bool {
 pub struct CommandChanges {
     pub added: Vec<String>,
     pub removed: Vec<String>,
+}
+
+/// Where a file the agent changed is now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLocation {
+    /// As asked for.
+    pub path: PathBuf,
+    pub now: FileNow,
+}
+
+/// What `agent.locate_files` found at a path the agent changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum FileNow {
+    /// The file is still there, or the daemon could not tell: it was refused, or the lookup of
+    /// the files of its name stopped before the end of the checkout.
+    Here,
+    /// Gone, and `to`, absolute, is the only file of its name in the git checkout that held it:
+    /// the agent may have moved it there.
+    Moved { to: PathBuf },
+    /// Gone, and several files of its name are in that checkout.
+    Several,
+    /// Gone, and no file of its name is in that checkout, or no checkout held it.
+    Gone,
 }
 
 /// A file a search found, absolute, with what tells it apart from another of the same name.
@@ -406,22 +446,24 @@ pub enum OlderItems {
 /// it, and its tooltip the rest.
 pub const MAX_FIRST_PROMPT_CHARS: usize = 500;
 
-/// A Claude session on the daemon's machine, which `sessions.resume` can bring back.
+/// A session of an agent's program on the daemon's machine, which `sessions.resume` can bring back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PastSession {
-    pub id: ClaudeSessionId,
+    pub id: SessionId,
     pub title: String,
     pub folder: PathBuf,
+    /// The Unix epoch when the program does not say.
     pub last_activity: Timestamp,
+    /// Zero when nothing counts them, as for a program that keeps its own sessions.
     pub turns: u32,
     /// The text of the session's first prompt that is no slash command, on one line, cut at
     /// [`MAX_FIRST_PROMPT_CHARS`]. `None` without one, and from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
-    /// The account whose folder holds the session. The default account when missing, as from a
-    /// daemon that predates accounts.
+    /// The profile whose folder holds the session. The default profile when missing, as from a
+    /// daemon that predates profiles.
     #[serde(default)]
-    pub account: AccountId,
+    pub profile: ProfileId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,14 +496,14 @@ pub enum ErrorCode {
     AgentRunning,
     /// The file is too large to send, or is not text.
     FileUnreadable,
-    /// Claude Code answered with an error, or could not start.
-    ClaudeFailed,
+    /// The harness answered with an error, or could not start.
+    HarnessFailed,
     /// Claude Code, git or the file system did not answer in time.
     Timeout,
     /// The daemon's machine cannot do it, such as measuring its load without `/proc`.
     Unsupported,
-    /// The account cannot go: an agent uses it.
-    AccountInUse,
+    /// The profile cannot go: an agent uses it.
+    ProfileInUse,
     /// A fault in the daemon.
     Internal,
 }

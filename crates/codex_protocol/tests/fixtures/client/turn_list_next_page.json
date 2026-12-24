@@ -1,0 +1,11 @@
+{
+  "id": 1,
+  "method": "thread/turns/list",
+  "params": {
+    "threadId": "thread-1",
+    "cursor": "page-2",
+    "limit": 20,
+    "sortDirection": "desc",
+    "itemsView": "full"
+  }
+}

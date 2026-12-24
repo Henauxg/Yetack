@@ -3,11 +3,12 @@
 //! lists its agent's commands, and so does a task's that runs in an existing agent.
 //!
 //! The agent of the new agent page, or of a task's run in a new agent, has not started yet, so it
-//! has no list of commands: the palette lists those of an agent of the same machine and account.
+//! has no list of commands: the palette lists those of an agent of the same machine and profile.
+//! A program without slash commands has no palette.
 //! An agent in the page's folder has the very list the new agent will have; one in another
 //! folder may lack this folder's own commands, or have some that do not work here.
 
-use cockpit_protocol::{AccountId, AgentId, SlashCommand};
+use cockpit_protocol::{AgentId, Capability, HarnessKind, ProfileId, SlashCommand};
 
 use super::actions::{self, Direction, PaletteEntry};
 use super::app_state::{AgentEntry, AppState};
@@ -17,9 +18,8 @@ use super::prompt_box::{PromptDraft, PromptField};
 use super::quotes::QuoteEditor;
 use super::requests::Outgoing;
 use super::tasks::{self, Place};
-use super::ui_state::PaletteOrigin;
 use super::utf16_offset::Utf16Offset;
-use super::{accounts, folder_field};
+use super::{folder_field, harnesses, profiles};
 use crate::machine::MachineId;
 
 /// The field a palette serves.
@@ -104,7 +104,7 @@ pub enum SourcePlace {
 }
 
 /// The open palette. Its source is chosen as it opens, so that the list stays the same under the
-/// highlight: a change of folder, account or machine takes the focus out of the prompt, which
+/// highlight: a change of folder, profile or machine takes the focus out of the prompt, which
 /// closes the palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenPalette {
@@ -114,14 +114,14 @@ pub struct OpenPalette {
 
 /// The agent whose commands the palette of `prompt` lists, its folder field holding `folder`.
 /// A task that runs in an existing agent lists that agent's. Otherwise it is an agent of the
-/// page's machine and account: one in `folder` first, then one whose commands the app has, then
+/// page's machine and profile: one in `folder` first, then one whose commands the app has, then
 /// the latest one active.
 pub fn source(state: &AppState, prompt: PromptField, folder: &str) -> Option<CommandSource> {
     match prompt {
         PromptField::NewAgent => {
             let form = state.ui.pages.new_agent()?;
-            let account = accounts::new_agent_account(state, form);
-            among(state, form.machine, account, FieldOwner::NewAgent, folder)
+            let profile = profiles::new_agent_profile(state, form);
+            among(state, form.machine, profile, FieldOwner::NewAgent, folder)
         }
         PromptField::Task(tab) => {
             let form = tasks::form(state, tab)?;
@@ -134,20 +134,20 @@ pub fn source(state: &AppState, prompt: PromptField, folder: &str) -> Option<Com
                         place: SourcePlace::SameFolder,
                     }),
                 Place::NewAgent => {
-                    let account = tasks::form_account(state, form);
-                    among(state, form.machine, account, FieldOwner::Task(tab), folder)
+                    let profile = tasks::form_profile(state, form);
+                    among(state, form.machine, profile, FieldOwner::Task(tab), folder)
                 }
             }
         }
     }
 }
 
-/// The agent of `machine` and `account` whose commands stand for a new agent's in `folder`, which
+/// The agent of `machine` and `profile` whose commands stand for a new agent's in `folder`, which
 /// the field of `owner` holds.
 fn among(
     state: &AppState,
     machine: MachineId,
-    account: AccountId,
+    profile: ProfileId,
     owner: FieldOwner,
     folder: &str,
 ) -> Option<CommandSource> {
@@ -163,7 +163,7 @@ fn among(
     let best = state
         .agents
         .values()
-        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.account == account)
+        .filter(|entry| MachineId::of(entry.id()) == machine && entry.summary.profile == profile)
         .max_by_key(|entry| {
             (
                 in_folder(entry),
@@ -199,6 +199,37 @@ fn source_of(state: &AppState, drafts: &Drafts, field: Field) -> Option<CommandS
     }
 }
 
+/// The machine and the program of the agent `field`'s text goes to. `None` before one is chosen.
+fn runs_in(state: &AppState, drafts: &Drafts, field: Field) -> Option<(MachineId, HarnessKind)> {
+    let of_agent = |agent: AgentId| {
+        let entry = state.agents.get(&agent)?;
+        Some((MachineId::of(agent), entry.summary.harness))
+    };
+    let of_profile = |machine, profile| Some((machine, profiles::harness(state, machine, profile)));
+    match field {
+        Field::Prompt(PromptField::NewAgent) => {
+            let form = state.ui.pages.new_agent()?;
+            of_profile(form.machine, profiles::new_agent_profile(state, form))
+        }
+        Field::Prompt(PromptField::Task(tab)) => {
+            let form = tasks::form(state, tab)?;
+            match form.place {
+                Place::Agent => of_agent(form.agent?),
+                Place::NewAgent => of_profile(form.machine, tasks::form_profile(state, form)),
+            }
+        }
+        Field::Comment => of_agent(drafts.quote_editor.as_ref()?.agent),
+    }
+}
+
+/// Whether the agent of `field` will run in a program without commands, so that a "/" opens
+/// nothing.
+pub fn lacks_commands(state: &AppState, drafts: &Drafts, field: Field) -> bool {
+    runs_in(state, drafts, field).is_some_and(|(machine, harness)| {
+        harnesses::lacks(state, machine, harness, Capability::SlashCommands)
+    })
+}
+
 /// `field`'s text changed, with the caret at `caret`. The "/" word the caret is in opens the
 /// palette and filters it, unless Esc closed it on that word; anywhere else, the palette closes.
 /// Only the drafts change: returns the source agent as the palette opens, for `ask_commands`.
@@ -217,13 +248,14 @@ pub fn typed(
     {
         return None;
     }
+    let lacks_commands = lacks_commands(state, drafts, field);
     let source = source_of(state, drafts, field);
     let slots = slots(drafts, field)?;
     if *slots.text != text {
         return None;
     }
     let caret = caret.byte_offset(text);
-    let word = actions::slash_word_at(text, caret);
+    let word = actions::slash_word_at(text, caret).filter(|_| !lacks_commands);
     if *slots.dismissed != word.map(|word| word.start) {
         *slots.dismissed = None;
     }
@@ -258,7 +290,8 @@ pub fn ask_commands(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         .collect()
 }
 
-/// The commands `field`'s open palette lists, filtered by its query.
+/// The commands `field`'s open palette lists, filtered by its query. The reloads are left out: the
+/// composer's menu runs them, and a field only takes text.
 pub fn entries<'state>(
     state: &'state AppState,
     drafts: &Drafts,
@@ -273,12 +306,10 @@ pub fn entries<'state>(
         .map_or(&[][..], |entry| entry.commands.as_slice());
     let filter = &open.filter;
     let how = actions::command_match(filter);
-    let entries = actions::palette_entries(commands, &filter.query, how, PaletteOrigin::Typed);
-    entries
+    actions::command_entries(commands, &[], &filter.query, how)
         .into_iter()
         .filter_map(|entry| match entry {
             PaletteEntry::Command(command) => Some(command),
-            // The composer's menu runs these: a field only takes text.
             PaletteEntry::Action(_) | PaletteEntry::Reload(_) => None,
         })
         .collect()
@@ -440,11 +471,13 @@ mod tests {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
-    use cockpit_protocol::{AccountId, AgentDetails, AgentStatus, CommandKind, Request, Timestamp};
+    use cockpit_protocol::{AgentDetails, AgentStatus, CommandKind, ProfileId, Request, Timestamp};
 
     use super::*;
     use crate::state::app_state::Loadable;
-    use crate::state::fixtures::{state_with, summary};
+    use crate::state::fixtures::{
+        codex_state_on_an_older_daemon, profile_of, state_with, summary, the_machine_mut,
+    };
     use crate::state::pages::{Page, PageKey, TaskTab};
     use crate::state::ui_state::NewAgentForm;
 
@@ -463,8 +496,8 @@ mod tests {
     }
 
     /// Agent 1 in `/work/shop`, agent 2 in `/work/blog`, active later, and agent 3 of another
-    /// account in `/work/shop`, active latest of all. The new agent page is open on this
-    /// machine, with the default account.
+    /// profile in `/work/shop`, active latest of all. The new agent page is open on this
+    /// machine, with the default profile.
     fn state() -> AppState {
         let mut shop = summary(1, AgentStatus::Idle);
         shop.folder = PathBuf::from("/work/shop");
@@ -472,13 +505,13 @@ mod tests {
         let mut blog = summary(2, AgentStatus::Idle);
         blog.folder = PathBuf::from("/work/blog");
         blog.last_activity_at = Some(Timestamp::from_unix_millis(2_000));
-        let mut other_account = summary(3, AgentStatus::Idle);
-        other_account.folder = PathBuf::from("/work/shop");
-        other_account.account = AccountId::new(7);
-        other_account.last_activity_at = Some(Timestamp::from_unix_millis(3_000));
-        let mut state = state_with(vec![shop, blog, other_account]);
+        let mut other_profile = summary(3, AgentStatus::Idle);
+        other_profile.folder = PathBuf::from("/work/shop");
+        other_profile.profile = ProfileId::new(7);
+        other_profile.last_activity_at = Some(Timestamp::from_unix_millis(3_000));
+        let mut state = state_with(vec![shop, blog, other_profile]);
         state.ui.pages.open(Page::NewAgent(NewAgentForm {
-            account: Some(AccountId::DEFAULT),
+            profile: Some(ProfileId::DEFAULT),
             ..NewAgentForm::default()
         }));
         for (id, name) in [(1, "review"), (2, "release-notes"), (3, "refactor")] {
@@ -508,6 +541,22 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_program_without_commands_opens_no_palette() {
+        let mut state = state();
+        let codex = codex_state_on_an_older_daemon(Vec::new());
+        state.machines = codex.machines;
+        let mut drafts = Drafts::default();
+
+        type_text(&state, &mut drafts, "/re");
+        let claude_code = drafts.new_agent.prompt.palette.take().is_some();
+        the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 0, "Main")];
+        type_text(&state, &mut drafts, "/re");
+
+        assert!(claude_code);
+        assert_eq!(drafts.new_agent.prompt.palette, None);
+    }
+
     fn highlighted(drafts: &Drafts) -> Option<usize> {
         drafts
             .new_agent
@@ -518,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn the_source_is_an_agent_of_the_account_in_the_folder_else_the_latest() {
+    fn the_source_is_an_agent_of_the_profile_in_the_folder_else_the_latest() {
         let state = state();
 
         let in_folder = source(&state, PromptField::NewAgent, "/work/shop/");
@@ -538,7 +587,7 @@ mod tests {
                 agent: agent(2),
                 place: SourcePlace::OtherFolder
             }),
-            "agent 3 is the latest, but of another account"
+            "agent 3 is the latest, but of another profile"
         );
         assert_eq!(untyped.map(|source| source.agent), Some(agent(2)));
     }
@@ -559,7 +608,7 @@ mod tests {
     fn an_agent_of_another_machine_is_no_source() {
         let mut state = state();
         for entry in state.agents.values_mut() {
-            entry.summary.account = AccountId::new(7);
+            entry.summary.profile = ProfileId::new(7);
         }
         let server = MachineId::new(4);
         let mut remote = summary(1, AgentStatus::Idle);
@@ -811,16 +860,16 @@ mod tests {
 
     /// A comment on agent 2's message: its palette lists agent 2's own commands.
     fn commenting(state: &AppState, drafts: &mut Drafts, text: &str) -> Option<AgentId> {
-        use crate::state::quotes::{self, Passage, QuoteAnchor};
+        use crate::state::quotes::{self, Passage, QuoteAnchor, QuotePlace};
         use cockpit_protocol::ItemId;
 
         if drafts.quote_editor.is_none() {
             let passage = Passage {
-                anchor: QuoteAnchor {
+                anchor: QuotePlace::Chat(QuoteAnchor {
                     item: ItemId::new(4),
                     start: Utf16Offset::new(0),
                     end: Utf16Offset::new(5),
-                },
+                }),
                 raw: "notes".to_owned(),
                 text: "notes".to_owned(),
                 code: false,
@@ -904,7 +953,7 @@ mod tests {
         );
     }
 
-    /// The new task page, opened with agent 2 selected: on its machine, account and folder.
+    /// The new task page, opened with agent 2 selected: on its machine, profile and folder.
     fn task_page(state: &mut AppState, drafts: &mut Drafts) -> Field {
         state.ui.selected = Some(agent(2));
         tasks::open_new(state, drafts, SystemTime::UNIX_EPOCH);

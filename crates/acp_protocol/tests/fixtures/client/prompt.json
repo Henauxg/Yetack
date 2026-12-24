@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/prompt",
+  "params": {
+    "sessionId": "session-1",
+    "prompt": [
+      {
+        "type": "image",
+        "data": "iVBORw0KGgo=",
+        "mimeType": "image/png"
+      },
+      {
+        "type": "text",
+        "text": "Fix the cart"
+      }
+    ]
+  }
+}

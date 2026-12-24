@@ -1,0 +1,30 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "config_option_update",
+      "configOptions": [
+        {
+          "id": "model",
+          "name": "Model",
+          "category": "model",
+          "type": "select",
+          "currentValue": "local/example-coder",
+          "options": [
+            {
+              "value": "local/example-coder",
+              "name": "Local / Example Coder"
+            },
+            {
+              "value": "cloud/example-pro",
+              "name": "Cloud / Example Pro",
+              "description": "Slower"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

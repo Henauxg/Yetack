@@ -348,6 +348,20 @@ pub fn shown(path: &Path) -> String {
     PathStyle::of_text(&text).shown(&text).into_owned()
 }
 
+/// A folder's parent, with its separator at the end, and its own name: "/work/" and "parser".
+/// A path that is not absolute stays whole, as the name.
+pub fn parent_and_name(folder: &Path) -> (String, String) {
+    let style = PathStyle::of(folder);
+    let folder = folder.to_string_lossy();
+    if !style.is_absolute(&folder) {
+        return (String::new(), folder.into_owned());
+    }
+    match (style.parent(&folder), style.file_name(&folder)) {
+        (Some(parent), Some(name)) => (style.folder_text(parent), name.to_owned()),
+        _ => (String::new(), style.shown(&folder).into_owned()),
+    }
+}
+
 /// Whether a Windows path may be on a network share: it starts with two separators, `\` or `/`,
 /// as `\\host\share`, `//host/share` and `\\?\UNC\host\share` do, and is no verbatim drive path
 /// (`\\?\C:\`). Opening such a path makes Windows send its host a hash of the user's login.
@@ -549,6 +563,21 @@ mod tests {
         assert_eq!(Unix.join("/work", "a.rs"), "/work/a.rs");
         assert_eq!(Windows.join(r"C:\", "a.rs"), r"C:\a.rs");
         assert_eq!(Windows.join(r"C:\work", "a.rs"), r"C:\work\a.rs");
+    }
+
+    #[test]
+    fn a_folder_splits_into_its_parent_and_its_name() {
+        let parts = |folder: &str| parent_and_name(Path::new(folder));
+        let split = |parent: &str, name: &str| (parent.to_owned(), name.to_owned());
+
+        assert_eq!(parts("/work/tools/parser"), split("/work/tools/", "parser"));
+        assert_eq!(parts("/work"), split("/", "work"));
+        assert_eq!(parts("/"), split("", "/"));
+        assert_eq!(parts("C:/work/parser"), split(r"C:\work\", "parser"));
+        assert_eq!(parts(r"C:\work"), split(r"C:\", "work"));
+        assert_eq!(parts("C:/"), split("", r"C:\"));
+        assert_eq!(parts("parser"), split("", "parser"), "a name typed alone");
+        assert_eq!(parts("tools/parser"), split("", "tools/parser"));
     }
 
     #[test]

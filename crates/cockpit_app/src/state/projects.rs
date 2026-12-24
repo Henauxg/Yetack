@@ -26,7 +26,7 @@ use super::app_state::{AgentEntry, AppState, RecentFolder};
 use super::{grouping, project_menu};
 use crate::machine::MachineId;
 use crate::path_style::{self, PathStyle};
-use crate::prefs::{AccountColor, Project, ProjectId, ProjectRule};
+use crate::prefs::{ProfileColor, Project, ProjectId, ProjectRule};
 
 /// The words of a project key as the page names a group's header: `kept:3`, `repo:<remote>` and
 /// `none`.
@@ -119,7 +119,7 @@ impl From<&ProjectRule> for RuleKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectLook {
     pub name: String,
-    pub color: Option<AccountColor>,
+    pub color: Option<ProfileColor>,
     pub temporary: bool,
 }
 
@@ -349,18 +349,18 @@ pub fn look(state: &AppState, key: &ProjectKey) -> ProjectLook {
 }
 
 /// A temporary project's color, the same for a repository every time.
-fn color_of(repository: &Repository) -> AccountColor {
+fn color_of(repository: &Repository) -> ProfileColor {
     // FNV-1a: stable across runs and versions, unlike the standard hasher.
     let mut hash: u32 = 0x811c_9dc5;
     for byte in repository.as_str().bytes() {
         hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
     }
-    let count = u32::try_from(AccountColor::VARIANTS.len()).unwrap_or(1);
+    let count = u32::try_from(ProfileColor::VARIANTS.len()).unwrap_or(1);
     let index = usize::try_from(hash % count).unwrap_or(0);
-    AccountColor::VARIANTS
+    ProfileColor::VARIANTS
         .get(index)
         .copied()
-        .unwrap_or(AccountColor::Blue)
+        .unwrap_or(ProfileColor::Blue)
 }
 
 /// The projects the sidebar heads when it groups by project, in its order: the kept ones, the
@@ -414,11 +414,10 @@ pub fn move_targets(state: &AppState) -> Vec<ProjectKey> {
     targets
 }
 
-/// A new kept project for the agent, named after its repository or its folder, with the agent
-/// moved into it.
-pub fn create_for(state: &mut AppState, agent: AgentId) -> Option<ProjectId> {
+/// The name of a new project for the agent: its repository's, or its folder's.
+pub fn suggested_name(state: &AppState, agent: AgentId) -> Option<String> {
     let entry = state.agents.get(&agent)?;
-    let name = match &entry.summary.repository {
+    Some(match &entry.summary.repository {
         Some(repository) => repository.name().to_owned(),
         None => {
             let folder = entry.summary.folder.to_string_lossy();
@@ -427,10 +426,20 @@ pub fn create_for(state: &mut AppState, agent: AgentId) -> Option<ProjectId> {
                 .unwrap_or(NEW_PROJECT_NAME)
                 .to_owned()
         }
-    };
-    let id = create(state, &name);
+    })
+}
+
+/// A new kept project for the agent, under its suggested name, with the agent moved into it.
+pub fn create_for(state: &mut AppState, agent: AgentId) -> Option<ProjectId> {
+    let name = suggested_name(state, agent)?;
+    Some(create_named_for(state, agent, &name))
+}
+
+/// A new kept project named `name`, with the agent moved into it.
+pub fn create_named_for(state: &mut AppState, agent: AgentId, name: &str) -> ProjectId {
+    let id = create(state, name.trim());
     move_agent(state, agent, &ProjectKey::Kept(id));
-    Some(id)
+    id
 }
 
 /// Makes the temporary project of `repository` a kept one, at the end of the order, or finds
@@ -456,25 +465,25 @@ pub fn keep(state: &mut AppState, repository: &Repository) -> ProjectId {
 
 /// A new kept project, with no rule: its agents are the ones moved to it.
 pub fn create(state: &mut AppState, name: &str) -> ProjectId {
-    let used: Vec<AccountColor> = state
+    let used: Vec<ProfileColor> = state
         .prefs
         .projects
         .list
         .iter()
         .map(|project| project.color)
         .collect();
-    let color = AccountColor::VARIANTS
+    let color = ProfileColor::VARIANTS
         .iter()
         .copied()
         .find(|color| !used.contains(color))
-        .unwrap_or(AccountColor::Blue);
+        .unwrap_or(ProfileColor::Blue);
     add(state, name.to_owned(), color, Vec::new())
 }
 
 fn add(
     state: &mut AppState,
     name: String,
-    color: AccountColor,
+    color: ProfileColor,
     rules: Vec<ProjectRule>,
 ) -> ProjectId {
     let projects = &mut state.prefs.projects;
@@ -557,7 +566,7 @@ pub fn rename(state: &mut AppState, id: ProjectId, name: &str) {
     }
 }
 
-pub fn set_color(state: &mut AppState, id: ProjectId, color: AccountColor) {
+pub fn set_color(state: &mut AppState, id: ProjectId, color: ProfileColor) {
     if let Some(project) = kept_mut(state, id) {
         project.color = color;
     }
@@ -1057,7 +1066,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,

@@ -8,21 +8,19 @@ use std::time::{Duration, Instant};
 use cockpit_client::{SessionError, SessionUpdate, Welcome};
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, AnswerState, Catchup, Event, EventRecord, ItemBody,
-    PendingId, SignInWait, Snapshot, TranscriptItem,
+    PendingId, ProfileId, SignInWait, Snapshot, TranscriptItem,
 };
 
-use super::accounts::{self, SignIns};
-use super::app_state::{
-    AgentEntry, AppState, Arrival, CARD_EXIT, ConnectionState, HeldFinish, LastError,
-};
+use super::app_state::{AgentEntry, AppState, Arrival, ConnectionState, HeldFinish, LastError};
 use super::drafts::Drafts;
+use super::profiles::{self, SignIns};
 use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
-    actions, claude_command, daemon_start, daemon_update, details_updates, file_reread, file_tree,
-    git, grouping, machine_sources, move_progress, notification_levels, pages, past_sessions,
-    project_menu, projects, resume, saved_files, sending, speech_hints, tasks, terminal_menu,
-    terminals,
+    actions, claude_command, code_sign_in, daemon_start, daemon_update, details_updates,
+    file_reread, file_tree, git, grouping, harnesses, machine_sources, move_progress,
+    notification_levels, pages, past_sessions, profile_usage, project_menu, projects, resume,
+    saved_files, sending, speech_hints, tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -85,13 +83,17 @@ fn apply_session_update(
             agent_tools,
             agent_session: _,
             claude_command,
+            home,
             daemon_id,
+            harnesses,
         }) => {
             known.connection = ConnectionState::Connected;
             known.retry_error = None;
             known.agent_tools = agent_tools;
             known.daemon_id = Some(daemon_id);
+            known.harnesses = harnesses;
             known.claude_command = claude_command;
+            known.home = home;
             known.daemon_version = Some(daemon_version);
             known.daemon_commit = daemon_commit;
             known.replayed_through = match catchup {
@@ -105,13 +107,17 @@ fn apply_session_update(
             // The daemon may have been updated.
             known.folders_unknown = false;
             known.claude_defaults.forget();
+            known.models.forget();
+            known.code_sign_ins.forget();
             daemon_start::connected(known);
             daemon_update::connected(state, machine);
             apply_catchup(state, drafts, catchup, machine);
             terminals::connected(state, machine);
             git::connected(state, machine);
             speech_hints::connected(state, machine);
+            file_tree::connected(state, machine);
             tasks::connected(state, machine);
+            harnesses::connected(state, machine);
             machine_sources::connected(state, machine);
             Vec::new()
         }
@@ -159,6 +165,10 @@ fn apply_session_update(
             tasks::changed(state, machine, listed);
             Vec::new()
         }
+        SessionUpdate::HarnessesChanged(listed) => {
+            harnesses::changed(state, machine, listed);
+            Vec::new()
+        }
         SessionUpdate::SessionSearch(progress) => {
             past_sessions::progress(state, machine, progress);
             Vec::new()
@@ -169,11 +179,11 @@ fn apply_session_update(
 /// Keeps when the app saw the agent's turn start, for a daemon that does not send its own. A
 /// turn runs while the agent works or waits for an answer. The daemon sends a queued prompt as a
 /// turn ends, so the agent works on without a pause: a turn's end starts the next one, until the
-/// agent idles. An agent that waits only for its account's sign-in runs no turn.
+/// agent idles. An agent that waits only for its profile's sign-in runs no turn.
 fn note_turn_start(state: &mut AppState, event: &Event, now: Instant) {
     let in_turn = |summary: &AgentSummary| {
         matches!(
-            accounts::turn_status(summary),
+            profiles::turn_status(summary),
             AgentStatus::Working | AgentStatus::NeedsYou
         )
     };
@@ -216,7 +226,7 @@ pub fn apply_catchup(
         plan_usage,
         settings,
         last_seq: _,
-        accounts,
+        profiles,
         other_plan_usage,
     } = snapshot;
     // The messages the app still holds have not left: they stay with their agent.
@@ -239,14 +249,16 @@ pub fn apply_catchup(
     if let Some(known) = state.machines.get_mut(machine) {
         known.plan_usage = plan_usage;
         known.settings = settings;
-        known.accounts = accounts;
-        // A new connection may reach another daemon: its accounts' sign-ins are asked again.
+        past_sessions::profiles_changed(known, &profiles);
+        known.profiles = profiles;
+        // A new connection may reach another daemon: its profiles' sign-ins are asked again.
         known.sign_ins = SignIns::default();
         known.other_plan_usage = other_plan_usage
             .into_iter()
-            .map(|account| (account.account, account.usage))
+            .map(|profile| (profile.profile, profile.usage))
             .collect();
     }
+    profile_usage::snapshot_arrived(state, machine);
     // The snapshot holds the agents the daemon still has, closed or not.
     state
         .ui
@@ -313,6 +325,14 @@ pub fn apply_catchup(
         .retain(|agent, _| agents.contains_key(agent));
     state
         .ui
+        .closed_tabs
+        .retain(|agent, _| agents.contains_key(agent));
+    state
+        .ui
+        .closed_dock
+        .take_if(|closed| !agents.contains_key(&closed.agent));
+    state
+        .ui
         .layouts
         .retain(|agent, _| agents.contains_key(agent));
     state
@@ -343,7 +363,8 @@ pub fn apply_catchup(
         .ui
         .chat_finds
         .retain(|agent| agents.contains_key(agent));
-    drafts.retain_agents(|agent| agents.contains_key(&agent));
+    // The agents of a machine that has not answered yet are unknown, not gone.
+    drafts.retain_agents(|agent| MachineId::of(agent) != machine || agents.contains_key(&agent));
     for agent in gone {
         actions::forget_in_windows(state, agent);
     }
@@ -481,13 +502,11 @@ pub fn apply(
             if let Some(entry) = state.agents.get_mut(&agent) {
                 if let Some(pending) = closed_card(&item.body) {
                     entry.answers_sent.remove(pending);
+                    entry.answers_refused.remove(pending);
                 }
-                let now = Instant::now();
-                entry
-                    .cards_leaving
-                    .retain(|_, answered| now.duration_since(*answered) < CARD_EXIT);
+                entry.drop_cards_left();
                 if looked_at && answers_a_waiting_request(&entry.transcript, &item) {
-                    entry.cards_leaving.insert(item.id, now);
+                    entry.cards_leaving.insert(item.id, Instant::now());
                 }
                 entry.note_call(&item, Instant::now());
                 entry.transcript.change(item);
@@ -509,15 +528,14 @@ pub fn apply(
             None
         }
         Event::CommandsChanged { agent, commands } => {
-            if let Some(entry) = state.agents.get_mut(&agent) {
-                entry.commands = commands;
-            }
+            actions::commands_arrived(state, drafts, agent, commands);
             None
         }
         Event::PlanUsageChanged(plan_usage) => {
             if let Some(known) = state.machines.get_mut(machine) {
                 known.plan_usage = plan_usage;
             }
+            profile_usage::usage_arrived(state, machine, ProfileId::DEFAULT);
             None
         }
         Event::SettingsChanged(settings) => {
@@ -526,17 +544,26 @@ pub fn apply(
             }
             None
         }
-        Event::AccountPlanUsageChanged(changed) => {
+        Event::ProfilePlanUsageChanged(changed) => {
+            let profile = changed.profile;
             if let Some(known) = state.machines.get_mut(machine) {
-                known
-                    .other_plan_usage
-                    .insert(changed.account, changed.usage);
+                known.other_plan_usage.insert(profile, changed.usage);
             }
+            profile_usage::usage_arrived(state, machine, profile);
             None
         }
-        Event::AccountsChanged { accounts } => {
+        Event::ProfileSignInEnded { profile, error } => {
+            code_sign_in::ended(state, machine, profile, error);
+            None
+        }
+        Event::ProfileSpendChanged { profile, spend } => {
+            profile_usage::spend_changed(state, machine, profile, spend);
+            None
+        }
+        Event::ProfilesChanged { profiles } => {
             if let Some(known) = state.machines.get_mut(machine) {
-                known.accounts = accounts;
+                past_sessions::profiles_changed(known, &profiles);
+                known.profiles = profiles;
                 known.sign_ins.refresh();
             }
             None
@@ -604,6 +631,8 @@ pub fn forget_agent(
     state.ui.pressed_dock.remove(&agent);
     state.ui.bottom_picks_file.remove(&agent);
     state.ui.closed_files.remove(&agent);
+    state.ui.closed_tabs.remove(&agent);
+    state.ui.closed_dock.take_if(|closed| closed.agent == agent);
     state.ui.layouts.remove(&agent);
     state.ui.terminal_docks.retain(|(shown, _)| *shown != agent);
     state.ui.side_terminal.remove(&agent);
@@ -635,8 +664,8 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
     if state.ui.closing.contains(&agent) {
         return None;
     }
-    let account_name = accounts::account(state, MachineId::of(agent), summary.account)
-        .map(|account| account.name.clone());
+    let profile_name = profiles::profile(state, MachineId::of(agent), summary.profile)
+        .map(|profile| profile.name.clone());
     let Some(entry) = state.agents.get_mut(&agent) else {
         state.agents.insert(agent, AgentEntry::new(summary));
         saved_files::restore(state, agent);
@@ -649,9 +678,9 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
     let after = summary.status;
     if after == AgentStatus::NeedsYou && before != AgentStatus::NeedsYou {
         let body = if summary.sign_in_wait == SignInWait::Waiting {
-            match account_name {
-                Some(name) => format!("The account {name} is not signed in."),
-                None => "Its account is not signed in.".to_owned(),
+            match profile_name {
+                Some(name) => format!("The profile {name} is not signed in."),
+                None => "Its profile is not signed in.".to_owned(),
             }
         } else {
             summary.activity.clone().unwrap_or_else(|| {
@@ -790,9 +819,10 @@ mod tests {
 
     use cockpit_client::ConnectError;
     use cockpit_protocol::{
-        AgentDetails, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit, CostUsd,
-        Image, ImageMediaType, ItemId, NoticeKind, PendingId, PlanUsage, Question, ReleaseVersion,
-        Seq, Settings, TaskProgress, TerminalId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
+        AgentDetails, AllowOnce, Approval, ApprovalAnswer, ApprovalDecision, Base64, BuildCommit,
+        Capability, CostUsd, Decline, HarnessInfo, HarnessKind, Image, ImageMediaType, ItemId,
+        NoticeKind, PendingId, PlanUsage, Question, ReleaseVersion, Seq, Settings, TaskProgress,
+        TerminalId, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
     };
 
     use super::*;
@@ -800,8 +830,8 @@ mod tests {
     use crate::prefs::{Dock, GroupBy, HiddenStatuses, NotificationLevel};
     use crate::state::find::{self, FindPane};
     use crate::state::fixtures::{
-        DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, placed, state_with, summary,
-        the_machine, the_machine_mut,
+        DAEMON_COMMIT, DAEMON_VERSION, MACHINE, connected_update, connected_with_home, placed,
+        state_with, summary, the_machine, the_machine_mut,
     };
     use crate::state::folder_field::FieldOwner;
     use crate::state::pages::PageKey;
@@ -828,7 +858,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -857,7 +887,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -884,7 +914,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -948,7 +978,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -986,7 +1016,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1034,7 +1064,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1080,6 +1110,43 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_keeps_the_messages_for_the_agents_of_a_machine_not_connected_yet() {
+        let (devbox, atlas) = (MachineId::new(1), MachineId::new(2));
+        let mut state = state_with(Vec::new());
+        for machine in [devbox, atlas] {
+            let label = DaemonLabel::ssh("server".to_owned());
+            state.machines.insert(machine, MachineState::new(label));
+        }
+        let mut listed = summary(1, AgentStatus::Idle);
+        listed.id = devbox.app_agent(AgentId::new(1));
+        let mut drafts = Drafts::default();
+        let gone = devbox.app_agent(AgentId::new(2));
+        let unknown = atlas.app_agent(AgentId::new(1));
+        for agent in [listed.id, gone, unknown] {
+            drafts.draft_mut(agent).text = "Fix the tide offset.".to_owned();
+        }
+        let kept = [listed.id, unknown];
+
+        apply_update(
+            &mut state,
+            &mut drafts,
+            connected_update(Catchup::Snapshot(Snapshot {
+                agents: vec![listed],
+                plan_usage: PlanUsage::default(),
+                settings: Settings::default(),
+                last_seq: None,
+                profiles: Vec::new(),
+                other_plan_usage: Vec::new(),
+            })),
+            Instant::now(),
+            devbox,
+        );
+
+        let left: Vec<AgentId> = drafts.composer.keys().copied().collect();
+        assert_eq!(left, kept, "only the agent its own machine dropped goes");
+    }
+
+    #[test]
     fn a_machines_snapshot_and_events_leave_the_other_machines_alone() {
         let devbox = MachineId::new(1);
         let on_devbox = |id| devbox.app_agent(AgentId::new(id));
@@ -1099,7 +1166,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: None,
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             })),
             Instant::now(),
@@ -1333,6 +1400,47 @@ mod tests {
         );
     }
 
+    /// Each welcome gives the machine's home folder, and a daemon that does not say leaves none.
+    #[test]
+    fn the_welcome_gives_the_machines_home_folder() {
+        let mut state = state_with(Vec::new());
+
+        connect(&mut state, connected_with_home("/home/dev"));
+        let with_home = the_machine(&state).home.clone();
+        connect(&mut state, connected_update(Catchup::Replay));
+        let without = the_machine(&state).home.clone();
+
+        assert_eq!(with_home, Some(PathBuf::from("/home/dev")));
+        assert_eq!(without, None);
+    }
+
+    /// Each welcome gives the machine's harnesses, in place of those the last one gave.
+    #[test]
+    fn the_welcome_gives_the_machines_harnesses() {
+        let mut state = state_with(Vec::new());
+        let with = |capabilities| {
+            let harnesses = vec![HarnessInfo {
+                kind: HarnessKind::ClaudeCode,
+                capabilities,
+            }];
+            let mut update = connected_update(Catchup::Replay);
+            if let SessionUpdate::Connected(welcome) = &mut update {
+                welcome.harnesses.clone_from(&harnesses);
+            }
+            (update, harnesses)
+        };
+        let (first, first_harnesses) = with(vec![Capability::Fork, Capability::Cost]);
+        let (second, second_harnesses) = with(vec![Capability::Cost]);
+
+        connect(&mut state, first);
+        let stored_first = the_machine(&state).harnesses.clone();
+        connect(&mut state, second);
+        let stored_second = the_machine(&state).harnesses.clone();
+
+        assert_eq!(stored_first, first_harnesses);
+        assert_eq!(stored_second, second_harnesses);
+    }
+
     /// Applies `summary` as the event numbered `seq`, at `now`.
     fn updated(state: &mut AppState, seq: u64, summary: AgentSummary, now: Instant) -> Vec<Alert> {
         let record = EventRecord {
@@ -1481,7 +1589,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(2)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             })),
         );
@@ -1593,11 +1701,14 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: None,
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         };
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let send_allow = |state: &mut AppState| {
             let mut requests =
@@ -1644,12 +1755,15 @@ mod tests {
                 reason: None,
                 answer,
                 tool_call: Some(ItemId::new(1)),
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             }),
         };
         let allowed = || {
             AnswerState::Answered(ApprovalAnswer {
                 decision: ApprovalDecision::Allow,
                 message: None,
+                always: None,
             })
         };
         for entry in state.agents.values_mut() {
@@ -1702,6 +1816,7 @@ mod tests {
             pending: pending.clone(),
             questions: Vec::new(),
             answer: AnswerState::Cancelled,
+            decline: Decline::Unavailable,
         };
 
         apply(
@@ -1721,6 +1836,38 @@ mod tests {
         assert!(!drafts.questions.contains_key(&pending));
     }
 
+    #[test]
+    fn a_question_that_closes_drops_why_its_answer_was_refused() {
+        let mut state = state_with(vec![summary(1, AgentStatus::NeedsYou)]);
+        let agent = AgentId::new(1);
+        let pending = PendingId::new("request-1".to_owned());
+        if let Some(entry) = state.agents.get_mut(&agent) {
+            let why = "Hours takes a whole number".to_owned();
+            entry.answers_refused.insert(pending.clone(), why);
+        }
+        let mut change = |answer| {
+            let question = Question {
+                pending: pending.clone(),
+                questions: Vec::new(),
+                answer,
+                decline: Decline::Unavailable,
+            };
+            let changed = Event::TranscriptChanged {
+                agent,
+                item: TranscriptItem {
+                    id: ItemId::new(1),
+                    parent: None,
+                    body: ItemBody::Question(question),
+                },
+            };
+            apply(&mut state, &mut Drafts::default(), record(changed), MACHINE);
+            state.agents[&agent].answers_refused.len()
+        };
+
+        assert_eq!(change(AnswerState::Waiting), 1);
+        assert_eq!(change(AnswerState::Cancelled), 0);
+    }
+
     /// The question of an agent that is gone is never answered, so its draft would stay.
     #[test]
     fn a_removed_agent_leaves_no_question_draft() {
@@ -1736,6 +1883,7 @@ mod tests {
                 pending,
                 questions: Vec::new(),
                 answer: AnswerState::Waiting,
+                decline: Decline::Unavailable,
             };
             if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
                 entry.transcript.append(TranscriptItem {
@@ -1795,7 +1943,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1845,7 +1993,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1894,7 +2042,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -1921,8 +2069,7 @@ mod tests {
             media_type: ImageMediaType::Png,
             data: Base64::new("iVBORw0KGgo=".to_owned()),
         };
-        let path = PathBuf::from("/tmp/shots/mockup.png");
-        chat_images::open_full_view(&mut state, AgentId::new(1), path, Arc::new(image));
+        chat_images::open_attached_image(&mut state, AgentId::new(1), Arc::new(image));
         assert!(!state.ui.pages.is_empty());
 
         apply(
@@ -2029,7 +2176,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2098,7 +2245,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2181,7 +2328,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: Settings::default(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2237,7 +2384,7 @@ mod tests {
                 plan_usage: PlanUsage::default(),
                 settings: settings.clone(),
                 last_seq: Some(Seq::new(40)),
-                accounts: Vec::new(),
+                profiles: Vec::new(),
                 other_plan_usage: Vec::new(),
             }),
             MACHINE,
@@ -2277,7 +2424,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_for_the_accounts_sign_in_runs_no_turn() {
+    fn a_wait_for_the_profiles_sign_in_runs_no_turn() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let agent = AgentId::new(1);
         let start = Instant::now();

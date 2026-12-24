@@ -1,0 +1,23 @@
+{
+  "fmt": {
+    "lineWidth": 100,
+    "include": ["crates/**/*.js", "crates/**/*.css"]
+  },
+  "lint": {
+    "include": ["crates/**/*.js"],
+    "rules": {
+      "tags": ["recommended"],
+      "exclude": ["no-window", "no-window-prefix"]
+    }
+  },
+  "test": {
+    "include": ["crates/**/*_test.js"]
+  },
+  "compilerOptions": {
+    "checkJs": true,
+    "strict": false,
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "types": ["./page_scripts.d.ts"]
+  },
+  "exclude": ["crates/cockpit_app/assets/"]
+}

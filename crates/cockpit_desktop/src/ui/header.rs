@@ -7,11 +7,13 @@ use std::time::SystemTime;
 
 use cockpit_app::keymap::Command;
 use cockpit_app::machine::MachineId;
-use cockpit_app::state::accounts::{self, Billing, PlanChip};
 use cockpit_app::state::file_tree::LineTotals;
+use cockpit_app::state::product::Product;
+use cockpit_app::state::profiles::{self, Billing, PlanChip};
+use cockpit_app::state::usage_words::{self, PlanWords};
 use cockpit_app::state::{
-    AgentEntry, Loadable, MachineState, Popover, TitlePlace, actions, claude_code_version,
-    file_tree, git, terminals, title_emoji,
+    Loadable, MachineState, Popover, TitlePlace, actions, agent_badge, claude_code_version,
+    file_tree, git, harnesses, terminals, title_emoji, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -22,14 +24,17 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
-use crate::ui::accounts::{AccountDot, AccountTag, PlanAccounts};
 use crate::ui::agent_schedules::{RunOfChip, SchedulesChip};
 use crate::ui::branch_card::CardHover;
 use crate::ui::emoji_picker::EmojiPicker;
+use crate::ui::harness_tile::HarnessTile;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::load_card::{LoadCard, LoadChip};
 use crate::ui::notification_levels::AgentNotificationTag;
 use crate::ui::presence::{Presence, use_presence};
+use crate::ui::profiles::{
+    PlanProfiles, ProfileDot, ProfileTag, RefreshChip, RefreshFailure, SpendLines, plan_windows,
+};
 
 const AT_LIMIT_PERCENT: u8 = 100;
 
@@ -45,10 +50,10 @@ enum WindowLevel {
 }
 
 impl WindowLevel {
-    /// From 80 %, or when Claude Code warns, the window is close to its limit; at 100 %, or when
-    /// Claude Code refuses, it is at its limit. A window that [`accounts::has_reset`] is neither.
+    /// From 80 %, or when the program warns, the window is close to its limit; at 100 %, or when
+    /// the program refuses, it is at its limit. A window that [`profiles::has_reset`] is neither.
     fn new(usage: &WindowUsage, now: SystemTime) -> Self {
-        if accounts::has_reset(usage, now) {
+        if profiles::has_reset(usage, now) {
             return Self::Normal;
         }
         let percent = usage.utilization.map(format::percent).unwrap_or(0);
@@ -160,15 +165,20 @@ pub fn Header() -> Element {
     let summary = &entry.summary;
     let status_class = format::agent_status_class(summary);
     let status_label = format::agent_status_label(summary);
-    let account = summary.account;
+    let profile = summary.profile;
     let machine = MachineId::of(agent);
-    let account_label = accounts::label(&state, machine, account);
-    let chip = accounts::plan_chip(&state, machine, account, now);
+    let profile_label = profiles::label(&state, machine, profile);
+    let logo = agent_badge::shows_logos(&state).then(|| Product::of_summary(&state, summary));
+    let chip = profiles::plan_chip(&state, machine, profile, now);
     let plan = match chip {
         PlanChip::Percent(percent) => percent,
-        PlanChip::Environment | PlanChip::NotSignedIn | PlanChip::Provider(_) => None,
+        PlanChip::Console(_)
+        | PlanChip::Environment
+        | PlanChip::NotSignedIn
+        | PlanChip::Provider(_)
+        | PlanChip::OwnModels => None,
     };
-    let context = context_percent(entry);
+    let context = usage_words::context_percent(entry);
     let files = file_tree::changes(entry);
     let LineTotals { added, removed } = files.totals();
     let usage_open = state.ui.popover == Some(Popover::Usage);
@@ -180,19 +190,27 @@ pub fn Header() -> Element {
     };
     let files_open = file_tree::pane_open(&state, agent);
     let terminal_open = terminals::on_screen(&state);
-    let plan_text = plan.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
-    let context_text = context.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
+    let plan_text = usage_words::percent_text(plan);
+    let context_text = usage_words::percent_text(context);
+    let PlanWords {
+        key: plan_key,
+        value: plan_value,
+    } = PlanWords::of(chip);
+    let plan_value_class = (chip == PlanChip::NotSignedIn).then_some("warning");
     let plan_words = match chip {
         PlanChip::Percent(_) => format!("plan {plan_text}"),
+        PlanChip::Console(Some(spent)) => format!("API {}", format::cost(spent)),
+        PlanChip::Console(None) => "API billing".to_owned(),
         PlanChip::Environment => "API key".to_owned(),
         PlanChip::NotSignedIn => "not signed in".to_owned(),
         PlanChip::Provider(route) => format::route_label(route).to_owned(),
+        PlanChip::OwnModels => "its own models".to_owned(),
     };
-    let account_words = account_label
+    let profile_words = profile_label
         .as_ref()
         .map(|label| format!(" of {}", label.name))
         .unwrap_or_default();
-    let usage_label = format!("Usage: {plan_words}{account_words}, context {context_text}");
+    let usage_label = format!("Usage: {plan_words}{profile_words}, context {context_text}");
     let changes_label = if files.changed.is_empty() {
         "Files".to_owned()
     } else {
@@ -280,8 +298,14 @@ pub fn Header() -> Element {
                         span { class: "status-dot", aria_hidden: true }
                         span { class: "pill-label", "{status_label}" }
                     }
-                    if let Some(label) = account_label.clone() {
-                        AccountTag { label }
+                    if let Some(program) = logo {
+                        span { class: "header-program", title: "{program.name()}",
+                            HarnessTile { program }
+                            span { class: "visually-hidden", "{program.name()}" }
+                        }
+                    }
+                    if let Some(label) = profile_label.clone() {
+                        ProfileTag { label }
                     }
                     SchedulesChip { agent }
                     RunOfChip { agent }
@@ -324,22 +348,15 @@ pub fn Header() -> Element {
                     aria_label: "{usage_label}",
                     onclick: move |_| cockpit.change(|state| actions::toggle_usage(state, agent)),
                     span { class: "chip-full",
-                        if let Some(label) = &account_label {
-                            AccountDot { color: label.color }
+                        if let Some(label) = &profile_label {
+                            ProfileDot { color: label.color }
                         }
-                        match chip {
-                            PlanChip::Percent(_) => rsx! {
-                                span { span { class: "chip-key", "Plan" } " {plan_text}" }
-                            },
-                            PlanChip::Environment => rsx! {
-                                span { class: "chip-key", "API key" }
-                            },
-                            PlanChip::NotSignedIn => rsx! {
-                                span { span { class: "chip-key", "Plan" } " " span { class: "warning", "?" } }
-                            },
-                            PlanChip::Provider(route) => rsx! {
-                                span { class: "chip-key", "{format::route_short_label(route)}" }
-                            },
+                        span {
+                            span { class: "chip-key", "{plan_key}" }
+                            if let Some(value) = plan_value {
+                                " "
+                                span { class: plan_value_class, "{value}" }
+                            }
                         }
                         span { class: "chip-separator", aria_hidden: true }
                         span { span { class: "chip-key", "Context" } " {context_text}" }
@@ -407,15 +424,6 @@ fn UntestedNote(agent: AgentId, note: Option<String>) -> Element {
     }
 }
 
-fn context_percent(entry: &AgentEntry) -> Option<u8> {
-    let reported = entry
-        .details
-        .loaded()
-        .and_then(|details| details.context.as_ref())
-        .map(|context| context.percent);
-    reported.or(entry.summary.context_percent)
-}
-
 /// The narrow chip: the plan on the outer ring, the agent's context on the inner one.
 fn rings(plan: Option<u8>, context: Option<u8>) -> String {
     let outer = f64::from(plan.unwrap_or(0)) / 100.0 * OUTER_RING;
@@ -434,23 +442,15 @@ fn UsageCard() -> Element {
     let Some(entry) = state.selected() else {
         return rsx! {};
     };
-    let agent_account = entry.summary.account;
+    let agent_profile = entry.summary.profile;
     let machine = MachineId::of(entry.id());
-    let several = accounts::shows_labels(&state, machine);
-    let usage = accounts::plan_usage(&state, machine, agent_account);
-    let windows: Vec<(UsageWindow, WindowUsage)> = usage
-        .map(|usage| {
-            usage
-                .windows
-                .iter()
-                .map(|(window, usage)| (*window, *usage))
-                .collect()
-        })
-        .unwrap_or_default();
+    let several = profiles::shows_labels(&state, machine);
+    let usage = profiles::plan_usage(&state, machine, agent_profile);
+    let windows = plan_windows(&state, machine, agent_profile);
     let updated = usage
-        .and_then(accounts::updated_at)
+        .and_then(profiles::updated_at)
         .map(|moment| format::ago_in_sentence(moment, now));
-    let billed_to_key = accounts::billing(&state, machine, agent_account) == Billing::Environment;
+    let billing = profiles::billing(&state, machine, agent_profile);
     // Before the connection, the plan's windows are unknown, not missing.
     let plan_loading = !state
         .selected_machine_state()
@@ -476,17 +476,35 @@ fn UsageCard() -> Element {
     let (cache_text, cache_low) = cache_left(summary.cache_expires_at, now);
     let cost = format::cost(summary.cost);
     let turns = summary.turns;
+    let program = Product::of_summary(&state, summary).name();
+    let cache_timer = harnesses::has_cache_timer(summary.harness);
+    let shows_cost = turn_end::shows_cost(&state, entry.id());
     rsx! {
-        div { class: if several { "popover usage-card accounts-card" } else { "popover usage-card" },
+        div { class: if several { "popover usage-card profiles-card" } else { "popover usage-card" },
             if several {
-                PlanAccounts { machine, agent_account }
+                PlanProfiles { machine, agent_profile }
+            } else if billing == Billing::Console {
+                div { class: "card-section",
+                    span { class: "section-title", "API billing, all agents" }
+                    SpendLines { machine, profile: agent_profile }
+                }
+            } else if billing == Billing::OwnModels {
+                div { class: "card-section",
+                    span { class: "section-title", "{program}" }
+                    span { class: "muted small", "{profiles::OWN_MODELS_NOTE}" }
+                }
             } else {
                 div { class: "card-section",
-                    div { class: "card-row",
+                    div { class: "card-row plan-head",
                         span { class: "section-title", "Plan, all agents" }
-                        if let Some(updated) = &updated {
+                        if billing == Billing::Plan {
+                            RefreshChip { machine, profile: agent_profile }
+                        } else if let Some(updated) = &updated {
                             span { class: "muted small", "Updated {updated}" }
                         }
+                    }
+                    if billing == Billing::Plan {
+                        RefreshFailure { machine, profile: agent_profile }
                     }
                     if windows.is_empty() && plan_loading {
                         for width in ["104px", "92px"] {
@@ -497,7 +515,7 @@ fn UsageCard() -> Element {
                             span { class: "skeleton", style: "height: 6px", aria_hidden: true }
                         }
                     } else if windows.is_empty() {
-                        span { class: "muted small", "Claude Code has not reported the plan usage yet." }
+                        span { class: "muted small", "{program} has not reported the plan usage yet." }
                     }
                     for (window, usage) in windows {
                         WindowRow { window, usage, now }
@@ -525,18 +543,30 @@ fn UsageCard() -> Element {
                 } else if context_unknown {
                     span { class: "skeleton", style: "height: 8px", aria_hidden: true }
                 }
-                div { class: "card-row",
-                    span { "Prompt cache" }
-                    span { class: if cache_low { "warning" } else { "" }, "{cache_text}" }
+                if cache_timer {
+                    div { class: "card-row",
+                        span { "Prompt cache" }
+                        span { class: if cache_low { "warning" } else { "" }, "{cache_text}" }
+                    }
                 }
                 div { class: "card-row", span { "Turns" } span { "{turns}" } }
-                div { class: "card-row", span { "Cost at API prices" } span { "{cost}" } }
-                if billed_to_key {
-                    span { class: "muted small", "Billed to the API key at these prices." }
-                } else {
-                    span { class: "muted small", "An estimate. The plan does not charge per token." }
+                if shows_cost {
+                    div { class: "card-row", span { "Cost at API prices" } span { "{cost}" } }
+                    span { class: "muted small", "{cost_note(billing)}" }
                 }
             }
+        }
+    }
+}
+
+/// What the agent's cost at API prices means for its profile.
+fn cost_note(billing: Billing) -> &'static str {
+    match billing {
+        Billing::Environment => "Billed to the API key at these prices.",
+        Billing::Console => "Billed per token, at these prices.",
+        Billing::OwnModels => "As the program counts it.",
+        Billing::Plan | Billing::NotSignedIn | Billing::Provider(_) => {
+            "An estimate. The plan does not charge per token."
         }
     }
 }
@@ -553,7 +583,7 @@ pub fn cache_left(expires_at: Option<Timestamp>, now: SystemTime) -> (String, bo
 
 #[component]
 fn WindowRow(window: UsageWindow, usage: WindowUsage, now: SystemTime) -> Element {
-    let percent = accounts::current_utilization(&usage, now).map(format::percent);
+    let percent = profiles::current_utilization(&usage, now).map(format::percent);
     let shown = percent.map_or_else(|| "?".to_owned(), |percent| format!("{percent}%"));
     let width = percent.unwrap_or(0);
     let bar_class = WindowLevel::new(&usage, now).bar_class();
@@ -578,21 +608,26 @@ struct BarPart {
     label: String,
 }
 
-#[component]
-fn ContextBar(context: ContextUsage) -> Element {
-    let parts: Vec<BarPart> = context
+/// The parts the program names, or one part for the whole when it names none, as Codex does.
+fn bar_parts(context: &ContextUsage) -> Vec<BarPart> {
+    let part = |class, name: &str, tokens: u32| BarPart {
+        class,
+        tokens,
+        label: format!("{name} {}", format::tokens(u64::from(tokens))),
+    };
+    if context.categories.is_empty() {
+        return vec![part(ContextPart::Messages.class(), "Used", context.tokens)];
+    }
+    let parts = context
         .categories
         .iter()
-        .map(|category| BarPart {
-            class: part_class(&category.name),
-            tokens: category.tokens,
-            label: format!(
-                "{} {}",
-                category.name,
-                format::tokens(u64::from(category.tokens))
-            ),
-        })
-        .collect();
+        .map(|category| part(part_class(&category.name), &category.name, category.tokens));
+    parts.collect()
+}
+
+#[component]
+fn ContextBar(context: ContextUsage) -> Element {
+    let parts = bar_parts(&context);
     let reported: u64 = parts.iter().map(|part| u64::from(part.tokens)).sum();
     // Room the parts leave in the window, when Claude Code does not report the free space.
     let rest = u64::from(context.max_tokens).saturating_sub(reported);
@@ -625,6 +660,23 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_context_without_parts_shows_what_it_uses() {
+        let context = ContextUsage {
+            tokens: 88_000,
+            max_tokens: 400_000,
+            percent: 22,
+            categories: Vec::new(),
+        };
+
+        let labels: Vec<(u32, String)> = bar_parts(&context)
+            .into_iter()
+            .map(|part| (part.tokens, part.label))
+            .collect();
+
+        assert_eq!(labels, [(88_000, "Used 88k".to_owned())]);
+    }
 
     /// Claude Code writes these names: a rename here would leave a part grey.
     #[test]
@@ -680,6 +732,22 @@ mod tests {
             WindowLevel::AtLimit
         );
         assert_eq!(level(0.5, RateLimitStatus::Rejected), WindowLevel::AtLimit);
+    }
+
+    #[test]
+    fn the_cost_note_says_who_bills_per_token() {
+        assert_eq!(
+            cost_note(Billing::Console),
+            "Billed per token, at these prices."
+        );
+        assert_eq!(
+            cost_note(Billing::Environment),
+            "Billed to the API key at these prices."
+        );
+        assert_eq!(
+            cost_note(Billing::Plan),
+            "An estimate. The plan does not charge per token."
+        );
     }
 
     #[test]

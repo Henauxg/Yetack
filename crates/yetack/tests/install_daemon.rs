@@ -14,12 +14,16 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-const BINARY: &str = env!("CARGO_BIN_EXE_yetack");
+#[path = "support/stripped_daemon.rs"]
+mod stripped_daemon;
+
+static BINARY: LazyLock<String> = LazyLock::new(|| stripped_daemon::path("install_daemon"));
 const SCRIPT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../contrib/install-daemon.sh"
@@ -134,8 +138,11 @@ esac
     fn sent_binary(&self) -> (PathBuf, String) {
         let sent = self.path("home/cache/yetack/sent/yetack.a1b2c3");
         fs::create_dir_all(sent.parent().unwrap()).unwrap();
-        fs::copy(BINARY, &sent).unwrap();
-        let said = Command::new(BINARY).arg("--version").output().unwrap();
+        fs::copy(BINARY.as_str(), &sent).unwrap();
+        let said = Command::new(BINARY.as_str())
+            .arg("--version")
+            .output()
+            .unwrap();
         let version = String::from_utf8(said.stdout).unwrap();
         let version = version.trim().strip_prefix("yetack ").unwrap().to_owned();
         (sent, version)
@@ -211,7 +218,7 @@ fn a_sent_binary_becomes_a_running_service_and_the_report_says_what_it_needs() {
     assert!(said.contains(&format!("install-daemon: claude {}", claude.display())));
     assert_eq!(
         fs::read(server.installed()).unwrap(),
-        fs::read(BINARY).unwrap()
+        fs::read(BINARY.as_str()).unwrap()
     );
     let unit = fs::read_to_string(server.unit()).unwrap();
     assert!(unit.contains("ExecStart=%h/.local/share/yetack/bin/yetack serve"));

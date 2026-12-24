@@ -1,0 +1,15 @@
+{
+  "rateLimits": {
+    "planType": "plus",
+    "primary": {
+      "usedPercent": 42,
+      "windowDurationMins": 300,
+      "resetsAt": 1700003600
+    },
+    "secondary": {
+      "usedPercent": 7,
+      "windowDurationMins": 10080,
+      "resetsAt": null
+    }
+  }
+}

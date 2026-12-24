@@ -1,0 +1,656 @@
+/* A mark that stays until you clear it, filled. */
+.row-flag.kept svg {
+  fill: currentColor;
+}
+
+/* An agent's notification level beside its row's time, when it is not "All". It grows in and
+   shrinks out as the flag does. */
+.row-bell {
+  flex: none;
+  display: inline-flex;
+  width: 0;
+  /* Room above the bell for its "?", which `overflow` would cut. */
+  padding-block: 3px;
+  overflow: hidden;
+  opacity: 0;
+  color: var(--dim);
+  transition:
+    width var(--motion-out) var(--ease-in),
+    opacity var(--motion-out) var(--ease-in);
+}
+
+.row-bell.on {
+  width: 16px;
+  opacity: 1;
+  transition:
+    width var(--motion-in) var(--ease-out),
+    opacity var(--motion-in) var(--ease-out);
+}
+
+/* A bell with a "?": notifications only when an agent needs you. Rust sets the font size to the
+   icon's, so that the mark scales with it. */
+.level-bell {
+  display: inline-flex;
+}
+
+/* Tucked against the bell's top right, and no smaller than a readable 10px. */
+.bell-mark {
+  align-self: flex-start;
+  margin: -0.25em 0 0 -0.12em;
+  font: 700 max(0.6em, 10px)/1 var(--sans);
+}
+
+/* Smaller than elsewhere, so that the name and five buttons fit the default sidebar. */
+.sidebar-head .icon-button {
+  width: 28px;
+  height: 32px;
+}
+
+/* At the narrowest sidebar, the name gives way to the buttons. */
+.sidebar-head .app-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bell-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Grey, so that a muted app does not draw the eye. */
+.app-bell.off:not(:hover, .active) {
+  color: var(--dim);
+}
+
+/* Under the control that opens it. `.popover.menu` would put it above. */
+.popover.menu.notification-menu {
+  --enter-y: -4px;
+  left: 0;
+  top: calc(100% + 6px);
+  bottom: auto;
+  width: 250px;
+  transform-origin: top left;
+}
+
+/* Wide enough for "Like the app · only when it needs you" on one line. */
+.popover.menu.notification-menu.agent-notifications {
+  width: max-content;
+  min-width: 250px;
+}
+
+.notification-menu .menu-item {
+  gap: 16px;
+  white-space: nowrap;
+}
+
+.menu-note {
+  margin: 0;
+  padding: 2px 10px 8px;
+  font-size: 11.5px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.listing-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* "Like the app", with the level that gives now. */
+.menu-follow {
+  margin-left: 4px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* A small heading inside a menu, as "Override" above an agent's own levels. */
+.menu-title.menu-section {
+  padding-top: 2px;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* The offer unfolds and folds away, and what is under it moves with it. */
+.override-offer-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: note-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.override-offer-fold.leaving {
+  animation: note-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.override-offer-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* After a change of the app's level, the agents that override it, and the offer to put them on
+   it. */
+.override-offer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 4px 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-divider);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12.5px;
+  white-space: normal;
+}
+
+/* In Settings the box lines up with the setting rows. */
+.page-form.settings .override-offer {
+  margin: 0;
+}
+
+.override-offer-agents {
+  display: flex;
+  flex-direction: column;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.override-offer-agent {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.override-offer-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.machine-to-handle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--violet);
+  font-size: 11px;
+  font-weight: 600;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A row's menu, at the pointer that opened it, kept inside the window by a guess of its height,
+   unless the page's script fits it (`fits-window`). */
+.popover.row-menu {
+  --enter-y: -4px;
+  position: fixed;
+  left: min(var(--menu-x), calc(100vw - 330px));
+  top: max(8px, min(var(--menu-y), calc(100vh - 300px)));
+  bottom: auto;
+  min-width: 200px;
+  /* "Clear the mark at the next message" and its key fit. */
+  max-width: 320px;
+  transform-origin: top left;
+}
+
+/* A menu that the page's script fits to its measured size opens right at the pointer. */
+.popover.row-menu.fits-window {
+  left: var(--menu-x);
+  top: var(--menu-y);
+}
+
+/* A compact menu: the row menu's spacing, which the composer's model and mode menus share. */
+.popover.compact-menu {
+  gap: 0;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.compact-menu .menu-item {
+  min-height: 28px;
+  gap: 16px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.compact-menu .menu-item:disabled,
+.compact-menu .menu-item:disabled:hover,
+.compact-menu .menu-item:disabled:active {
+  background: transparent;
+  color: var(--dim);
+}
+
+.compact-menu .menu-divider {
+  margin: 4px 8px;
+}
+
+.compact-menu.model-menu .menu-title {
+  padding: 6px 8px 2px;
+}
+
+/* A mode, with what it does under it, smaller. */
+.compact-menu .menu-item.two-lines {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  min-height: 0;
+  padding: 4px 8px;
+  white-space: normal;
+}
+
+.menu-sub {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+/* A menu that takes the keys has one highlight, which the pointer and the keys move: no hover of
+   its own, and no ring, since the menu keeps the focus. */
+.keyed-menu:focus,
+.keyed-menu .menu-item:focus-visible {
+  outline: none;
+}
+
+.keyed-menu .menu-item {
+  gap: 8px;
+  transition: none;
+}
+
+.keyed-menu .menu-item:hover {
+  background: transparent;
+}
+
+.keyed-menu .menu-item.highlighted {
+  background: var(--selected);
+}
+
+.keyed-menu .menu-item:enabled:active {
+  background: var(--pressed);
+}
+
+/* The hints, the chevrons and the current value end in one column. */
+.keyed-menu .menu-hint {
+  min-width: 14px;
+  margin-left: 16px;
+  text-align: center;
+}
+
+.keyed-menu .menu-item > .icon {
+  margin-left: 16px;
+  color: var(--dim);
+}
+
+.keyed-menu .menu-item > .menu-value + .icon {
+  margin-left: 0;
+}
+
+.menu-value {
+  margin-left: 16px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+/* A long value, such as a branch, is cut at its end, and its row's label stays whole. */
+.keyed-menu .menu-label:has(+ .menu-value) {
+  flex-shrink: 0;
+}
+
+.keyed-menu .menu-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.keyed-menu .menu-item.danger {
+  color: var(--red);
+}
+
+/* A flat menu's title line, such as a terminal tab's id, lined up with its rows' labels. */
+.keyed-menu .flat-menu-title {
+  padding: 5px 8px 3px;
+}
+
+/* The project menu's head: the project it acts on. */
+.project-menu-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+
+.project-menu-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.menu-swatches {
+  min-height: 30px;
+  gap: 8px;
+  padding: 2px 8px 4px;
+}
+
+.menu-swatches .swatch {
+  width: 18px;
+  height: 18px;
+}
+
+/* The project's name in its header, as a field, where the header's button was. */
+.project-head-field {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+}
+
+.project-name-field {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* The check of a submenu's chosen row, in a column of its own so the labels line up. */
+.menu-check {
+  display: inline-flex;
+  width: 14px;
+  color: var(--text);
+}
+
+/* A row with its submenu, which opens beside it, its first row level with the trigger. */
+.submenu-anchor {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.popover.menu.submenu {
+  --enter-y: 0px;
+  top: -5px;
+  bottom: auto;
+  left: calc(100% + 9px);
+  width: max-content;
+  min-width: 180px;
+  max-width: 300px;
+  gap: 0;
+  padding: 4px;
+  border-radius: 10px;
+  transform-origin: top left;
+}
+
+/* "Like the app · only when it needs you" and its key fit on one line. */
+.popover.menu.submenu.notification-submenu {
+  max-width: none;
+}
+
+/* The working folder the submenu's actions act on: cut at its start, as file paths are, since
+   its end names it. */
+.menu-folder {
+  display: block;
+  padding: 6px 8px 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* The Git submenu's branch line, cut at its end. */
+.menu-folder.menu-git {
+  direction: ltr;
+}
+
+/* A label can be a name from outside the app: it takes the row's free width and is cut there. */
+.menu-label {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Above its line of help, a label keeps its height and is cut at the row's width. */
+.menu-item.two-lines > .menu-label {
+  flex: none;
+  max-width: 100%;
+}
+
+.menu-hint {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* Beside an activity, a long title leaves it room. */
+.row-line:has(> .row-activity:not(.empty)) > .row-title {
+  max-width: 60%;
+}
+
+.row-activity {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-row.unread .row-activity {
+  color: var(--text-soft);
+}
+
+/* A move with its dialog hidden, in place of the activity: a click shows the dialog. */
+.agent-row .row-activity.row-moving {
+  flex: none;
+  margin-left: auto;
+  color: var(--teal);
+  cursor: pointer;
+  transform-origin: left center;
+  transition:
+    color var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.agent-row .row-activity.row-moving:hover {
+  color: var(--text-bright);
+}
+
+.agent-row .row-activity.row-moving:active {
+  transform: scale(var(--press-scale));
+}
+
+.agent-row .row-activity.row-moving.leaving {
+  pointer-events: none;
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* The activity, the tasks and the time come back once the move's text has left. */
+.row-activity.back,
+.row-tasks.back,
+.row-time.back {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* A row and its close button, which shows on hover and on the selected row, as a file tab's
+   does. The row's first line leaves it room then. */
+.row-wrap {
+  position: relative;
+  flex: none;
+}
+
+.row-close {
+  position: absolute;
+  top: calc(50% - 10px);
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dim);
+  visibility: hidden;
+}
+
+.row-wrap:hover .row-close,
+.row-wrap.selected .row-close,
+.row-close:focus-visible {
+  visibility: visible;
+}
+
+.row-wrap:hover > .agent-row > .row-line:first-child,
+.row-wrap.selected > .agent-row > .row-line:first-child {
+  padding-right: 22px;
+}
+
+.row-tasks,
+.row-time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The time of the next message to send later, in the row's own colour, with a clock. */
+.row-time.scheduled {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+}
+
+/* A dragged row stays in its place, dimmed, while a lifted copy follows the pointer, a little to
+   the right, so the line that shows where the row will land stays in view at its start. The
+   page's script adds the copy, the line and the root's class (ui/reorder.rs). */
+.agent-row[data-dragged] {
+  opacity: 0.35;
+}
+
+/* A card's or a badge's keyed wrapper: the box lays out the card itself. */
+.block-slot {
+  display: contents;
+}
+
+.block-card[data-dragged],
+.project-group[data-dragged],
+.acct-card[data-dragged] {
+  opacity: 0.35;
+}
+
+/* A profile card's lifted copy, over the Profiles page. */
+.acct-card.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  transform: translateX(12px) scale(1.01);
+  border-color: rgba(45, 212, 191, 0.45);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  transition: none;
+  animation: lift var(--motion-in) var(--ease-out);
+}
+
+/* A project group's lifted copy shows its header alone, whatever the group's height. */
+.project-group.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  height: auto !important;
+  padding-bottom: 0;
+  overflow: hidden;
+  transform: translateX(24px) scale(1.02);
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  transition: none;
+  animation: lift var(--motion-in) var(--ease-out);
+}
+
+.project-group.drag-ghost .agent-row {
+  display: none;
+}
+
+.project-group.drag-ghost > .project-head-row {
+  margin-bottom: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+/* The end of a project group, which a dragged row can land above. */
+.group-end {
+  height: 0;
+}
+
+/* A block's lifted copy, out of the blocks' box. */
+.block-card.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  transform: translateX(-12px) scale(1.02);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  transition: none;
+}
+
+.agent-row.drag-ghost {
+  position: fixed;
+  z-index: 50;
+  transform: translateX(24px) scale(1.02);
+  border-color: rgba(45, 212, 191, 0.45);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  transition: none;
+  animation: lift var(--motion-in) var(--ease-out);
+}
+
+@keyframes lift {
+  from {
+    transform: translateX(0) scale(1);
+    box-shadow: none;
+  }
+}
+
+html.reordering,
+html.reordering * {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.drop-line {
+  position: fixed;
+  z-index: 40;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--teal);
+  pointer-events: none;
+}
+
+/* A dot marks the line's start, as in a tree view. */
+.drop-line::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+
+.sidebar-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}

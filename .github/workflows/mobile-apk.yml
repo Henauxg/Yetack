@@ -1,0 +1,71 @@
+# Builds the phone app's debug APK. `just mobile-apk-github` starts it, downloads the APK and signs
+# it with the computer's own debug key (contrib/android/github-apk.sh): the runner's key is new at
+# each run, so an APK it signs cannot update an installed app. CI runs it too, to check the build,
+# and keeps nothing.
+# Each action is pinned to a commit, since a tag can move: the comment names its version.
+
+name: Mobile APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "The ABIs, with spaces between: arm64-v8a for a phone, x86_64 for the emulator"
+        required: true
+        default: arm64-v8a
+  workflow_call:
+    inputs:
+      abis:
+        description: The ABIs, with spaces between
+        required: true
+        type: string
+      discard:
+        description: Whether to throw the APK away once it is built
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The versions that contrib/android/build-apk.sh names.
+  NDK_VERSION: 29.0.14206865
+  DX_VERSION: 0.7.10
+  DX_SHA256: 4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      ABIS: ${{ inputs.abis }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the Android packages the runner lacks
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+      - name: Install dx
+        run: |
+          curl -fsSL -o dx.tar.gz "https://github.com/DioxusLabs/dioxus/releases/download/v$DX_VERSION/dx-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$DX_SHA256  dx.tar.gz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/dx"
+          tar -xzf dx.tar.gz -C "$RUNNER_TEMP/dx"
+          rm dx.tar.gz
+      - name: Build the APK
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          export DX="$RUNNER_TEMP/dx/dx"
+          # Unquoted: each ABI is an argument.
+          contrib/android/build-apk.sh $ABIS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !inputs.discard }}
+        with:
+          name: mobile-apk
+          path: target/android/yetack-mobile-debug.apk
+          if-no-files-found: error
+          retention-days: 1

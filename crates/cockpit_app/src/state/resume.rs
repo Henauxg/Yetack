@@ -4,12 +4,13 @@
 
 use std::path::PathBuf;
 
-use cockpit_protocol::{AccountId, AgentId, AgentParams, AgentStatus, ClaudeSessionId, Request};
+use cockpit_protocol::{AgentId, AgentParams, AgentStatus, ProfileId, Request, SessionId};
 
 use super::app_state::{self, AgentEntry, AppState};
 use super::pages::{self, PageKey};
 use super::requests::{Outgoing, Purpose};
-use super::{actions, move_progress};
+use super::ui_state::RelocateAction;
+use super::{actions, move_progress, relocate};
 use crate::machine::MachineId;
 
 /// The bar's chip while the agent has exited.
@@ -22,7 +23,7 @@ pub const RESUMING: &str = "Resuming…";
 /// Resume, once refused.
 pub const TRY_AGAIN: &str = "Try again";
 /// What Resume does.
-pub const RESUME_DOES: &str = "Starts its claude again on the same conversation.";
+pub const RESUME_DOES: &str = "Starts the agent again on the same conversation.";
 
 /// Whether the bar shows above the agent's composer: it exited, and this app is not moving it,
 /// since the bar of the move says what happens meanwhile.
@@ -59,6 +60,14 @@ pub enum FolderState {
     Unknown,
     /// The daemon found no folder there, as after a rename.
     Gone,
+}
+
+/// Whether the refused Resume offers to move the agent: its folder is gone, and it can move.
+pub fn offers_move(state: &AppState, agent: AgentId) -> bool {
+    let refused = state.agents.get(&agent).and_then(refusal);
+    refused.is_some_and(|refusal| refusal.folder_state == FolderState::Gone)
+        && relocate::offered(state, agent, RelocateAction::Move)
+        && relocate::blocked(state, agent, RelocateAction::Move).is_none()
 }
 
 /// Sends `agent.resume`. A click while one is on its way sends nothing.
@@ -117,14 +126,14 @@ pub struct Refusal {
 pub fn session_refused(
     state: &mut AppState,
     machine: MachineId,
-    session: &ClaudeSessionId,
-    account: AccountId,
+    session: &SessionId,
+    profile: ProfileId,
     reason: &str,
 ) -> bool {
     let holder = state.agents.values().find(|entry| {
         MachineId::of(entry.id()) == machine
             && entry.summary.status == AgentStatus::Exited
-            && entry.summary.account == account
+            && entry.summary.profile == profile
             && app_state::own_session(&entry.summary) == Some(session)
     });
     let Some((agent, folder)) = holder.map(|entry| (entry.id(), entry.summary.folder.clone()))
@@ -158,7 +167,7 @@ pub fn refusal(entry: &AgentEntry) -> Option<&ResumeRefusal> {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{ClaudeSessionId, SessionUse};
+    use cockpit_protocol::{SessionId, SessionUse};
 
     use super::*;
     use crate::state::fixtures::{MACHINE, state_with, summary};
@@ -171,7 +180,7 @@ mod tests {
     fn state() -> AppState {
         let mut exited = summary(1, AgentStatus::Exited);
         exited.folder = PathBuf::from("/work/shop");
-        exited.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+        exited.session = Some(SessionId::new("session-1".to_owned()));
         state_with(vec![exited])
     }
 
@@ -261,13 +270,13 @@ mod tests {
         if let Some(entry) = state.agents.get_mut(&agent()) {
             entry.summary.session_use = SessionUse::Fork;
         }
-        let session = ClaudeSessionId::new("session-1".to_owned());
+        let session = SessionId::new("session-1".to_owned());
 
         let opened = session_refused(
             &mut state,
             MACHINE,
             &session,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             "the folder /work/project-1 no longer exists",
         );
 

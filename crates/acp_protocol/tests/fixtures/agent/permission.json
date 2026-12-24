@@ -1,0 +1,39 @@
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "session-1",
+    "toolCall": {
+      "toolCallId": "call-3",
+      "title": "Edit src/cart.rs",
+      "kind": "edit",
+      "status": "pending",
+      "content": [
+        {
+          "type": "diff",
+          "path": "/srv/shop/src/cart.rs",
+          "oldText": "let tax = 2;\n",
+          "newText": "let tax = 1;\n"
+        }
+      ]
+    },
+    "options": [
+      {
+        "optionId": "always",
+        "name": "Always allow edits here",
+        "kind": "allow_always"
+      },
+      {
+        "optionId": "once",
+        "name": "Allow once",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "reject",
+        "name": "Reject",
+        "kind": "reject_once"
+      }
+    ]
+  }
+}

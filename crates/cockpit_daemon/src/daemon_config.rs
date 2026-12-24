@@ -13,6 +13,9 @@ pub const STATE_DIR_FLAG: &str = "state-dir";
 /// Names the `claude` program to run instead of the one on `PATH`, for tests.
 pub const CLAUDE_PROGRAM_ENV: &str = "YETACK_CLAUDE";
 pub(crate) const DEFAULT_CLAUDE_PROGRAM: &str = "claude";
+/// Names the `codex` program to run instead of the one on `PATH`, for tests.
+pub const CODEX_PROGRAM_ENV: &str = "YETACK_CODEX";
+pub(crate) const DEFAULT_CODEX_PROGRAM: &str = "codex";
 /// Claude Code's own setting for its folder, which holds its login, settings and sessions.
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// Names the home folder, which the default state folder and Claude Code's folder need.
@@ -30,13 +33,14 @@ pub(crate) const LOCAL_APP_DATA_ENV: &str = "LOCALAPPDATA";
 pub struct DaemonConfig {
     pub state_dir: PathBuf,
     pub claude_program: PathBuf,
-    /// The default account's Claude Code folder, which its `claude` gets from the daemon's own
+    pub codex_program: PathBuf,
+    /// The default profile's Claude Code folder, which its `claude` gets from the daemon's own
     /// environment: `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder.
     pub claude_config_dir: PathBuf,
     pub claude_config_source: ClaudeConfigSource,
 }
 
-/// Where the default account's folder comes from. Its sign-in command names the folder only when
+/// Where the default profile's folder comes from. Its sign-in command names the folder only when
 /// the daemon's environment did, since a terminal's `claude` finds `.claude` by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaudeConfigSource {
@@ -64,9 +68,12 @@ impl DaemonConfig {
         };
         let claude_program = env::var_os(CLAUDE_PROGRAM_ENV)
             .map_or_else(|| PathBuf::from(DEFAULT_CLAUDE_PROGRAM), PathBuf::from);
+        let codex_program = env::var_os(CODEX_PROGRAM_ENV)
+            .map_or_else(|| PathBuf::from(DEFAULT_CODEX_PROGRAM), PathBuf::from);
         Some(Self {
             state_dir,
             claude_program,
+            codex_program,
             claude_config_dir,
             claude_config_source,
         })

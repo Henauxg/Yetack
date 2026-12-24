@@ -1,5 +1,5 @@
 //! The demo's past sessions, and what a daemon would answer about them: the list with each
-//! account's count, the older ones a page at a time, a session by its id, and a search inside
+//! profile's count, the older ones a page at a time, a session by its id, and a search inside
 //! their conversations, whose progress comes in over a few seconds.
 //!
 //! Every title, prompt and answer here is made up.
@@ -13,13 +13,13 @@ use cockpit_app::sample::{self, PARSER_FOLDER};
 use cockpit_app::state::past_sessions::{self, SearchRun};
 use cockpit_app::state::{self, AppState, Drafts, Outgoing};
 use cockpit_protocol::{
-    AccountId, ClaudeSessionId, MatchedLine, PastSession, Request, ResponseBody, SearchOutcome,
-    SearchScope, SessionCount, SessionCursor, SessionLookupParams, SessionMatch, SessionSearchEnd,
+    MatchedLine, PastSession, ProfileId, Request, ResponseBody, SearchOutcome, SearchScope,
+    SessionCount, SessionCursor, SessionId, SessionLookupParams, SessionMatch, SessionSearchEnd,
     SessionSearchParams, SessionSearchProgress, SessionsOlderParams, Speaker,
 };
 use dioxus::prelude::{ReadableExt, Signal, WritableExt};
 
-use super::{LAB_ACCOUNT, PLATFORM_FOLDER, WORK_ACCOUNT};
+use super::{ACP_PROFILE, LAB_PROFILE, PLATFORM_FOLDER, WORK_PROFILE};
 
 /// The newest sessions `sessions.list` gives, and the sessions of one `sessions.older`.
 const PAGE: usize = 100;
@@ -36,9 +36,9 @@ const STEP: Duration = Duration::from_millis(350);
 const BEFORE_CHARS: usize = 40;
 const LINE_CHARS: usize = 160;
 
-/// A session found by its id in the default account.
+/// A session found by its id in the default profile.
 pub const DEFAULT_ID: &str = "7c1e5a90-3b2d-4f6e-9a81-2d4c6b8e0f13";
-/// A session found by its id in the lab account only.
+/// A session found by its id in the lab profile only.
 pub const LAB_ID: &str = "b4e8d2a6-91c3-4e57-8f0a-6d3b1c9e7a25";
 
 /// A past session and what was said in it.
@@ -162,9 +162,14 @@ const SUFFIXES: [&str; 13] = [
     " on the old branch",
 ];
 
-/// The generated sessions of each account: the default account and the work account have more
+/// The generated sessions of each profile: the default profile and the work profile have more
 /// than one list holds.
-const GENERATED: [(u32, usize); 3] = [(0, 150), (WORK_ACCOUNT, 130), (LAB_ACCOUNT, 12)];
+const GENERATED: [(u32, usize); 4] = [
+    (0, 150),
+    (WORK_PROFILE, 130),
+    (LAB_PROFILE, 12),
+    (ACP_PROFILE, 14),
+];
 
 fn folder_of(folder: &str) -> PathBuf {
     if folder == "calc-parser" {
@@ -190,27 +195,32 @@ fn catalogue(now: SystemTime) -> Vec<DemoSession> {
         })
         .collect();
     sessions.extend(odd_sessions(now));
-    for (account, count) in GENERATED {
-        let topics = TOPICS.iter().cycle().skip(account as usize * 5);
+    for (profile, count) in GENERATED {
+        let kept_by_program = profile == ACP_PROFILE;
+        let topics = TOPICS.iter().cycle().skip(profile as usize * 5);
         for (index, topic) in topics.take(count).enumerate() {
-            let hours = 30 + index as u64 * 7 + u64::from(account) * 2;
+            let hours = 30 + index as u64 * 7 + u64::from(profile) * 2;
             let suffix = SUFFIXES
                 .get(index / TOPICS.len() % SUFFIXES.len())
                 .copied()
                 .unwrap_or_default();
             sessions.push(DemoSession {
                 session: PastSession {
-                    id: ClaudeSessionId::new(format!("demo-old-{account}-{index}")),
+                    id: SessionId::new(format!("demo-old-{profile}-{index}")),
                     title: format!("{}{suffix}", topic.title),
                     folder: folder_of(topic.folder),
                     last_activity: sample::at(now, hours * 3600),
-                    turns: 3 + (index as u32 * 5) % 40,
-                    first_prompt: Some(topic.prompt.to_owned()),
-                    account: AccountId::new(account),
+                    turns: if kept_by_program {
+                        0
+                    } else {
+                        3 + (index as u32 * 5) % 40
+                    },
+                    first_prompt: (!kept_by_program).then(|| topic.prompt.to_owned()),
+                    profile: ProfileId::new(profile),
                 },
                 said: vec![
                     Said::new(Speaker::User, topic.prompt),
-                    Said::new(Speaker::Claude, topic.answer),
+                    Said::new(Speaker::Agent, topic.answer),
                 ],
             });
         }
@@ -227,9 +237,9 @@ fn catalogue(now: SystemTime) -> Vec<DemoSession> {
 fn odd_sessions(now: SystemTime) -> Vec<DemoSession> {
     let long_prompt = "Comparethe/home/dev/projects/acme-platform/services/billing/reconciliation-worker/src/ledger/late_payments/matcher.rs_outputwiththe_expected_fixtures_in_tests/fixtures/late_payments_may.json";
     let session =
-        |id: &str, title: &str, prompt: &str, hours: u64, account: AccountId| DemoSession {
+        |id: &str, title: &str, prompt: &str, hours: u64, profile: ProfileId| DemoSession {
             session: PastSession {
-                id: ClaudeSessionId::new(id.to_owned()),
+                id: SessionId::new(id.to_owned()),
                 title: title.to_owned(),
                 folder: sample::in_folder(
                     PLATFORM_FOLDER,
@@ -238,12 +248,12 @@ fn odd_sessions(now: SystemTime) -> Vec<DemoSession> {
                 last_activity: sample::at(now, hours * 3600),
                 turns: 12,
                 first_prompt: Some(prompt.to_owned()),
-                account,
+                profile,
             },
             said: vec![
                 Said::new(Speaker::User, prompt),
                 Said::new(
-                    Speaker::Claude,
+                    Speaker::Agent,
                     "The matcher skipped the payments whose deadline fell on a weekend.",
                 ),
             ],
@@ -254,39 +264,41 @@ fn odd_sessions(now: SystemTime) -> Vec<DemoSession> {
             "Investigate_the_flaky_reconciliation_pipeline_in_the_payment_gateway_once_more_please",
             long_prompt,
             5,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
         ),
         session(
             DEFAULT_ID,
             "Late payment matcher",
             "Why does the matcher miss the payments made on a Sunday?",
             200,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
         ),
         session(
             LAB_ID,
             "Load test of the matcher",
             "Run the load test of the matcher with a million payments.",
             260,
-            AccountId::new(LAB_ACCOUNT),
+            ProfileId::new(LAB_PROFILE),
         ),
     ]
 }
 
 fn counts(sessions: &[DemoSession]) -> Vec<SessionCount> {
-    let mut counts: BTreeMap<AccountId, u32> = BTreeMap::new();
+    let mut counts: BTreeMap<ProfileId, u32> = BTreeMap::new();
     for demo in sessions {
-        *counts.entry(demo.session.account).or_default() += 1;
+        *counts.entry(demo.session.profile).or_default() += 1;
     }
     counts
         .into_iter()
-        .map(|(account, sessions)| SessionCount { account, sessions })
+        .map(|(profile, sessions)| SessionCount { profile, sessions })
         .collect()
 }
 
-/// `sessions.list`: the newest sessions of every account, and each account's count.
+/// `sessions.list`: the newest sessions of every profile whose sessions the daemon reads itself,
+/// and each one's count.
 pub fn list(now: SystemTime) -> ResponseBody {
-    let all = catalogue(now);
+    let mut all = catalogue(now);
+    all.retain(|demo| demo.session.profile != ProfileId::new(ACP_PROFILE));
     let totals = counts(&all);
     ResponseBody::Sessions {
         sessions: all
@@ -298,21 +310,21 @@ pub fn list(now: SystemTime) -> ResponseBody {
     }
 }
 
-/// `sessions.older`: the account's next sessions after the cursor, or from its newest without one.
+/// `sessions.older`: the profile's next sessions after the cursor, or from its newest without one.
 pub fn older(now: SystemTime, params: &SessionsOlderParams) -> ResponseBody {
     let all = catalogue(now);
     let after = params
         .after
         .as_ref()
         .map(|SessionCursor { last_activity, id }| (*last_activity, id.as_str()));
-    let of_account: Vec<PastSession> = all
+    let of_profile: Vec<PastSession> = all
         .into_iter()
         .map(|demo| demo.session)
-        .filter(|session| session.account == params.account)
+        .filter(|session| session.profile == params.profile)
         .collect();
-    let total = u32::try_from(of_account.len()).unwrap_or(u32::MAX);
+    let total = u32::try_from(of_profile.len()).unwrap_or(u32::MAX);
     ResponseBody::Sessions {
-        sessions: of_account
+        sessions: of_profile
             .into_iter()
             .filter(|session| {
                 after.is_none_or(|after| (session.last_activity, session.id.as_str()) < after)
@@ -320,13 +332,13 @@ pub fn older(now: SystemTime, params: &SessionsOlderParams) -> ResponseBody {
             .take(PAGE)
             .collect(),
         totals: Some(vec![SessionCount {
-            account: params.account,
+            profile: params.profile,
             sessions: total,
         }]),
     }
 }
 
-/// `sessions.lookup`: the session with the id, in each account that has it.
+/// `sessions.lookup`: the session with the id, in each profile that has it.
 pub fn lookup(now: SystemTime, params: &SessionLookupParams) -> ResponseBody {
     ResponseBody::Sessions {
         sessions: catalogue(now)
@@ -400,7 +412,7 @@ pub async fn play_search(
     };
     let sessions: Vec<DemoSession> = catalogue(SystemTime::now())
         .into_iter()
-        .filter(|demo| demo.session.account == params.account)
+        .filter(|demo| demo.session.profile == params.profile)
         .collect();
     let total = u32::try_from(sessions.len()).unwrap_or(u32::MAX);
     let query = params.query.trim().to_owned();

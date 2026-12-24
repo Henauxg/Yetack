@@ -6,12 +6,22 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# The two binaries serve the integration tests only: a fake `claude`, and a daemon in its own
-# process, since the peer check refuses a client inside the daemon's process. The product's
-# binary is `yetack`, in the `yetack` crate.
+# These binaries serve the integration tests only: a fake `claude`, a fake `codex`, a fake agent of
+# the Agent Client Protocol, and a daemon in its own process, since the peer check refuses a client
+# inside the daemon's process. The product's binary is `yetack`, in the `yetack` crate.
 [[bin]]
 name = "fake-claude"
 path = "src/bin/fake_claude.rs"
+test = false
+
+[[bin]]
+name = "fake-codex"
+path = "src/bin/fake_codex.rs"
+test = false
+
+[[bin]]
+name = "fake-acp"
+path = "src/bin/fake_acp.rs"
 test = false
 
 [[bin]]
@@ -20,16 +30,21 @@ path = "src/bin/test_serve.rs"
 test = false
 
 [dependencies]
-base64 = "0.22.1"
+base64 = "0.23.1"
 # A run agent's title names its day in the task's time zone.
 jiff = { version = "1.0.1", default-features = false, features = ["std"] }
 portable-pty = "0.9"
+# Tells a thread's copy from a file that Codex changed since.
+sha2 = "0.11.2"
 # What changed in a terminal's text since an agent read it.
 similar = "3.2.1"
+acp_protocol.workspace = true
 claude_protocol.workspace = true
+codex_protocol.workspace = true
 cockpit_protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shell-words.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

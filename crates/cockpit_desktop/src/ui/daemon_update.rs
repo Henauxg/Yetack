@@ -1,8 +1,10 @@
-//! The screens that update a machine's daemon: in the "No daemon answers" screen's place for this
-//! computer alone, as a dialog otherwise, and the confirmation that names busy agents.
+//! The screens that update a machine's daemon: in the Machines page, in the "No daemon answers"
+//! screen's place for this computer alone, and the confirmation that names busy agents.
 //!
-//! Each screen is a card: the machine's icon with a title and a lead, then what the screen is
-//! about, then its buttons, which "Details" starts when the screen has details to fold open.
+//! Each screen is the machine's icon with a title and a lead, then what the screen is about, then
+//! its buttons, which "Details" starts when the screen has details to fold open. The "No daemon
+//! answers" screen shows it as a card; the Machines page lays it out as the page, under the way
+//! back to its list.
 
 use std::cmp::Ordering;
 
@@ -15,21 +17,21 @@ use cockpit_app::state::daemon_probe::{
 use cockpit_app::state::daemon_update::{
     self, Confirmation, DaemonUpdate, FailedUpdate, UpdateProgress, WaitingText,
 };
-use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::machines::{self, MachineName};
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
 use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
-use cockpit_app::state::{AppState, accounts};
+use cockpit_app::state::{AppState, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
 use crate::no_daemon::{self, DaemonChoice};
-use crate::ui::accounts::CommandBox;
 use crate::ui::app_update::ZypperNote;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machines::machine_icon;
 use crate::ui::no_daemon::{EveryTimeTick, IN_APP_DETAIL};
 use crate::ui::presence::use_presence;
+use crate::ui::profiles::CommandBox;
 use crate::{app_update, local};
 
 const TITLE_ID: &str = "no-daemon-title";
@@ -40,13 +42,6 @@ const RELEASES_URL: &str = "https://github.com/Henauxg/yetack/releases";
 /// What happens to the agents on a restart, as the cards and the confirmation say it.
 const AGENTS_RESUME: &str =
     "A working agent stops its current turn, and every agent resumes its conversation after.";
-
-/// The Machines page shows its list again, in place of a machine's update screens.
-fn back_to_machines(state: &mut AppState) {
-    if let Some(view) = state.ui.pages.machines_mut() {
-        view.update = None;
-    }
-}
 
 /// Where the update screens show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +62,7 @@ impl ScreensPlace {
 }
 
 /// The screen `machine`'s state calls for: a card that offers the update, the update waiting or
-/// under way, or how it failed.
+/// under way, or how it failed. In the Machines page, the way back stays when there is none.
 #[component]
 pub fn DaemonUpdateScreens(machine: MachineId, place: ScreensPlace) -> Element {
     let cockpit: Cockpit = use_context();
@@ -78,13 +73,56 @@ pub fn DaemonUpdateScreens(machine: MachineId, place: ScreensPlace) -> Element {
             cockpit.probe_daemon(machine);
         }
     });
-    let state = cockpit.state.read();
-    let Some(known) = state.machines.get(machine) else {
-        return rsx! {};
-    };
+    let (name, body) = screen(&cockpit.state.read(), machine).unzip();
+    let body = body.flatten();
+    let titled = body.is_some();
+    match place {
+        ScreensPlace::Page => rsx! {
+            div {
+                class: "page-form update-page",
+                role: place.role(),
+                aria_labelledby: titled.then_some(TITLE_ID),
+                aria_label: (!titled).then_some("Machines"),
+                div { class: "page-head",
+                    nav { class: "update-crumbs", aria_label: "Breadcrumb",
+                        button {
+                            class: "crumb-link",
+                            onclick: move |_| cockpit.update(machines::back_to_list),
+                            "Machines"
+                        }
+                        if let Some(name) = name {
+                            span { class: "crumb-arrow", aria_hidden: true,
+                                Icon { kind: IconKind::ChevronRight, size: 12 }
+                            }
+                            span { class: "crumb-here", aria_current: "page", title: "{name}", "{name}" }
+                        }
+                    }
+                }
+                div { class: "page-body update-card", {body} }
+            }
+        },
+        ScreensPlace::NoDaemon => match body {
+            Some(body) => rsx! {
+                div {
+                    class: "no-daemon-card update-card",
+                    role: place.role(),
+                    aria_labelledby: TITLE_ID,
+                    onclick: move |event| event.stop_propagation(),
+                    {body}
+                }
+            },
+            None => rsx! {},
+        },
+    }
+}
+
+/// The machine's name, as the screens give it, and the screen its state calls for, if any. None
+/// when the app no longer knows the machine.
+fn screen(state: &AppState, machine: MachineId) -> Option<(String, Option<Element>)> {
+    let known = state.machines.get(machine)?;
     let MachineName { name, local } = MachineName::new(known);
-    let offer = update_offer::offer(&state, machine);
-    let body = match (known.update.clone(), offer) {
+    let shown = name.clone();
+    let body = match (known.update.clone(), update_offer::offer(state, machine)) {
         (Some(DaemonUpdate::Running(progress) | DaemonUpdate::Reconnecting(progress)), _) => {
             rsx! {
                 ProgressCard { machine, name, local, progress }
@@ -110,17 +148,9 @@ pub fn DaemonUpdateScreens(machine: MachineId, place: ScreensPlace) -> Element {
                 NewerReleaseCard { name, local, offer }
             },
         },
-        (None, None) => return rsx! {},
+        (None, None) => return Some((shown, None)),
     };
-    rsx! {
-        div {
-            class: "no-daemon-card update-card",
-            role: place.role(),
-            aria_labelledby: TITLE_ID,
-            onclick: move |event| event.stop_propagation(),
-            {body}
-        }
-    }
+    Some((shown, Some(body)))
 }
 
 /// What the machine's choice on the "No daemon answers" screen allows. Only this computer has one.
@@ -503,7 +533,7 @@ fn AvailableCard(machine: MachineId, name: String, local: bool, offer: UpdateOff
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(back_to_machines),
+                onclick: move |_| cockpit.update(machines::back_to_list),
                 "Not now"
             }
             if package {
@@ -536,7 +566,7 @@ fn NewerReleaseCard(name: String, local: bool, offer: UpdateOffer) -> Element {
         CardActions { details: Some(offer.details.clone()),
             button {
                 class: "button",
-                onclick: move |_| cockpit.update(back_to_machines),
+                onclick: move |_| cockpit.update(machines::back_to_list),
                 "Close"
             }
         }
@@ -614,7 +644,7 @@ pub fn busy_rows(state: &AppState, agents: &[AgentId]) -> Vec<BusyAgent> {
         .filter_map(|agent| state.agents.get(agent))
         .map(|entry| {
             let background = usize::from(entry.summary.background_running);
-            let (status, doing) = match accounts::turn_status(&entry.summary) {
+            let (status, doing) = match profiles::turn_status(&entry.summary) {
                 AgentStatus::NeedsYou => (AgentStatus::NeedsYou, "waits for you".to_owned()),
                 AgentStatus::Idle if background > 0 => (
                     AgentStatus::Idle,
@@ -803,10 +833,10 @@ fn ProgressCard(
         .join("\n");
     let lead = match plan {
         UpdatePlan::Server(_) if sends => format!(
-            "Hiding this card does not stop the update: the sidebar shows its progress under {name}. Once the file is checked, you can also close the app."
+            "Hiding this screen does not stop the update: the sidebar shows its progress under {name}. Once the file is checked, you can also close the app."
         ),
         UpdatePlan::Server(_) => {
-            "The daemon keeps running until the new version is built. Hiding this card does not stop the update, and neither does closing the app: the update continues on the server.".to_owned()
+            "The daemon keeps running until the new version is built. Hiding this screen does not stop the update, and neither does closing the app: the update continues on the server.".to_owned()
         }
         UpdatePlan::Service(_) => {
             format!("The agents resume once {name} runs version {}.", app.version)
@@ -861,7 +891,7 @@ fn ProgressCard(
                 if hides {
                     button {
                         class: "button primary",
-                        onclick: move |_| cockpit.update(back_to_machines),
+                        onclick: move |_| cockpit.update(machines::back_to_list),
                         "Hide"
                     }
                 }
@@ -1030,5 +1060,60 @@ fn FailedCard(machine: MachineId, name: String, local: bool, failed: FailedUpdat
             }
             UpdateButton { machine, label: again.to_owned(), disabled: !ready }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dioxus::dioxus_core::{AttributeValue, Mutation};
+
+    use super::*;
+
+    /// The Machines page on the update screens of this computer, which needs no update.
+    #[component]
+    fn PageWithNoScreen() -> Element {
+        crate::connection::use_test_cockpit(|| cockpit_app::state::state_with(Vec::new()));
+        rsx! {
+            DaemonUpdateScreens { machine: local::THIS, place: ScreensPlace::Page }
+        }
+    }
+
+    /// With no screen to show, the page names its region itself: no title is there to name it.
+    #[test]
+    fn the_page_with_no_screen_names_its_region() {
+        let mut dom = VirtualDom::new(PageWithNoScreen);
+        let edits = dom.rebuild_to_vec().edits;
+        let attribute = |wanted: &str| {
+            edits.iter().find_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name,
+                    value: AttributeValue::Text(value),
+                    ..
+                } if *name == wanted => Some(value.clone()),
+                _ => None,
+            })
+        };
+
+        assert_eq!(attribute("aria-labelledby"), None);
+        assert_eq!(attribute("aria-label").as_deref(), Some("Machines"));
+    }
+
+    /// With no screen to show, the way back still names the machine the page was on.
+    #[test]
+    fn the_page_with_no_screen_keeps_the_machine_in_its_way_back() {
+        let state = cockpit_app::state::state_with(Vec::new());
+        let known = state
+            .machines
+            .get(local::THIS)
+            .expect("this computer is known");
+        let name = MachineName::new(known).name;
+        let mut dom = VirtualDom::new(PageWithNoScreen);
+        let edits = dom.rebuild_to_vec().edits;
+
+        assert!(!name.is_empty());
+        assert!(edits.iter().any(|edit| matches!(
+            edit,
+            Mutation::CreateTextNode { value, .. } if *value == name
+        )));
     }
 }

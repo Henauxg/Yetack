@@ -104,6 +104,7 @@ mod tests {
             body: ItemBody::Subagent(ToolCall {
                 tool: "Agent".to_owned(),
                 summary: "Replace a crate".to_owned(),
+                kind: None,
                 input: Value::Null,
                 status: ToolCallStatus::Done,
                 output: None,

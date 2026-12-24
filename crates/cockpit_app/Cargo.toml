@@ -29,6 +29,8 @@ tracing.workspace = true
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 # The parser Dioxus opens links with: an address it cannot parse would open as a local file.
 url = "2.5.8"
+# Reads the `%20`s of an address of a file, which `url` keeps encoded.
+percent-encoding = "2.3.2"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,14 +1,17 @@
 //! Bytes that a message carries as base64 text, such as an image's or a PDF's.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 
 /// Bytes in standard base64 with padding, as JSON carries them. Neither reading a message nor
-/// [`Base64::new`] checks the text: [`Base64::decode`] does.
+/// [`Base64::new`] checks the text: [`Base64::decode`] does. A clone shares the text, which can be
+/// megabytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Base64(String);
+pub struct Base64(Arc<str>);
 
 /// The text is not standard base64 with padding.
 #[derive(Debug, thiserror::Error)]
@@ -19,16 +22,16 @@ impl Base64 {
     /// Text that another program wrote as base64, such as Claude Code or the page.
     #[must_use]
     pub fn new(encoded: String) -> Self {
-        Self(encoded)
+        Self(encoded.into())
     }
 
     #[must_use]
     pub fn encode(bytes: &[u8]) -> Self {
-        Self(STANDARD.encode(bytes))
+        Self(STANDARD.encode(bytes).into())
     }
 
     pub fn decode(&self) -> Result<Vec<u8>, NotBase64> {
-        Ok(STANDARD.decode(&self.0)?)
+        Ok(STANDARD.decode(self.as_str())?)
     }
 
     /// The size of the bytes the text encodes, without decoding it: right for valid base64.
@@ -59,6 +62,13 @@ mod tests {
 
         assert_eq!(encoded.as_str(), "JVBERi3i");
         assert_eq!(encoded.decode().unwrap(), b"%PDF-\xe2");
+    }
+
+    #[test]
+    fn a_clone_shares_the_text() {
+        let encoded = Base64::encode(b"hello");
+
+        assert!(Arc::ptr_eq(&encoded.0, &encoded.clone().0));
     }
 
     #[test]

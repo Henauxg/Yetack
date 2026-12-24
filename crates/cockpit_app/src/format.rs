@@ -4,8 +4,8 @@
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    AgentStatus, AgentSummary, ClaudeRoute, Cores, CostUsd, Effort, McpScope, McpServerStatus,
-    PermissionMode, SubagentStatus, Timestamp, TurnEnd, TurnOutcome, UsageWindow,
+    AgentStatus, AgentSummary, ClaudeRoute, Cores, CostUsd, Effort, HarnessKind, McpScope,
+    McpServerStatus, PermissionMode, SubagentStatus, Timestamp, UsageWindow,
 };
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
@@ -41,12 +41,42 @@ pub const MODEL_CHOICES: [ModelChoice; 4] = [
 /// A plan window this full, in percent, is close to its limit.
 pub const CLOSE_TO_LIMIT_PERCENT: u8 = 80;
 
-/// The modes the mode menu offers; the others show only when an agent already runs in them.
-pub const MODE_CHOICES: [PermissionMode; 4] = [
+/// Claude Code's modes in the mode menu.
+const CLAUDE_CODE_MODES: [PermissionMode; 4] = [
     PermissionMode::Default,
     PermissionMode::AcceptEdits,
     PermissionMode::Plan,
     PermissionMode::Auto,
+];
+
+/// Codex has no plan mode here, and no mode that refuses without asking.
+const CODEX_MODES: [PermissionMode; 4] = [
+    PermissionMode::Default,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Auto,
+    PermissionMode::BypassPermissions,
+];
+
+/// The one mode of an ACP agent, whose program has modes of its own.
+const ACP_MODES: [PermissionMode; 1] = [PermissionMode::Default];
+
+/// The modes the mode menu offers for a program; the others show only when an agent already runs
+/// in them.
+pub fn mode_choices(harness: HarnessKind) -> &'static [PermissionMode] {
+    match harness {
+        HarnessKind::ClaudeCode => &CLAUDE_CODE_MODES,
+        HarnessKind::Codex => &CODEX_MODES,
+        HarnessKind::Acp => &ACP_MODES,
+    }
+}
+
+/// The levels Claude Code has, which most models of another program have too.
+pub const EFFORT_CHOICES: [Effort; 5] = [
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::Xhigh,
+    Effort::Max,
 ];
 
 /// The words of a model id that are not its family or version.
@@ -143,25 +173,50 @@ pub fn subagent_status_class(status: SubagentStatus) -> &'static str {
     }
 }
 
-pub fn mode_label(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "Ask first",
-        PermissionMode::AcceptEdits => "Accept edits",
-        PermissionMode::Plan => "Plan",
-        PermissionMode::Auto => "Auto",
-        PermissionMode::DontAsk => "Don't ask",
-        PermissionMode::BypassPermissions => "Bypass permissions",
+/// The mode as its program names it.
+pub fn mode_label(harness: HarnessKind, mode: PermissionMode) -> &'static str {
+    match (harness, mode) {
+        // An ACP agent has no other mode.
+        (HarnessKind::Acp, _) => "As its program asks",
+        (_, PermissionMode::Default) => "Ask first",
+        (HarnessKind::ClaudeCode, PermissionMode::AcceptEdits) => "Accept edits",
+        (HarnessKind::Codex, PermissionMode::AcceptEdits) => "Work in the folder",
+        (_, PermissionMode::Plan) => "Plan",
+        (HarnessKind::ClaudeCode, PermissionMode::Auto) => "Auto",
+        (HarnessKind::Codex, PermissionMode::Auto) => "Auto review",
+        (_, PermissionMode::DontAsk) => "Don't ask",
+        (HarnessKind::ClaudeCode, PermissionMode::BypassPermissions) => "Bypass permissions",
+        (HarnessKind::Codex, PermissionMode::BypassPermissions) => "Full access",
     }
 }
 
-pub fn mode_description(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::Default => "Asks before edits and commands",
-        PermissionMode::AcceptEdits => "Edits files without asking, asks before commands",
-        PermissionMode::Plan => "Reads and plans, changes nothing",
-        PermissionMode::Auto => "A classifier approves most actions, asks for the rest",
-        PermissionMode::DontAsk => "Refuses what the settings do not allow, without asking",
-        PermissionMode::BypassPermissions => "Runs everything without asking",
+pub fn mode_description(harness: HarnessKind, mode: PermissionMode) -> &'static str {
+    match (harness, mode) {
+        (HarnessKind::Acp, _) => "The program's own settings say what it asks you",
+        (HarnessKind::ClaudeCode, PermissionMode::Default) => "Asks before edits and commands",
+        (HarnessKind::Codex, PermissionMode::Default) => {
+            "Runs commands that only read, asks before the others and before edits"
+        }
+        (HarnessKind::ClaudeCode, PermissionMode::AcceptEdits) => {
+            "Edits files without asking, asks before commands"
+        }
+        (HarnessKind::Codex, PermissionMode::AcceptEdits) => {
+            "Edits and runs commands in its folder, asks before it leaves it"
+        }
+        (_, PermissionMode::Plan) => "Reads and plans, changes nothing",
+        (HarnessKind::ClaudeCode, PermissionMode::Auto) => {
+            "A classifier approves most actions, asks for the rest"
+        }
+        (HarnessKind::Codex, PermissionMode::Auto) => {
+            "Works in its folder. Codex's own reviewer answers for the rest"
+        }
+        (_, PermissionMode::DontAsk) => "Refuses what the settings do not allow, without asking",
+        (HarnessKind::ClaudeCode, PermissionMode::BypassPermissions) => {
+            "Runs everything without asking"
+        }
+        (HarnessKind::Codex, PermissionMode::BypassPermissions) => {
+            "Runs everything without asking, anywhere on the machine"
+        }
     }
 }
 
@@ -172,10 +227,12 @@ pub fn effort_label(effort: Effort) -> &'static str {
         Effort::High => "High",
         Effort::Xhigh => "Extra high",
         Effort::Max => "Max",
+        Effort::Ultra => "Ultra",
+        Effort::Persistent => "Persistent",
     }
 }
 
-/// For the effort buttons of the model menu, five in a row.
+/// For the effort buttons of the model menu.
 pub fn effort_short_label(effort: Effort) -> &'static str {
     match effort {
         Effort::Low => "Low",
@@ -183,6 +240,8 @@ pub fn effort_short_label(effort: Effort) -> &'static str {
         Effort::High => "High",
         Effort::Xhigh => "X-high",
         Effort::Max => "Max",
+        Effort::Ultra => "Ultra",
+        Effort::Persistent => "Persist",
     }
 }
 
@@ -257,6 +316,17 @@ pub fn window_label(window: UsageWindow) -> &'static str {
     }
 }
 
+/// A window's name where room is short, as on a closed profile card of the Profiles page.
+pub fn window_short_label(window: UsageWindow) -> &'static str {
+    match window {
+        UsageWindow::FiveHour => "5-hour",
+        UsageWindow::SevenDay => "7-day",
+        UsageWindow::SevenDayOpus => "7-day Opus",
+        UsageWindow::SevenDaySonnet => "7-day Sonnet",
+        UsageWindow::Overage => "Extra usage",
+    }
+}
+
 pub fn scope_word(scope: McpScope) -> &'static str {
     match scope {
         McpScope::User => "user",
@@ -285,7 +355,7 @@ pub fn route_short_label(route: ClaudeRoute) -> &'static str {
     }
 }
 
-/// The service an account's agents send their requests to.
+/// The service a profile's agents send their requests to.
 pub fn route_label(route: ClaudeRoute) -> &'static str {
     match route {
         ClaudeRoute::Anthropic => "Anthropic",
@@ -600,6 +670,27 @@ fn moment_in_sentence_on(moment: DateTime, today: Date) -> String {
     }
 }
 
+/// When a count started, after "since": "today at 14:32", "20 Dec" this year, "20 Dec 2025"
+/// before.
+pub fn count_start(moment: Timestamp, today: Date) -> Option<String> {
+    Some(count_start_on(local(moment)?, today))
+}
+
+fn count_start_on(moment: DateTime, today: Date) -> String {
+    if moment.date() == today {
+        return format!("today at {}", moment.strftime(TIME_TO_MINUTE));
+    }
+    if moment.year() == today.year() {
+        return format!("{} {}", moment.day(), moment.strftime(SHORT_MONTH));
+    }
+    format!(
+        "{} {} {}",
+        moment.day(),
+        moment.strftime(SHORT_MONTH),
+        moment.year()
+    )
+}
+
 /// The whole moment, for a tooltip: "Wednesday 12 Nov 2026, 13:38:05".
 pub fn full_time(moment: Timestamp) -> Option<String> {
     let moment = local(moment)?;
@@ -767,32 +858,6 @@ fn past_between(then: DateTime, now: DateTime, elapsed: Duration) -> Past {
         (_, 1) => Past::Ago("yesterday".to_owned()),
         (_, 2..=6) => Past::Ago(format!("{days} days ago")),
         _ => Past::Date(format!("{} {}", then.day(), then.strftime(SHORT_MONTH))),
-    }
-}
-
-/// The line under a turn, such as "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
-/// `ended` is when the turn ended, as [`moment_in_sentence`] gives it: "at 15:12".
-pub fn turn_end_text(end: &TurnEnd, ended: Option<&str>) -> String {
-    let duration = duration(end.duration);
-    let cost = cost(end.cost);
-    let error = end.error.as_deref().unwrap_or_default();
-    match (end.outcome, ended) {
-        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, Some(ended)) => {
-            format!("The turn failed {ended}, after {duration}: {error}")
-        }
-        (TurnOutcome::Failed | TurnOutcome::NotSignedIn, None) => {
-            format!("The turn failed after {duration}: {error}")
-        }
-        (TurnOutcome::Stopped, Some(ended)) => {
-            format!("Stopped {ended}, after {duration}, {cost} at API prices")
-        }
-        (TurnOutcome::Stopped, None) => format!("Stopped after {duration}, {cost} at API prices"),
-        (TurnOutcome::Completed, Some(ended)) => {
-            format!("Turn done {ended}, in {duration}, {cost} at API prices")
-        }
-        (TurnOutcome::Completed, None) => {
-            format!("Turn done in {duration}, {cost} at API prices")
-        }
     }
 }
 
@@ -994,6 +1059,17 @@ mod tests {
     }
 
     #[test]
+    fn a_count_start_gives_the_time_today_and_the_day_before() {
+        let today = at(12, 13, 40).date();
+        let last_year = civil::date(2025, 12, 20).at(9, 12, 0, 0);
+
+        assert_eq!(count_start_on(at(12, 0, 5), today), "today at 00:05");
+        assert_eq!(count_start_on(at(11, 23, 59), today), "11 Nov");
+        assert_eq!(count_start_on(at(1, 9, 0), today), "1 Nov");
+        assert_eq!(count_start_on(last_year, today), "20 Dec 2025");
+    }
+
+    #[test]
     fn a_moment_in_a_sentence_changes_its_day_at_midnight_and_across_a_new_year() {
         let new_year = civil::date(2027, 1, 1);
         let last_minute = civil::date(2026, 12, 31).at(23, 59, 0, 0);
@@ -1148,48 +1224,6 @@ mod tests {
             time_until(Timestamp::from_unix_millis(0), now),
             NOW,
             "a moment that passed"
-        );
-    }
-
-    #[test]
-    fn the_turns_last_line_says_when_it_ended_once_the_time_is_known() {
-        use cockpit_protocol::TokenUsage;
-
-        let end = |outcome: TurnOutcome, error: Option<&str>| TurnEnd {
-            duration: Duration::from_secs(372),
-            cost: CostUsd::new(0.62),
-            usage: TokenUsage::default(),
-            outcome,
-            error: error.map(str::to_owned),
-            ended_at: None,
-        };
-        let done = end(TurnOutcome::Completed, None);
-        let stopped = end(TurnOutcome::Stopped, None);
-        let failed = end(TurnOutcome::Failed, Some("overloaded"));
-
-        assert_eq!(
-            turn_end_text(&done, Some("at 15:12")),
-            "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&done, None),
-            "Turn done in 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&stopped, Some("yesterday at 15:12")),
-            "Stopped yesterday at 15:12, after 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&stopped, None),
-            "Stopped after 6 min 12 s, $0.62 at API prices"
-        );
-        assert_eq!(
-            turn_end_text(&failed, Some("at 15:12")),
-            "The turn failed at 15:12, after 6 min 12 s: overloaded"
-        );
-        assert_eq!(
-            turn_end_text(&failed, None),
-            "The turn failed after 6 min 12 s: overloaded"
         );
     }
 }

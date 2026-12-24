@@ -18,7 +18,7 @@ use super::docks::{self, Dock, MAIN_DOCKS, TabKey};
 use super::machine_terminals::StartFolder;
 use super::machines::MachineName;
 use super::requests::{Outgoing, Purpose};
-use super::ui_state::{MenuSide, Popover};
+use super::ui_state::{MenuSide, Popover, TerminalsShown};
 use super::{blocks_view, machine_terminals, terminal_menu};
 use crate::machine::MachineId;
 use crate::path_style::PathStyle;
@@ -34,6 +34,9 @@ const SHELL_MENU_ROW: i32 = 28;
 const SHELL_MENU_GAP: i32 = 4;
 /// The room between the shell menu and the window's edge, in pixels.
 const SHELL_MENU_MARGIN: i32 = 8;
+
+/// What the eye of a terminal the agent may read says.
+pub const SHARED_TOOLTIP: &str = "The agent can read this terminal";
 
 /// An agent's terminals, as the pane shows them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,6 +69,16 @@ pub struct DockedTerminal {
     pub terminal: TerminalId,
 }
 
+/// A terminal the page keeps a screen for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct LiveTerminal {
+    #[serde(flatten)]
+    pub docked: DockedTerminal,
+    /// Which of the app's connections to its machine this is. The daemon takes each for another
+    /// client, which has shown no terminal yet: the page shows the terminal afresh.
+    pub connection: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalTab {
     pub terminal: TerminalId,
@@ -85,6 +98,22 @@ impl TerminalTab {
     /// What the tab shows: the user's name for it, else the shell's title.
     pub fn shown_title(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.title)
+    }
+
+    /// The tab's words: its title, or what it is while it has none.
+    pub fn label(&self) -> &str {
+        match self.shown_title() {
+            "" => "shell",
+            title => title,
+        }
+    }
+
+    /// "exit 0", once the shell ended.
+    pub fn exit_label(&self) -> Option<String> {
+        self.exited.map(|exit| match exit.code {
+            Some(code) => format!("exit {code}"),
+            None => "ended".to_owned(),
+        })
     }
 }
 
@@ -169,14 +198,20 @@ pub fn selected(state: &AppState) -> Option<(AgentId, &AgentTerminals)> {
 }
 
 /// Every agent's terminals: the page keeps a screen for these and drops the others.
-pub fn live(state: &AppState) -> Vec<DockedTerminal> {
+pub fn live(state: &AppState) -> Vec<LiveTerminal> {
     state
         .agents
         .iter()
         .flat_map(|(agent, entry)| {
-            entry.terminals.tabs.iter().map(|tab| DockedTerminal {
-                agent: *agent,
-                terminal: tab.terminal,
+            entry.terminals.tabs.iter().map(|tab| LiveTerminal {
+                docked: DockedTerminal {
+                    agent: *agent,
+                    terminal: tab.terminal,
+                },
+                connection: state
+                    .machines
+                    .get(MachineId::of_terminal(tab.terminal))
+                    .map_or(0, |known| known.connections),
             })
         })
         .collect()
@@ -305,6 +340,25 @@ pub fn side_terminal(state: &AppState, agent: AgentId) -> Option<TerminalId> {
     } else {
         picked.or_else(|| first_terminal(&tabs))
     }
+}
+
+/// The file or the terminal `agent`'s `dock` shows, which a page may cover. `None` in a pop-out
+/// window that shows another agent.
+pub fn shown_tab(state: &AppState, agent: AgentId, dock: Dock) -> Option<TabKey> {
+    let terminal = match dock {
+        Dock::Side => side_terminal(state, agent),
+        Dock::Bottom => bottom_terminal(state, agent),
+        Dock::Window(id) => {
+            if state.ui.popouts.get(&id)?.shown != Some(agent) {
+                return None;
+            }
+            state.ui.window_terminal.get(&id).copied()
+        }
+    };
+    terminal.map(TabKey::Terminal).or_else(|| {
+        let view = state.ui.file_view_in(agent, dock)?;
+        Some(TabKey::File(view.path.clone()))
+    })
 }
 
 /// The file shown in the dock the file actions act on, unless a terminal covers it.
@@ -461,8 +515,8 @@ pub fn move_terminal(
 }
 
 /// While terminals or files show, the selected agent's terminals are listed, with the shells a
-/// dock's shell menu offers. While terminals show, an agent with none gets one, in the dock it
-/// opens terminals in, else in the other dock that shows.
+/// dock's shell menu offers. While docks show terminals, an agent with none gets one, in the dock
+/// it opens terminals in, else in the other dock that shows.
 pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     let Some(agent) = state.ui.selected else {
         return Vec::new();
@@ -478,6 +532,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     if !pane && !files {
         return Vec::new();
     }
+    let opens_first = state.ui.shown.terminals == TerminalsShown::InDocks;
     let default = docks::default_dock(state, agent);
     let dock = if docks::terminals_shown(state, agent, default) {
         default
@@ -497,7 +552,8 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
             )]
         }
         Listing::Listed
-            if pane
+            if opens_first
+                && pane
                 && terminals.tabs.is_empty()
                 && !terminals.opening
                 && !terminals.open_failed =>
@@ -528,6 +584,20 @@ pub fn open(
         }),
         Purpose::TerminalOpened { agent },
     )]
+}
+
+/// Opens a terminal with the default shell in the dock `terminal` sits in, from its menu or the
+/// shortcut pressed in it. Nothing opens while another terminal is on its way, as with the "+".
+pub fn open_beside(state: &mut AppState, agent: AgentId, terminal: TerminalId) -> Vec<Outgoing> {
+    let opening = state
+        .agents
+        .get(&agent)
+        .is_none_or(|entry| entry.terminals.opening);
+    if opening {
+        return Vec::new();
+    }
+    let dock = docks::terminal_dock(state, agent, terminal);
+    open(state, agent, None, dock)
 }
 
 /// Marks a terminal of `agent` as on its way to `dock`, which shows. `false` for an agent the app
@@ -892,7 +962,7 @@ pub fn listed(
     terminals.shells = shells;
     terminals.shells_listed = listed.is_some();
     let Some(listed) = listed else {
-        terminals.opening = true;
+        terminals.open_failed = true;
         return;
     };
     for info in listed {
@@ -1149,18 +1219,31 @@ pub fn set_title(state: &mut AppState, agent: AgentId, terminal: TerminalId, tit
     }
 }
 
+/// What the user typed. This client then leads the terminal: the shell writes for its size.
 pub fn input(agent: AgentId, terminal: TerminalId, data: String) -> Outgoing {
+    to_shell(agent, terminal, data, /* answer */ false)
+}
+
+/// What the page's terminal answered by itself to a query of the shell's. The daemon keeps it from
+/// the shell while another client leads the terminal.
+pub fn answer(agent: AgentId, terminal: TerminalId, data: String) -> Outgoing {
+    to_shell(agent, terminal, data, /* answer */ true)
+}
+
+fn to_shell(agent: AgentId, terminal: TerminalId, data: String, answer: bool) -> Outgoing {
     outgoing(
         agent,
         Request::TerminalInput(TerminalInputParams {
             agent: machine_terminals::params(agent, terminal).agent,
             terminal,
             data,
+            answer,
         }),
         Purpose::TerminalKeys,
     )
 }
 
+/// The size of this client's screen, which the terminal takes while the client leads it.
 pub fn resize(agent: AgentId, terminal: TerminalId, size: TerminalSize) -> Outgoing {
     outgoing(
         agent,
@@ -1182,6 +1265,17 @@ pub fn attach(agent: AgentId, terminal: TerminalId) -> Outgoing {
     )
 }
 
+/// No screen shows the terminal any more: a daemon that sends the output of only the terminals a
+/// screen shows stops this one's. An older daemon does not know the request, and the output it goes
+/// on sending is the app's to drop.
+pub fn detach(agent: AgentId, terminal: TerminalId) -> Outgoing {
+    outgoing(
+        agent,
+        Request::TerminalDetach(machine_terminals::params(agent, terminal)),
+        Purpose::TerminalKeys,
+    )
+}
+
 /// `terminal.attach` answered: the page writes it before the output that follows. Only the first
 /// screen of a terminal this window opened is fresh.
 pub fn screen(state: &mut AppState, mut screen: Screen) {
@@ -1196,7 +1290,9 @@ mod tests {
     use std::time::Instant;
 
     use cockpit_client::RequestError;
-    use cockpit_protocol::{AgentStatus, Catchup, CommitHash, Method, ResponseBody};
+    use cockpit_protocol::{
+        AgentStatus, Catchup, CommitHash, ErrorBody, ErrorCode, Method, ResponseBody,
+    };
 
     use super::*;
     use crate::prefs::BlocksForm;
@@ -1205,8 +1301,8 @@ mod tests {
     use crate::state::tab_menu::{self, TabGroup};
     use crate::state::{
         Block, Drafts, TabMenuOrigin, Travel, actions, apply_response,
-        apply_update as apply_session_update, connected_update, git, state_with, summary,
-        terminal_tab_menu,
+        apply_update as apply_session_update, connected_update, git, reopen_files, state_with,
+        summary, terminal_tab_menu,
     };
 
     fn agent() -> AgentId {
@@ -1238,6 +1334,52 @@ mod tests {
             .iter()
             .map(|tab| tab.terminal.get())
             .collect()
+    }
+
+    #[test]
+    fn an_app_with_a_screen_per_terminal_lists_them_and_opens_none_by_itself() {
+        let mut state = reachable();
+        state.ui.shown.terminals = TerminalsShown::OnScreens;
+        state.ui.selected = Some(agent());
+        state.ui.terminal_docks.insert((agent(), Dock::Side));
+
+        let list = needed_requests(&mut state);
+        listed(&mut state, agent(), Some(Vec::new()), Vec::new());
+        let after = needed_requests(&mut state);
+
+        assert!(matches!(
+            list.as_slice(),
+            [Outgoing {
+                request: Request::AgentTerminals(_),
+                ..
+            }]
+        ));
+        assert_eq!(after, []);
+    }
+
+    #[test]
+    fn a_tabs_words_are_the_users_name_the_shells_title_or_what_it_is() {
+        let mut tab = TerminalTab {
+            terminal: TerminalId::new(1),
+            folder: None,
+            title: String::new(),
+            exited: None,
+            shared: false,
+            name: None,
+        };
+        let new = (tab.label().to_owned(), tab.exit_label());
+        tab.title = "zsh".to_owned();
+        tab.exited = Some(TerminalExit { code: Some(2) });
+        let ended = (tab.label().to_owned(), tab.exit_label());
+        tab.name = Some("tests".to_owned());
+        tab.exited = Some(TerminalExit { code: None });
+
+        assert_eq!(new, ("shell".to_owned(), None));
+        assert_eq!(ended, ("zsh".to_owned(), Some("exit 2".to_owned())));
+        assert_eq!(
+            (tab.label(), tab.exit_label().as_deref()),
+            ("tests", Some("ended"))
+        );
     }
 
     #[test]
@@ -1408,6 +1550,29 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_opened_beside_another_shows_in_its_dock_one_at_a_time() {
+        let mut state = reachable();
+        state.prefs.terminal.place = Dock::Bottom;
+        listed(&mut state, agent(), Some(vec![tab(1), tab(2)]), Vec::new());
+        let first = TerminalId::new(1);
+        move_terminal(&mut state, agent(), first, Dock::Side, None);
+        docks::place_terminal(&mut state, agent(), TerminalId::new(2), Dock::Bottom);
+
+        let sent = open_beside(&mut state, agent(), first);
+        let again = open_beside(&mut state, agent(), first);
+        opened(&mut state, agent(), Some(TerminalId::new(3)));
+
+        assert_eq!(opened_shell(&sent), Some(None), "the default shell");
+        assert_eq!(sent.len(), 1);
+        assert!(again.is_empty(), "one is on its way");
+        assert_eq!(side_terminal(&state, agent()), Some(TerminalId::new(3)));
+        assert_eq!(
+            docks::terminals_in(&state, agent(), Dock::Bottom),
+            [TerminalId::new(2)]
+        );
+    }
+
+    #[test]
     fn a_failed_opening_waits_for_the_user_to_ask_again() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         state.ui.selected = Some(agent());
@@ -1422,6 +1587,36 @@ mod tests {
 
         assert!(after_failure.is_empty(), "{after_failure:?}");
         assert_eq!(asked.len(), 1);
+    }
+
+    /// No terminal is on its way, so the "+" stays usable and the dock waits for none.
+    #[test]
+    fn a_failed_listing_opens_no_terminal_and_waits_for_the_user() {
+        let mut state = reachable();
+        state.ui.selected = Some(agent());
+        toggle_pane(&mut state);
+        let list = needed_requests(&mut state);
+
+        listed(&mut state, agent(), None, Vec::new());
+        let after_failure = needed_requests(&mut state);
+
+        assert!(matches!(
+            list.as_slice(),
+            [Outgoing {
+                request: Request::AgentTerminals(_),
+                ..
+            }]
+        ));
+        assert!(after_failure.is_empty(), "{after_failure:?}");
+        assert!(
+            !state.agents[&agent()].terminals.opening,
+            "no `agent.terminal_open` went out, and the \"+\" is disabled while one is on its way"
+        );
+        assert!(
+            !waits_in(&state, agent(), Dock::Bottom),
+            "nothing comes to the dock"
+        );
+        assert_eq!(open(&mut state, agent(), None, Dock::Bottom).len(), 1);
     }
 
     #[test]
@@ -1621,8 +1816,10 @@ mod tests {
 
         close(&mut state, agent(), TerminalId::new(2));
 
+        let docked: Vec<DockedTerminal> =
+            live(&state).into_iter().map(|live| live.docked).collect();
         assert_eq!(
-            live(&state),
+            docked,
             [
                 DockedTerminal {
                     agent: agent(),
@@ -1634,6 +1831,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The daemon has the client typed on lead the terminal: an answer sent as typed would take
+    /// the lead from the client in use.
+    #[test]
+    fn only_what_the_terminal_answers_by_itself_is_marked_as_an_answer() {
+        let marked = |outgoing: Outgoing| match outgoing.request {
+            Request::TerminalInput(params) => (params.data, params.answer),
+            other => panic!("expected input, got {other:?}"),
+        };
+        let terminal = TerminalId::new(2);
+
+        let typed = marked(input(agent(), terminal, "l".to_owned()));
+        let answered = marked(answer(agent(), terminal, "\x1b[1;1R".to_owned()));
+
+        assert_eq!(typed, ("l".to_owned(), false));
+        assert_eq!(answered, ("\x1b[1;1R".to_owned(), true));
+    }
+
+    /// The terminals can be listed again before the page heard that they went: only the connection
+    /// tells it then.
+    #[test]
+    fn a_terminal_listed_again_after_a_new_connection_reads_as_another_live_one() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let connect = |state: &mut AppState| {
+            apply_session_update(
+                state,
+                &mut Drafts::default(),
+                connected_update(Catchup::Replay),
+                Instant::now(),
+                MACHINE,
+            );
+            listed(state, agent(), Some(vec![tab(2)]), Vec::new());
+            live(state)
+        };
+
+        let before = connect(&mut state);
+        let after = connect(&mut state);
+
+        let docked = |live: &[LiveTerminal]| live.iter().map(|live| live.docked).collect();
+        let (docked_before, docked_after): (Vec<_>, Vec<_>) = (docked(&before), docked(&after));
+        assert_eq!(docked_before, docked_after);
+        assert_ne!(before, after);
     }
 
     #[test]
@@ -1651,6 +1891,29 @@ mod tests {
         );
 
         assert!(state.ui.errors.is_empty());
+    }
+
+    /// A daemon of the same protocol may predate the detach. It goes on sending the output, which
+    /// the app drops: the user has nothing to do.
+    #[test]
+    fn a_daemon_that_does_not_know_the_detach_leaves_no_note() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let closed = detach(agent(), TerminalId::new(2));
+        let unknown = Method::unknown_message(Method::TerminalDetach.as_str());
+
+        apply_response(
+            &mut state,
+            &mut Drafts::default(),
+            closed.request.method(),
+            closed.purpose,
+            Err(RequestError::Failed(ErrorBody::new(
+                ErrorCode::InvalidRequest,
+                unknown,
+            ))),
+            MACHINE,
+        );
+
+        assert!(state.ui.errors.is_empty(), "{:?}", state.ui.errors);
     }
 
     /// The page writes each part of the kept output at the size the shell wrote it for.
@@ -1895,6 +2158,35 @@ mod tests {
     }
 
     #[test]
+    fn a_side_dock_reopened_shows_its_terminal_over_its_files_again() {
+        let mut state = in_file_view_with_two_files();
+        toggle_pane(&mut state);
+        actions::select_agent(&mut state, agent());
+
+        actions::close_file_panel(&mut state, agent());
+        let closed = side_open(&state, agent());
+        reopen_files::reopen(&mut state);
+
+        assert!(!closed);
+        assert!(shows_terminal(&state));
+        assert_eq!(docks::file_tabs(&state, agent()).len(), 2);
+    }
+
+    #[test]
+    fn a_file_reopened_shows_over_the_terminal_that_stayed() {
+        let mut state = in_file_view_with_two_files();
+        toggle_pane(&mut state);
+        actions::select_agent(&mut state, agent());
+        actions::close_tab(&mut state, agent(), Path::new("b.rs"));
+        actions::close_tab(&mut state, agent(), Path::new("a.rs"));
+
+        reopen_files::reopen(&mut state);
+
+        assert_eq!(shown_file(&state, agent()), Some(Path::new("a.rs")));
+        assert!(docks::terminals_shown(&state, agent(), Dock::Side));
+    }
+
+    #[test]
     fn going_back_to_the_file_under_the_terminal_shows_it_as_it_was() {
         let mut state = in_file_view_with_two_files();
         if let Some(view) = state.ui.file_view_mut(agent()) {
@@ -1912,6 +2204,8 @@ mod tests {
     fn the_tab_menu_closing_files_behind_the_terminal_leaves_it_shown() {
         let mut state = in_file_view_with_two_files();
         toggle_pane(&mut state);
+        // Pinned, it is not one of the others.
+        docks::toggle_pin(&mut state, agent(), &TabKey::Terminal(TerminalId::new(1)));
 
         tab_menu::close(
             &mut state,

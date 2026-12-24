@@ -1,0 +1,7 @@
+{
+  "method": "warning",
+  "params": {
+    "message": "The config file has an unknown key",
+    "threadId": null
+  }
+}

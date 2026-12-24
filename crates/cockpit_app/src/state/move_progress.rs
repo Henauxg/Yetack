@@ -8,13 +8,15 @@ use std::cmp::Ordering;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AccountId, AgentId, ByteCount, MemoryCopy, MoveProgress, MoveStep, TransferAction,
+    AgentId, ByteCount, HarnessKind, MemoryCopy, MoveProgress, MoveStep, ProfileId, TransferAction,
 };
 
+use super::actions;
 use super::app_state::AppState;
 use super::drafts::Drafts;
 use super::machines::MachineName;
 use super::pages::PageKey;
+use super::product::Product;
 use super::relocate::{self, FormId};
 use super::requests::Outgoing;
 use super::transfer::{self, TransferRun};
@@ -30,7 +32,7 @@ pub struct Destination {
     pub agent: AgentId,
     pub action: RelocateAction,
     pub machine: MachineId,
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub folder: PathBuf,
     pub memory: MemoryCopy,
 }
@@ -75,6 +77,14 @@ impl FailedRun {
             out_of_sight,
         }
     }
+}
+
+/// The conversation on screen that went on in another agent, which the app then selected: a fork
+/// opens from its page, and a move to another machine takes the place of the agent it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WentOn {
+    pub from: AgentId,
+    pub to: AgentId,
 }
 
 /// A step, as the app names it.
@@ -129,6 +139,7 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Run {
     pub to: Destination,
+    /// Empty before the first step starts.
     steps: Vec<StepKind>,
     /// The index of the step under way, or of the one that failed.
     current: usize,
@@ -164,10 +175,13 @@ impl Run {
         lines.collect()
     }
 
-    /// "2 of 4", for the agent's row: a narrow sidebar keeps room for the title. `None` once it
-    /// failed: the bar says so.
+    /// "2 of 4", for the agent's row: a narrow sidebar keeps room for the title. "Forking" before
+    /// the first step. `None` once it failed: the bar says so.
     pub fn row_text(&self) -> Option<String> {
         match self.phase {
+            Phase::Running { .. } if !self.has_step() => {
+                Some(doing_word(self.to.action).to_owned())
+            }
             Phase::Running { .. } => Some(format!(
                 "{} of {}",
                 self.current.saturating_add(1),
@@ -178,6 +192,17 @@ impl Run {
         }
     }
 
+    /// "Moving · 2 of 4", for a row whose words have a line of their own.
+    pub fn row_words(&self) -> Option<String> {
+        let text = self.row_text()?;
+        Some(match self.phase {
+            Phase::Running { .. } if self.has_step() => {
+                format!("{} \u{b7} {text}", doing_word(self.to.action))
+            }
+            Phase::Running { .. } | Phase::GivingUp | Phase::Failed { .. } => text,
+        })
+    }
+
     /// "Moving to devbox, …/shop: sending the conversation, 18.0 of 48.0 MB", for the bar above
     /// the agent's composer.
     pub fn bar_text(&self, state: &AppState) -> String {
@@ -186,10 +211,10 @@ impl Run {
         match &self.phase {
             Phase::Running { .. } => {
                 let doing = doing_word(self.to.action);
-                let step = self
-                    .steps
-                    .get(self.current)
-                    .map_or("", |kind| bar_step(*kind));
+                let Some(step) = self.steps.get(self.current) else {
+                    return format!("{doing} to {place}");
+                };
+                let step = names.bar_step(*step);
                 match self.bytes {
                     Some(bytes) => format!(
                         "{doing} to {place}: {step}, {}",
@@ -204,8 +229,25 @@ impl Run {
         }
     }
 
+    pub fn has_step(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
     pub fn can_give_up(&self) -> bool {
         matches!(self.phase, Phase::Running { can_give_up: true })
+    }
+
+    /// "Not moved", for the bar of one that failed.
+    pub fn failed_words(&self) -> Option<&'static str> {
+        let Phase::Failed { unsure, .. } = &self.phase else {
+            return None;
+        };
+        Some(match (self.to.action, unsure) {
+            (RelocateAction::Fork, false) => "Not forked",
+            (RelocateAction::Move, false) => "Not moved",
+            (RelocateAction::Fork, true) => "May have forked",
+            (RelocateAction::Move, true) => "May have moved",
+        })
     }
 }
 
@@ -215,6 +257,10 @@ struct Names {
     to: MachineName,
     other_machine: bool,
     folder: String,
+    /// "Claude Code", which starts there.
+    program: &'static str,
+    /// Codex archives a conversation that moved. Yetack sets one of Claude Code aside.
+    archives: bool,
 }
 
 impl Names {
@@ -225,6 +271,11 @@ impl Names {
             to: MachineName::of(state, to.machine),
             other_machine: from != to.machine,
             folder: relocate::short_folder(&to.folder),
+            program: Product::of_agent(state, to.agent).name(),
+            archives: state
+                .agents
+                .get(&to.agent)
+                .is_some_and(|entry| entry.summary.harness == HarnessKind::Codex),
         }
     }
 
@@ -248,31 +299,40 @@ impl Names {
             (StepKind::Send, false) => format!("Sending the conversation to {to}"),
             (StepKind::Send, true) => format!("Sent the conversation to {to}"),
             (StepKind::Start, false) if self.other_machine => {
-                format!("Starting Claude Code on {to}")
+                format!("Starting {} on {to}", self.program)
             }
-            (StepKind::Start, true) if self.other_machine => format!("Started Claude Code on {to}"),
-            (StepKind::Start, false) => format!("Starting Claude Code in {}", self.folder),
-            (StepKind::Start, true) => format!("Started Claude Code in {}", self.folder),
-            (StepKind::SetAside, false) if self.other_machine => {
-                format!("Setting the old copy aside on {from}")
+            (StepKind::Start, true) if self.other_machine => {
+                format!("Started {} on {to}", self.program)
             }
-            (StepKind::SetAside, true) if self.other_machine => {
-                format!("Set the old copy aside on {from}")
+            (StepKind::Start, false) => format!("Starting {} in {}", self.program, self.folder),
+            (StepKind::Start, true) => format!("Started {} in {}", self.program, self.folder),
+            (StepKind::SetAside, done) if self.other_machine => {
+                format!("{} on {from}", self.put_away(done))
             }
-            (StepKind::SetAside, false) => "Setting the old copy aside".to_owned(),
-            (StepKind::SetAside, true) => "Set the old copy aside".to_owned(),
+            (StepKind::SetAside, done) => self.put_away(done).to_owned(),
         }
     }
-}
 
-/// A step in the bar's sentence, which names the place already.
-fn bar_step(kind: StepKind) -> &'static str {
-    match kind {
-        StepKind::Stop => "stopping the agent",
-        StepKind::Copy => "copying the conversation",
-        StepKind::Send => "sending the conversation",
-        StepKind::Start => "starting Claude Code",
-        StepKind::SetAside => "setting the old copy aside",
+    /// What becomes of the original once the conversation moved.
+    fn put_away(&self, done: bool) -> &'static str {
+        match (self.archives, done) {
+            (false, false) => "Setting the old copy aside",
+            (false, true) => "Set the old copy aside",
+            (true, false) => "Archiving the old copy",
+            (true, true) => "Archived the old copy",
+        }
+    }
+
+    /// A step in the bar's sentence, which names the place already.
+    fn bar_step(&self, kind: StepKind) -> String {
+        match kind {
+            StepKind::Stop => "stopping the agent".to_owned(),
+            StepKind::Copy => "copying the conversation".to_owned(),
+            StepKind::Send => "sending the conversation".to_owned(),
+            StepKind::Start => format!("starting {}", self.program),
+            StepKind::SetAside if self.archives => "archiving the old copy".to_owned(),
+            StepKind::SetAside => "setting the old copy aside".to_owned(),
+        }
     }
 }
 
@@ -344,6 +404,18 @@ pub fn arrived(state: &mut AppState, progress: MoveProgress) {
 }
 
 impl LocalRun {
+    /// The run before its first step too, for the agent's row and bar.
+    fn under_way(&self) -> Run {
+        self.run().unwrap_or_else(|| Run {
+            to: self.to.clone(),
+            steps: Vec::new(),
+            current: 0,
+            bytes: None,
+            phase: Phase::Running { can_give_up: false },
+        })
+    }
+
+    /// The run once a step started.
     fn run(&self) -> Option<Run> {
         let progress = self.progress.as_ref()?;
         let steps: Vec<StepKind> = progress.steps.iter().copied().map(StepKind::from).collect();
@@ -417,7 +489,7 @@ pub(super) fn transfer_steps(run: &TransferRun) -> (Vec<StepKind>, usize) {
         steps.push(StepKind::SetAside);
     }
     let at = run.at();
-    // A fork's export ends as Claude Code starts there, and a stopped agent's export stops nothing.
+    // A fork's export ends as its program starts there, and a stopped agent's export stops nothing.
     let at = match at {
         StepKind::SetAside if run.action == RelocateAction::Fork => StepKind::Start,
         StepKind::Stop if !steps.contains(&StepKind::Stop) => StepKind::Send,
@@ -492,7 +564,7 @@ pub fn out_of_sight(state: &AppState, agent: AgentId) -> Option<Run> {
             .local_moves
             .iter()
             .find(|run| run.to.agent == agent)
-            .and_then(LocalRun::run)
+            .map(LocalRun::under_way)
     };
     let failed = || {
         state
@@ -553,6 +625,12 @@ pub fn dismiss(state: &mut AppState, agent: AgentId) {
     }
 }
 
+/// Shows `to`, where the conversation of `from` goes on, in its place.
+pub(super) fn go_on(state: &mut AppState, from: AgentId, to: AgentId) {
+    state.went_on = Some(WentOn { from, to });
+    actions::select_agent(state, to);
+}
+
 /// Keeps the failure until it is dismissed, and the newest only for each agent.
 pub(super) fn keep_failure(state: &mut AppState, failed: FailedRun) {
     state
@@ -573,9 +651,8 @@ pub(super) fn done_words(state: &AppState, to: &Destination) -> String {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentStatus, Base64, Catchup, ClaudeSessionId, Conversation, Mark, Method, PlanUsage,
-        Request, ResponseBody, Settings, Snapshot, TransferAction, TransferFile, TransferId,
-        TransferPart,
+        AgentStatus, Base64, Catchup, Conversation, Mark, Method, PlanUsage, Request, ResponseBody,
+        SessionId, Settings, Snapshot, TransferAction, TransferFile, TransferId, TransferPart,
     };
 
     use super::*;
@@ -599,7 +676,7 @@ mod tests {
     fn state() -> AppState {
         let mut first = summary(1, AgentStatus::Idle);
         first.folder = PathBuf::from("/work/shop");
-        first.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+        first.session = Some(SessionId::new("session-1".to_owned()));
         let mut state = state_with(vec![first]);
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         let mut server = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
@@ -626,9 +703,9 @@ mod tests {
         let mut drafts = Drafts::default();
         relocate::open(state, &mut drafts, agent(), RelocateAction::Move);
         relocate::pick_machine(state, &mut drafts, SERVER, agent());
-        // The server lists no accounts here: its default one takes the conversation.
+        // The server lists no profiles here: its default one takes the conversation.
         if let Some(form) = state.ui.pages.relocate_mut(agent()) {
-            form.account = Some(AccountId::DEFAULT);
+            form.profile = Some(ProfileId::DEFAULT);
         }
         drafts.folder_mut(field()).text = "/srv/shop".to_owned();
         relocate::folder_changed(state, &drafts, agent());
@@ -731,7 +808,32 @@ mod tests {
         assert_eq!(lines[1].amount.as_deref(), Some("18.0 of 48.0 MB"));
         assert_eq!(lines[1].percent, Some(37));
         assert_eq!(run.row_text().as_deref(), Some("2 of 4"));
+        assert_eq!(run.row_words().as_deref(), Some("Moving \u{b7} 2 of 4"));
         assert!(!run.can_give_up(), "a move on one machine goes on");
+    }
+
+    #[test]
+    fn the_steps_name_the_agents_program() {
+        let mut state = state();
+        move_here(&mut state, RelocateAction::Move);
+        arrived(&mut state, progress(MoveStep::Start, None));
+        if let Some(entry) = state.agents.get_mut(&agent()) {
+            entry.summary.harness = HarnessKind::Codex;
+        }
+
+        let run = of_form(&state, form(&state)).unwrap();
+
+        assert_eq!(run.lines(&state)[2].text, "Starting Codex in …/shop_fix");
+        assert_eq!(run.lines(&state)[3].text, "Archiving the old copy");
+        assert_eq!(run.bar_text(&state), "Moving to …/shop_fix: starting Codex");
+
+        arrived(&mut state, progress(MoveStep::SetAside, None));
+
+        let run = of_form(&state, form(&state)).unwrap();
+        assert_eq!(
+            run.bar_text(&state),
+            "Moving to …/shop_fix: archiving the old copy"
+        );
     }
 
     #[test]
@@ -884,6 +986,7 @@ mod tests {
             in_find: false,
             covered: false,
             page: Some(PageKey::Relocate(agent()).to_page()),
+            card: None,
         };
         shortcuts::handle_key(state, &mut Drafts::default(), &press);
     }
@@ -970,6 +1073,35 @@ mod tests {
         assert!(state.failed_moves.is_empty() && state.local_moves.is_empty());
     }
 
+    /// A program can take a minute to start before the first step.
+    #[test]
+    fn the_row_and_the_bar_follow_a_fork_before_its_first_step() {
+        let mut state = state();
+        let mut drafts = Drafts::default();
+        let sent = move_here(&mut state, RelocateAction::Fork);
+        let id = form(&state);
+        assert_eq!(out_of_sight(&state, agent()), None, "the page shows it");
+        assert_eq!(of_form(&state, id), None, "with no step to list");
+
+        relocate::hide(&mut state, agent());
+
+        let run = out_of_sight(&state, agent()).expect("the fork goes on");
+        assert_eq!(run.row_text().as_deref(), Some("Forking"));
+        assert_eq!(run.row_words().as_deref(), Some("Forking"));
+        assert_eq!(run.bar_text(&state), "Forking to …/shop_fix");
+        relocate::open(&mut state, &mut drafts, agent(), RelocateAction::Fork);
+        assert_eq!(form(&state), id, "the same page");
+        relocate::hide(&mut state, agent());
+
+        answer(&mut state, &sent, Err("the program did not start"));
+
+        assert_eq!(out_of_sight(&state, agent()), None);
+        assert_eq!(
+            notes(&state, NoteKind::Error),
+            ["The conversation was not forked. The program did not start."]
+        );
+    }
+
     #[test]
     fn a_failure_out_of_sight_stays_in_the_bar_until_dismissed() {
         let mut state = state();
@@ -1037,7 +1169,7 @@ mod tests {
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
             last_seq: None,
-            accounts: Vec::new(),
+            profiles: Vec::new(),
             other_plan_usage: Vec::new(),
         };
         let machine = MachineId::of(agent());
@@ -1082,7 +1214,7 @@ mod tests {
 
     fn conversation() -> Conversation {
         Conversation {
-            session: ClaudeSessionId::new("session-1".to_owned()),
+            session: SessionId::new("session-1".to_owned()),
             title: "Agent 1".to_owned(),
             model: None,
             effort: None,
@@ -1094,6 +1226,7 @@ mod tests {
                 name: String::new(),
                 bytes: 8,
             }],
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
@@ -1190,6 +1323,7 @@ mod tests {
 
         assert_eq!(run.phase, Phase::GivingUp);
         assert_eq!(run.row_text().as_deref(), Some("Giving up"));
+        assert_eq!(run.row_words().as_deref(), Some("Giving up"));
         assert_eq!(run.bar_text(&state), "Giving up the move to devbox, …/shop");
     }
 

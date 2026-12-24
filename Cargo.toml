@@ -3,13 +3,15 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MPL-2.0"
 
 [workspace.dependencies]
 claude_protocol = { path = "crates/claude_protocol" }
+acp_protocol = { path = "crates/acp_protocol" }
+codex_protocol = { path = "crates/codex_protocol" }
 cockpit_protocol = { path = "crates/cockpit_protocol" }
 cockpit_client = { path = "crates/cockpit_client" }
 cockpit_daemon = { path = "crates/cockpit_daemon" }
@@ -18,7 +20,7 @@ cockpit_link = { path = "crates/cockpit_link" }
 cockpit_mcp = { path = "crates/cockpit_mcp" }
 cockpit_voice = { path = "crates/cockpit_voice" }
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 strum = { version = "0.27", features = ["derive"] }
 # Splits the Claude command into words as a shell does.
@@ -41,3 +43,8 @@ unimplemented = "deny"
 unreachable = "deny"
 indexing_slicing = "warn"
 mod_module_files = "deny"
+
+# Dependencies keep only their line tables in dev and test builds: backtraces still give their
+# lines, and the debug binaries shrink to a fraction, which the tests that copy the daemon feel.
+[profile.dev.package."*"]
+debug = "line-tables-only"

@@ -42,8 +42,8 @@
 //! }
 //! ```
 //!
-//! The daemon keeps no color for an account, so each viewer chooses them here, per daemon machine
-//! and account id. Notifications are this desktop's too: per daemon machine and the daemon's
+//! The daemon keeps no color for a profile, so each viewer chooses them here, per daemon machine
+//! and profile id. Notifications are this desktop's too: per daemon machine and the daemon's
 //! agent id.
 //!
 //! A field the app does not know is ignored.
@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use cockpit_protocol::{AccountId, AgentId, AgentStatus, AgentSummary, ItemId, Mark, Repository};
+use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, ItemId, Mark, ProfileId, Repository};
 use serde::de::value::StrDeserializer;
 use serde::de::{IgnoredAny, IntoDeserializer};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -72,7 +72,8 @@ pub struct Prefs {
     #[serde(skip_serializing_if = "TerminalPrefs::is_default")]
     pub terminal: TerminalPrefs,
     pub blocks: BlocksPrefs,
-    pub accounts: AccountPrefs,
+    #[serde(rename = "accounts")]
+    pub profiles: ProfilePrefs,
     pub notifications: NotificationPrefs,
     pub chat: ChatPrefs,
     /// The shortcuts changed in the Settings page.
@@ -145,7 +146,7 @@ impl ProjectId {
 pub struct Project {
     pub id: ProjectId,
     pub name: String,
-    pub color: AccountColor,
+    pub color: ProfileColor,
     /// An agent belongs to the project with the most precise rule that holds its folder.
     #[serde(default, deserialize_with = "known_rules")]
     pub rules: Vec<ProjectRule>,
@@ -223,7 +224,7 @@ impl<'de> Deserialize<'de> for GroupBy {
 }
 
 /// Grouped by project, how a project's panel lists agents that run on several machines. A later
-/// version may split further, by machine then account.
+/// version may split further, by machine then profile.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
 )]
@@ -245,6 +246,40 @@ impl ProjectSplit {
 impl Serialize for ProjectSplit {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.into())
+    }
+}
+
+/// What an agent's badge shows on its profile's color.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(serialize_all = "snake_case")]
+pub enum BadgeContent {
+    /// The logo of the program the agent runs in.
+    #[default]
+    Logo,
+    /// The profile's letters.
+    Letters,
+    Both,
+}
+
+impl BadgeContent {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Serialize for BadgeContent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.into())
+    }
+}
+
+/// A word this version does not know reads as `Logo`, rather than costing the whole file.
+impl<'de> Deserialize<'de> for BadgeContent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Ok(word.parse().unwrap_or_default())
     }
 }
 
@@ -501,29 +536,84 @@ impl<'de> Deserialize<'de> for NotificationLevel {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct AccountPrefs {
-    /// The colors chosen, by the daemon's machine as the app names it, then by account id.
-    pub colors: BTreeMap<String, BTreeMap<AccountId, AccountColor>>,
-    /// The order the Accounts page's drags and Alt+Up and Alt+Down set, by machine.
+pub struct ProfilePrefs {
+    /// The colors chosen, by the daemon's machine as the app names it, then by profile id.
+    pub colors: BTreeMap<String, BTreeMap<ProfileId, ProfileColor>>,
+    /// The order the Profiles page's drags and Alt+Up and Alt+Down set, by machine.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub order: BTreeMap<String, Vec<AccountId>>,
+    pub order: BTreeMap<String, Vec<ProfileId>>,
+    /// The letters chosen, by machine, then by profile id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub letters: BTreeMap<String, BTreeMap<ProfileId, ProfileLetters>>,
 }
 
-impl AccountPrefs {
-    /// `accounts`, in the daemon's order, put in the order chosen on `machine`. An account the
+/// How many characters a profile's letters can have.
+pub const MAX_PROFILE_LETTERS: usize = 3;
+
+/// The letters that stand for a profile on an agent's badge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub struct ProfileLetters(String);
+
+impl ProfileLetters {
+    /// The first characters of `typed`, without its spaces. Empty when nothing else is typed.
+    pub fn new(typed: &str) -> Self {
+        let letters = typed.chars().filter(|letter| !letter.is_whitespace());
+        Self(letters.take(MAX_PROFILE_LETTERS).collect())
+    }
+
+    /// Those of a profile whose user chose none: the first letters of its first two words, else
+    /// the first two of its one word. "Team API" is "TA", "Personal" is "PE".
+    pub fn of_name(name: &str) -> Self {
+        let mut words = name.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let letters: String = match words.next() {
+            Some(second) => first
+                .chars()
+                .take(1)
+                .chain(second.chars().take(1))
+                .collect(),
+            None => first.chars().take(2).collect(),
+        };
+        Self::new(&letters.to_uppercase())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<String> for ProfileLetters {
+    fn from(typed: String) -> Self {
+        Self::new(&typed)
+    }
+}
+
+impl From<ProfileLetters> for String {
+    fn from(letters: ProfileLetters) -> Self {
+        letters.0
+    }
+}
+
+impl ProfilePrefs {
+    /// `profiles`, in the daemon's order, put in the order chosen on `machine`. A profile the
     /// order does not name, such as a new one, comes after, in the daemon's order.
-    pub fn ordered(&self, machine: &str, accounts: &[AccountId]) -> Vec<AccountId> {
+    pub fn ordered(&self, machine: &str, profiles: &[ProfileId]) -> Vec<ProfileId> {
         let chosen = self
             .order
             .get(machine)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let mut ordered: Vec<AccountId> = chosen
+        let mut ordered: Vec<ProfileId> = chosen
             .iter()
-            .filter(|id| accounts.contains(id))
+            .filter(|id| profiles.contains(id))
             .copied()
             .collect();
-        let rest: Vec<AccountId> = accounts
+        let rest: Vec<ProfileId> = profiles
             .iter()
             .filter(|id| !ordered.contains(id))
             .copied()
@@ -532,28 +622,48 @@ impl AccountPrefs {
         ordered
     }
 
-    pub fn set_order(&mut self, machine: &str, order: Vec<AccountId>) {
+    pub fn set_order(&mut self, machine: &str, order: Vec<ProfileId>) {
         self.order.insert(machine.to_owned(), order);
     }
 
-    /// The account's chosen color, else the one its id gives.
-    pub fn color(&self, machine: &str, account: AccountId) -> AccountColor {
+    /// The profile's chosen color, else the one its id gives.
+    pub fn color(&self, machine: &str, profile: ProfileId) -> ProfileColor {
         self.colors
             .get(machine)
-            .and_then(|colors| colors.get(&account))
+            .and_then(|colors| colors.get(&profile))
             .copied()
-            .unwrap_or_else(|| AccountColor::for_id(account))
+            .unwrap_or_else(|| ProfileColor::for_id(profile))
     }
 
-    pub fn set_color(&mut self, machine: &str, account: AccountId, color: AccountColor) {
+    /// The profile's chosen letters, else those its name gives.
+    pub fn letters(&self, machine: &str, profile: ProfileId, name: &str) -> ProfileLetters {
+        self.letters
+            .get(machine)
+            .and_then(|letters| letters.get(&profile))
+            .cloned()
+            .unwrap_or_else(|| ProfileLetters::of_name(name))
+    }
+
+    /// Empty letters go back to those of the name.
+    pub fn set_letters(&mut self, machine: &str, profile: ProfileId, letters: ProfileLetters) {
+        let chosen = self.letters.entry(machine.to_owned()).or_default();
+        if letters.is_empty() {
+            chosen.remove(&profile);
+        } else {
+            chosen.insert(profile, letters);
+        }
+        self.letters.retain(|_, chosen| !chosen.is_empty());
+    }
+
+    pub fn set_color(&mut self, machine: &str, profile: ProfileId, color: ProfileColor) {
         self.colors
             .entry(machine.to_owned())
             .or_default()
-            .insert(account, color);
+            .insert(profile, color);
     }
 }
 
-/// The colors an account can take: none is a status color (teal, amber, red, the greys).
+/// The colors a profile can take: none is a status color (teal, amber, red, the greys).
 #[derive(
     Debug,
     Clone,
@@ -568,7 +678,7 @@ impl AccountPrefs {
     VariantArray,
 )]
 #[strum(serialize_all = "snake_case")]
-pub enum AccountColor {
+pub enum ProfileColor {
     Blue,
     Violet,
     Pink,
@@ -577,12 +687,12 @@ pub enum AccountColor {
     Green,
 }
 
-impl AccountColor {
-    /// An account's color until one is chosen: the default account blue, the next violet, and
+impl ProfileColor {
+    /// A profile's color until one is chosen: the default profile blue, the next violet, and
     /// so on.
-    pub fn for_id(account: AccountId) -> Self {
+    pub fn for_id(profile: ProfileId) -> Self {
         let count = u32::try_from(Self::VARIANTS.len()).unwrap_or(1);
-        let index = usize::try_from(account.get() % count).unwrap_or(0);
+        let index = usize::try_from(profile.get() % count).unwrap_or(0);
         Self::VARIANTS.get(index).copied().unwrap_or(Self::Blue)
     }
 
@@ -609,7 +719,7 @@ impl AccountColor {
     }
 }
 
-impl Serialize for AccountColor {
+impl Serialize for ProfileColor {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(self.into())
     }
@@ -617,7 +727,7 @@ impl Serialize for AccountColor {
 
 /// A word this version does not know, from another version of the app, reads as blue rather than
 /// costing the whole file.
-impl<'de> Deserialize<'de> for AccountColor {
+impl<'de> Deserialize<'de> for ProfileColor {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let word = String::deserialize(deserializer)?;
         Ok(word.parse().unwrap_or(Self::Blue))
@@ -647,6 +757,8 @@ pub struct SidebarPrefs {
     pub project_split: ProjectSplit,
     #[serde(skip_serializing_if = "FirstMark::is_default")]
     pub first_mark: FirstMark,
+    #[serde(skip_serializing_if = "BadgeContent::is_default")]
+    pub badge: BadgeContent,
 }
 
 /// The sidebar's width, in pixels, until it is moved.
@@ -1302,9 +1414,9 @@ pub fn is_share(share: f64) -> bool {
 }
 
 impl Prefs {
-    /// Moves what the preferences keep under a server's name to its new name: its accounts' colors
-    /// and order, its agents' notification levels, projects, files panes, cleared folders, open
-    /// files, terminal places and places in the sidebar.
+    /// Moves what the preferences keep under a server's name to its new name: its profiles' colors,
+    /// order and letters, its agents' notification levels, projects, files panes, cleared folders,
+    /// open files, terminal places and places in the sidebar.
     /// What the new name held, left by a server removed earlier, goes.
     pub fn rename_machine(&mut self, old: &str, new: &str) {
         fn moved<V>(map: &mut BTreeMap<String, V>, old: &str, new: &str) {
@@ -1316,8 +1428,9 @@ impl Prefs {
         if old == new {
             return;
         }
-        moved(&mut self.accounts.colors, old, new);
-        moved(&mut self.accounts.order, old, new);
+        moved(&mut self.profiles.colors, old, new);
+        moved(&mut self.profiles.order, old, new);
+        moved(&mut self.profiles.letters, old, new);
         moved(&mut self.notifications.agents, old, new);
         moved(&mut self.projects.agents, old, new);
         moved(&mut self.files_pane.agents, old, new);
@@ -1335,8 +1448,9 @@ impl Prefs {
     /// Drops everything kept for the machine named `machine`, which is gone for good, as a
     /// source's machine its list no longer names.
     pub fn forget_machine(&mut self, machine: &str) {
-        self.accounts.colors.remove(machine);
-        self.accounts.order.remove(machine);
+        self.profiles.colors.remove(machine);
+        self.profiles.order.remove(machine);
+        self.profiles.letters.remove(machine);
         self.notifications.agents.remove(machine);
         self.projects.agents.remove(machine);
         self.files_pane.forget_machine(machine);
@@ -1419,7 +1533,8 @@ mod tests {
     "width": 300,
     "group_by": "project",
     "project_split": "by_machine",
-    "first_mark": "kept"
+    "first_mark": "kept",
+    "badge": "both"
   },
   "files_pane": {
     "new_agents": "open",
@@ -1461,6 +1576,11 @@ mod tests {
         1,
         0
       ]
+    },
+    "letters": {
+      "build-box": {
+        "1": "WK"
+      }
     }
   },
   "notifications": {
@@ -1571,6 +1691,7 @@ mod tests {
                     group_by: GroupBy::Project,
                     project_split: ProjectSplit::ByMachine,
                     first_mark: FirstMark::Kept,
+                    badge: BadgeContent::Both,
                 },
                 terminal: TerminalPrefs::default(),
                 files_pane: FilesPanePrefs {
@@ -1597,17 +1718,21 @@ mod tests {
                         .to_vec(),
                     form: BlocksForm::Badges,
                 },
-                accounts: AccountPrefs {
+                profiles: ProfilePrefs {
                     colors: BTreeMap::from([(
                         "build-box".to_owned(),
                         BTreeMap::from([
-                            (AccountId::DEFAULT, AccountColor::Sand),
-                            (AccountId::new(1), AccountColor::Violet),
+                            (ProfileId::DEFAULT, ProfileColor::Sand),
+                            (ProfileId::new(1), ProfileColor::Violet),
                         ]),
                     )]),
                     order: BTreeMap::from([(
                         "build-box".to_owned(),
-                        vec![AccountId::new(1), AccountId::DEFAULT],
+                        vec![ProfileId::new(1), ProfileId::DEFAULT],
+                    )]),
+                    letters: BTreeMap::from([(
+                        "build-box".to_owned(),
+                        BTreeMap::from([(ProfileId::new(1), ProfileLetters::new("WK"))]),
                     )]),
                 },
                 notifications: NotificationPrefs {
@@ -1632,7 +1757,7 @@ mod tests {
                     list: vec![Project {
                         id: ProjectId::new(0),
                         name: "billing".to_owned(),
-                        color: AccountColor::Violet,
+                        color: ProfileColor::Violet,
                         rules: vec![
                             ProjectRule::Repository(Repository::from_remote(
                                 "github.com/acme/billing"
@@ -1675,33 +1800,33 @@ mod tests {
     }
 
     #[test]
-    fn an_account_takes_its_chosen_color_else_the_one_its_id_gives() {
-        let mut prefs = AccountPrefs::default();
-        prefs.set_color("build-box", AccountId::new(1), AccountColor::Green);
-        let words: Vec<&str> = AccountColor::VARIANTS
+    fn a_profile_takes_its_chosen_color_else_the_one_its_id_gives() {
+        let mut prefs = ProfilePrefs::default();
+        prefs.set_color("build-box", ProfileId::new(1), ProfileColor::Green);
+        let words: Vec<&str> = ProfileColor::VARIANTS
             .iter()
             .map(|&color| color.into())
             .collect();
-        let unknown: AccountColor = serde_json::from_str(r#""teal""#).unwrap();
+        let unknown: ProfileColor = serde_json::from_str(r#""teal""#).unwrap();
 
         assert_eq!(
-            prefs.color("build-box", AccountId::DEFAULT),
-            AccountColor::Blue
+            prefs.color("build-box", ProfileId::DEFAULT),
+            ProfileColor::Blue
         );
         assert_eq!(
-            prefs.color("build-box", AccountId::new(1)),
-            AccountColor::Green
+            prefs.color("build-box", ProfileId::new(1)),
+            ProfileColor::Green
         );
         assert_eq!(
-            prefs.color("this machine", AccountId::new(1)),
-            AccountColor::Violet
+            prefs.color("this machine", ProfileId::new(1)),
+            ProfileColor::Violet
         );
         assert_eq!(
-            prefs.color("build-box", AccountId::new(8)),
-            AccountColor::Pink
+            prefs.color("build-box", ProfileId::new(8)),
+            ProfileColor::Pink
         );
         assert_eq!(words, ["blue", "violet", "pink", "sand", "slate", "green"]);
-        assert_eq!(unknown, AccountColor::Blue);
+        assert_eq!(unknown, ProfileColor::Blue);
     }
 
     #[test]
@@ -1812,15 +1937,18 @@ mod tests {
     /// Fills every preference that a server's name keys, for `machine` and its agent `agent`.
     fn fill_machine(prefs: &mut Prefs, machine: &str, agent: AgentId) {
         let name = machine.to_owned();
-        let account = AccountId::new(agent.get());
-        prefs.accounts.colors.insert(
+        let profile = ProfileId::new(agent.get());
+        prefs.profiles.colors.insert(
             name.clone(),
-            BTreeMap::from([(account, AccountColor::Violet)]),
+            BTreeMap::from([(profile, ProfileColor::Violet)]),
         );
         prefs
-            .accounts
+            .profiles
             .order
-            .insert(name.clone(), vec![account, AccountId::new(agent.get() + 1)]);
+            .insert(name.clone(), vec![profile, ProfileId::new(agent.get() + 1)]);
+        prefs
+            .profiles
+            .set_letters(machine, profile, ProfileLetters::new("WK"));
         prefs.notifications.agents.insert(
             name.clone(),
             BTreeMap::from([(agent, NotificationLevel::Off)]),
@@ -2007,6 +2135,33 @@ mod tests {
     }
 
     #[test]
+    fn the_badge_words_are_pinned_and_an_unknown_one_reads_as_logo() {
+        let words: Vec<&str> = BadgeContent::VARIANTS
+            .iter()
+            .map(|&content| content.into())
+            .collect();
+        let unknown: Prefs = serde_json::from_str(r#"{"sidebar": {"badge": "hologram"}}"#).unwrap();
+
+        assert_eq!(words, ["logo", "letters", "both"]);
+        assert_eq!(unknown.sidebar.badge, BadgeContent::Logo);
+    }
+
+    #[test]
+    fn a_profiles_letters_come_from_its_name_until_some_are_chosen() {
+        let names = ["Personal", "team api two", "É", "ßeta", " ", ""];
+        let given = names.map(|name| ProfileLetters::of_name(name).as_str().to_owned());
+        let mut prefs = ProfilePrefs::default();
+        let id = ProfileId::new(1);
+
+        assert_eq!(given, ["PE", "TA", "É", "SSE", "", ""]);
+        prefs.set_letters("build-box", id, ProfileLetters::new(" w o r k "));
+        assert_eq!(prefs.letters("build-box", id, "Personal").as_str(), "wor");
+        assert_eq!(prefs.letters("devbox", id, "Personal").as_str(), "PE");
+        prefs.set_letters("build-box", id, ProfileLetters::new("  "));
+        assert_eq!(prefs, ProfilePrefs::default());
+    }
+
+    #[test]
     fn the_notification_words_are_pinned_and_an_unknown_one_reads_as_all() {
         let words: Vec<&str> = NotificationLevel::VARIANTS
             .iter()
@@ -2060,10 +2215,10 @@ mod tests {
     }
 
     #[test]
-    fn the_accounts_order_puts_an_account_it_does_not_name_last() {
-        let id = AccountId::new;
-        let mut prefs = AccountPrefs::default();
-        // Account 7 was removed since the order was saved.
+    fn the_profiles_order_puts_a_profile_it_does_not_name_last() {
+        let id = ProfileId::new;
+        let mut prefs = ProfilePrefs::default();
+        // Profile 7 was removed since the order was saved.
         prefs.set_order("build-box", vec![id(2), id(7), id(0)]);
         let daemon = [id(0), id(1), id(2), id(3)];
 

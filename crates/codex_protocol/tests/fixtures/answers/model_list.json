@@ -1,0 +1,24 @@
+{
+  "data": [
+    {
+      "id": "gpt-example",
+      "model": "gpt-example",
+      "displayName": "GPT Example",
+      "description": "A made-up model",
+      "hidden": false,
+      "isDefault": true,
+      "defaultReasoningEffort": "medium",
+      "supportedReasoningEfforts": [
+        {
+          "reasoningEffort": "minimal",
+          "description": "Fastest"
+        },
+        {
+          "reasoningEffort": "medium",
+          "description": "Balanced"
+        }
+      ]
+    }
+  ],
+  "nextCursor": null
+}

@@ -1,5 +1,5 @@
 //! The "Fork a conversation" and "Move a conversation" page, an agent's tab opened from its row
-//! menu: to another machine, account or folder. How the sidebar sorts agents stays as it is.
+//! menu: to another machine, profile or folder. How the sidebar sorts agents stays as it is.
 //!
 //! The page's folder field works as the new agent page's ([`folder_field`]): it lists the folders
 //! of the machine chosen as you type.
@@ -7,12 +7,11 @@
 use std::path::{Path, PathBuf};
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, Completeness, ConversationParams, ConversationPlace,
-    ConversationSize, MemoryCopy, Notes, PermissionMode, PlaceParams, Request, ResponseBody,
-    SessionUse,
+    AgentId, AgentStatus, AgentSummary, Capability, Completeness, ConversationParams,
+    ConversationPlace, ConversationSize, ForkSupport, HarnessKind, MemoryCopy, Notes,
+    PermissionMode, PlaceParams, ProfileId, Request, ResponseBody, SessionUse,
 };
 
-use super::accounts::{self, AccountLabel, Billing};
 use super::app_state::{AppState, Loadable};
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
@@ -20,13 +19,19 @@ use super::machine_picker::{self, MachineOption};
 use super::machine_terminals::{self, StartFolder};
 use super::move_progress::{self, Destination, FailedRun, LocalRun};
 use super::pages::{self, Page, PageKey};
+use super::profiles::{self, Billing, ProfileLabel};
 use super::requests::{Outgoing, Purpose};
 use super::transfer::{self, TransferRun};
 use super::ui_state::{Popover, RelocateAction, RelocateForm, RelocateMenu};
-use super::{actions, folder_field, git, projects};
+use super::{actions, folder_field, git, harnesses, projects};
 use crate::format;
 use crate::machine::MachineId;
 use crate::path_style::{self, PathStyle};
+
+const CANNOT_FORK: &str = "This program cannot fork a conversation";
+/// Beside a machine or a profile the conversation cannot go to.
+const NOT_FOR_THIS_AGENT: &str = "not for this agent";
+const FORKS_IN_PLACE: &str = "Its program forks a conversation only in its own folder and profile";
 
 /// Tells a page's answers from those of one opened before or after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,14 +47,14 @@ impl FormId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SizeFor {
     machine: MachineId,
-    account: Option<AccountId>,
+    profile: Option<ProfileId>,
     folder: String,
 }
 
-/// A row of the account dropdown.
+/// A row of the profile dropdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountChoice {
-    pub label: AccountLabel,
+pub struct ProfileChoice {
+    pub label: ProfileLabel,
     pub own: bool,
     pub blocked: Option<&'static str>,
 }
@@ -80,11 +85,24 @@ pub struct WhatHappens {
     pub memory: Option<&'static str>,
 }
 
+/// Whether the agent's program can fork its conversation, or move it: the action does not show
+/// otherwise.
+pub fn offered(state: &AppState, agent: AgentId, action: RelocateAction) -> bool {
+    let needs = match action {
+        RelocateAction::Fork => Capability::Fork,
+        RelocateAction::Move => Capability::ChangeFolder,
+    };
+    !harnesses::agent_lacks(state, agent, needs)
+}
+
 /// Why the action cannot run now, for its menu item's tooltip; `None` when it can.
 pub fn blocked(state: &AppState, agent: AgentId, action: RelocateAction) -> Option<&'static str> {
     let summary = &state.agents.get(&agent)?.summary;
+    if action == RelocateAction::Fork && summary.fork_support == Some(ForkSupport::Unsupported) {
+        return Some(CANNOT_FORK);
+    }
     if summary.session.is_none() {
-        return Some("The agent has no Claude session yet");
+        return Some("The agent has no session yet");
     }
     if action == RelocateAction::Fork {
         return None;
@@ -109,17 +127,19 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
     let Some(entry) = state.agents.get(&agent) else {
         return;
     };
-    if move_progress::out_of_sight(state, agent)
-        .is_some_and(|run| !matches!(run.phase, move_progress::Phase::Failed { .. }))
-    {
+    // Before its first step, a run may yet be refused: the other action keeps its own form.
+    if move_progress::out_of_sight(state, agent).is_some_and(|run| {
+        let failed = matches!(run.phase, move_progress::Phase::Failed { .. });
+        !failed && (run.has_step() || run.to.action == action)
+    }) {
         move_progress::reopen(state, drafts, agent);
         return;
     }
-    if blocked(state, agent, action).is_some() {
+    if !offered(state, agent, action) || blocked(state, agent, action).is_some() {
         return;
     }
     let folder = entry.summary.folder.to_string_lossy().into_owned();
-    let account = entry.summary.account;
+    let profile = entry.summary.profile;
     let machine = MachineId::of(agent);
     if state
         .ui
@@ -140,7 +160,7 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
             agent,
             action,
             machine,
-            account: Some(account),
+            profile: Some(profile),
             menu: None,
             memory: false,
             suggested: false,
@@ -153,7 +173,7 @@ pub fn open(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, action: R
             error: None,
         }),
     );
-    accounts::check_again(state, machine);
+    profiles::check_again(state, machine);
     put_folder(state, drafts, agent, folder);
 }
 
@@ -173,7 +193,7 @@ pub(super) fn reopen(state: &mut AppState, drafts: &mut Drafts, to: &Destination
             agent: to.agent,
             action: to.action,
             machine: to.machine,
-            account: Some(to.account),
+            profile: Some(to.profile),
             menu: None,
             memory: to.memory == MemoryCopy::Copy,
             suggested: false,
@@ -198,6 +218,13 @@ pub fn sends(state: &AppState, form: &RelocateForm) -> bool {
             .is_some_and(|run| run.form == form.id)
 }
 
+/// Whether the conversation stays where it is, whatever the action: an ACP agent's program forks it
+/// only in its own folder and profile.
+pub fn stays_in_place(state: &AppState, agent: AgentId) -> bool {
+    let entry = state.agents.get(&agent);
+    entry.is_some_and(|entry| entry.summary.harness == HarnessKind::Acp)
+}
+
 /// Opens or closes one of the dropdowns.
 pub fn toggle_menu(state: &mut AppState, menu: RelocateMenu, agent: AgentId) {
     if let Some(form) = state.ui.pages.relocate_mut(agent)
@@ -212,32 +239,64 @@ pub fn toggle_menu(state: &mut AppState, menu: RelocateMenu, agent: AgentId) {
     }
 }
 
-/// The machines the conversation can go to, the agent's own marked as such.
+/// The agent's own machine, marked as such, and the others. One whose daemon cannot take the
+/// conversation of the agent's program cannot be picked.
 pub fn machines(state: &AppState, agent: AgentId) -> Vec<MachineOption> {
     let own = MachineId::of(agent);
     let machines = machine_terminals::machines_for(state, agent);
-    let mut options = machine_picker::options(state, &machines);
-    for option in &mut options {
+    let options = machine_picker::options(state, &machines).into_iter();
+    let options = options.map(|mut option| {
         if option.machine == own {
             option.note = Some("this agent’s");
         }
-    }
-    options
+        let goes = can_go(state, agent, option.machine);
+        option.or_blocked((!goes).then_some(NOT_FOR_THIS_AGENT))
+    });
+    options.collect()
 }
 
-/// The accounts of the machine chosen.
-pub fn account_choices(state: &AppState, form: &RelocateForm) -> Vec<AccountChoice> {
-    let own = own_account(state, form);
+/// Whether both daemons copy the conversations of the agent's program between machines, when
+/// `machine` is not the agent's own.
+fn can_go(state: &AppState, agent: AgentId, machine: MachineId) -> bool {
+    let own = MachineId::of(agent);
+    let Some(entry) = state.agents.get(&agent) else {
+        return true;
+    };
+    let harness = entry.summary.harness;
+    machine == own
+        || [own, machine]
+            .into_iter()
+            .all(|machine| harnesses::transfers(state, machine, harness))
+}
+
+/// The profiles of the machine chosen. A conversation stays in its harness.
+pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoice> {
+    let summary = state.agents.get(&form.agent).map(|entry| &entry.summary);
+    let own = summary.map(|summary| summary.profile);
+    let harness = summary.map(|summary| summary.harness);
     let same_machine = form.machine == MachineId::of(form.agent);
-    let choices = accounts::labels(state, form.machine)
+    let stays = stays_in_place(state, form.agent);
+    let choices = profiles::labels(state, form.machine)
         .into_iter()
         .map(|label| {
-            let blocked = match accounts::billing(state, form.machine, label.id) {
+            let runs = profiles::harness(state, form.machine, label.id);
+            let is_own = same_machine && own == Some(label.id);
+            let blocked = match profiles::billing(state, form.machine, label.id) {
+                _ if harness.is_some_and(|harness| harness != runs) => Some(match runs {
+                    HarnessKind::ClaudeCode => "runs Claude Code",
+                    HarnessKind::Codex => "runs Codex",
+                    HarnessKind::Acp => "runs an ACP agent",
+                }),
+                _ if stays && !is_own => Some(NOT_FOR_THIS_AGENT),
                 Billing::NotSignedIn => Some("not signed in"),
-                Billing::Plan | Billing::Environment | Billing::Provider(_) => None,
+                Billing::Plan
+                | Billing::Console
+                | Billing::Environment
+                | Billing::Provider(_)
+                | Billing::OwnModels => None,
             };
-            AccountChoice {
-                own: same_machine && own == Some(label.id),
+            ProfileChoice {
+                own: is_own,
                 blocked,
                 label,
             }
@@ -245,12 +304,8 @@ pub fn account_choices(state: &AppState, form: &RelocateForm) -> Vec<AccountChoi
     choices.collect()
 }
 
-fn own_account(state: &AppState, form: &RelocateForm) -> Option<AccountId> {
-    Some(state.agents.get(&form.agent)?.summary.account)
-}
-
-/// Picks the machine the conversation goes to. Each machine has its own accounts and folders, so
-/// both choices start again: the account by its name, and the folder of the project's agent there
+/// Picks the machine the conversation goes to. Each machine has its own profiles and folders, so
+/// both choices start again: the profile by its name, and the folder of the project's agent there
 /// that did something last.
 pub fn pick_machine(
     state: &mut AppState,
@@ -271,10 +326,11 @@ pub fn pick_machine(
     }
     let summary = &state.agents.get(&agent)?.summary;
     let own = machine == MachineId::of(agent);
-    let account = if own {
-        Some(summary.account)
+    let profile = if own {
+        Some(summary.profile)
     } else {
-        matching_account(state, MachineId::of(agent), summary.account, machine)
+        matching_profile(state, summary, machine)
+            .or_else(|| only_profile(state, summary.harness, machine))
     };
     let (folder, suggested) = if own {
         (Some(summary.folder.clone()), false)
@@ -287,7 +343,7 @@ pub fn pick_machine(
     let text = folder.map_or_else(String::new, |folder| folder.to_string_lossy().into_owned());
     if let Some(form) = state.ui.pages.relocate_mut(agent) {
         form.machine = machine;
-        form.account = account;
+        form.profile = profile;
         form.menu = None;
         form.memory = false;
         form.suggested = suggested;
@@ -296,45 +352,81 @@ pub fn pick_machine(
         form.size_for = None;
         form.size_asked = false;
     }
-    accounts::check_again(state, machine);
+    profiles::check_again(state, machine);
     put_folder(state, drafts, agent, text.clone());
     Some(text)
 }
 
-/// The account of `to` named as `account` is on `from`, whatever its case, else the default one.
-/// One that cannot be picked gives way to none.
-fn matching_account(
-    state: &AppState,
-    from: MachineId,
-    account: AccountId,
-    to: MachineId,
-) -> Option<AccountId> {
-    let name = accounts::account(state, from, account).map(|account| account.name.to_lowercase());
-    let labels = accounts::labels(state, to);
+/// The profile of `to` named as the agent's is on its machine, whatever its case, else the default
+/// one, among those of the agent's harness. One that is not signed in gives way to none.
+fn matching_profile(state: &AppState, agent: &AgentSummary, to: MachineId) -> Option<ProfileId> {
+    let name = profiles::profile(state, MachineId::of(agent.id), agent.profile)
+        .map(|profile| profile.name.to_lowercase());
+    let mut labels = profiles::labels(state, to);
+    labels.retain(|label| profiles::harness(state, to, label.id) == agent.harness);
     let found = labels
         .iter()
         .find(|label| Some(label.name.to_lowercase()) == name)
         .or_else(|| labels.iter().find(|label| label.id.is_default()))?;
-    let signed_in = accounts::billing(state, to, found.id) != Billing::NotSignedIn;
+    let signed_in = profiles::billing(state, to, found.id) != Billing::NotSignedIn;
     signed_in.then_some(found.id)
 }
 
-pub fn pick_account(state: &mut AppState, account: AccountId, agent: AgentId) {
+/// The one profile of `to` a Codex conversation can go to. No profile of Codex is the machine's
+/// default one, which a Claude Code conversation goes to.
+fn only_profile(state: &AppState, harness: HarnessKind, to: MachineId) -> Option<ProfileId> {
+    if harness != HarnessKind::Codex {
+        return None;
+    }
+    let mut takes = profiles::labels(state, to)
+        .into_iter()
+        .map(|label| label.id)
+        .filter(|&id| {
+            profiles::harness(state, to, id) == harness
+                && profiles::billing(state, to, id) != Billing::NotSignedIn
+        });
+    let only = takes.next()?;
+    takes.next().is_none().then_some(only)
+}
+
+/// The profiles of `machine` arrived: a page without a profile takes the only one there may be now,
+/// as after a sign-in. One that has a profile keeps it.
+pub(super) fn profiles_listed(state: &mut AppState, machine: MachineId) {
+    let waiting: Vec<(AgentId, HarnessKind)> = state
+        .agents
+        .values()
+        .filter(|entry| {
+            let form = state.ui.pages.relocate(entry.id());
+            form.is_some_and(|form| {
+                form.machine == machine && form.profile.is_none() && !form.sending
+            })
+        })
+        .map(|entry| (entry.id(), entry.summary.harness))
+        .collect();
+    for (agent, harness) in waiting {
+        let only = only_profile(state, harness, machine);
+        if let Some(form) = state.ui.pages.relocate_mut(agent) {
+            form.profile = only;
+        }
+    }
+}
+
+pub fn pick_profile(state: &mut AppState, profile: ProfileId, agent: AgentId) {
     let Some(form) = state.ui.pages.relocate(agent) else {
         return;
     };
-    if form.account == Some(account) {
+    if form.profile == Some(profile) {
         close_menu(state, agent);
         return;
     }
-    let allowed = account_choices(state, form)
+    let allowed = profile_choices(state, form)
         .iter()
-        .any(|choice| choice.label.id == account && choice.blocked.is_none());
+        .any(|choice| choice.label.id == profile && choice.blocked.is_none());
     if let Some(form) = state.ui.pages.relocate_mut(agent)
         && allowed
         && !form.sending
     {
-        form.account = Some(account);
+        form.profile = Some(profile);
         form.menu = None;
         form.error = None;
     }
@@ -375,13 +467,13 @@ pub fn folder_changed(state: &mut AppState, drafts: &Drafts, agent: AgentId) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Changed {
     pub machine: bool,
-    pub account: bool,
+    pub profile: bool,
     pub folder: bool,
 }
 
 impl Changed {
     pub fn any(self) -> bool {
-        self.machine || self.account || self.folder
+        self.machine || self.profile || self.folder
     }
 }
 
@@ -397,21 +489,21 @@ pub fn changed(state: &AppState, form: &RelocateForm, folder: &str) -> Changed {
         &style.resolve(folder.trim(), ""),
         &summary.folder.to_string_lossy(),
     );
-    let name_on = |machine, account| {
-        accounts::account(state, machine, account).map(|account| account.name.to_lowercase())
+    let name_on = |machine, profile| {
+        profiles::profile(state, machine, profile).map(|profile| profile.name.to_lowercase())
     };
-    // Each machine has its own accounts: one of the same name reads as the same one.
-    let account = if machine {
+    // Each machine has its own profiles: one of the same name reads as the same one.
+    let profile = if machine {
         let to = form
-            .account
-            .and_then(|account| name_on(form.machine, account));
-        to != name_on(own_machine, summary.account)
+            .profile
+            .and_then(|profile| name_on(form.machine, profile));
+        to != name_on(own_machine, summary.profile)
     } else {
-        form.account != Some(summary.account)
+        form.profile != Some(summary.profile)
     };
     Changed {
         machine,
-        account,
+        profile,
         folder: machine || !same_folder,
     }
 }
@@ -429,34 +521,64 @@ pub fn submit_blocked(state: &AppState, form: &RelocateForm, folder: &str) -> Op
     if !answers {
         return Some("The machine does not answer");
     }
-    if !account_stands(state, form) {
-        return Some("Pick an account that is signed in");
+    if !can_go(state, form.agent, form.machine) {
+        return Some("The conversation cannot go to that machine");
+    }
+    if let Some(reason) = no_profile(state, form) {
+        return Some(reason);
+    }
+    if !profile_stands(state, form) {
+        return Some("Pick a profile that is signed in");
+    }
+    if stays_in_place(state, form.agent) && changed(state, form, folder).any() {
+        return Some(FORKS_IN_PLACE);
+    }
+    if let Some(reason) = blocked(state, form.agent, form.action) {
+        return Some(reason);
     }
     if form.action == RelocateAction::Fork {
         return None;
     }
-    if let Some(reason) = blocked(state, form.agent, RelocateAction::Move) {
-        return Some(reason);
-    }
     (!changed(state, form, folder).any())
-        .then_some("Pick another machine, account or folder to move to")
+        .then_some("Pick another machine, profile or folder to move to")
 }
 
-/// Whether the account chosen can still be picked: it may have gone, or signed out, since. The
+/// Says that the machine chosen has profiles, but none of the agent's program: there is nothing to
+/// pick, signed in or not.
+fn no_profile(state: &AppState, form: &RelocateForm) -> Option<&'static str> {
+    let harness = state.agents.get(&form.agent)?.summary.harness;
+    let choices = profile_choices(state, form);
+    let runs =
+        |choice: &ProfileChoice| profiles::harness(state, form.machine, choice.label.id) == harness;
+    if choices.is_empty() || choices.iter().any(runs) {
+        return None;
+    }
+    Some(match harness {
+        HarnessKind::ClaudeCode => "The machine has no Claude Code profile",
+        HarnessKind::Codex => "The machine has no Codex profile",
+        HarnessKind::Acp => "The machine has no profile for an ACP agent",
+    })
+}
+
+/// Whether the profile chosen can still be picked: it may have gone, or signed out, since. The
 /// agent's own stays possible signed out.
-fn account_stands(state: &AppState, form: &RelocateForm) -> bool {
-    let Some(account) = form.account else {
+fn profile_stands(state: &AppState, form: &RelocateForm) -> bool {
+    let Some(profile) = form.profile else {
         return false;
     };
-    let choices = account_choices(state, form);
+    let choices = profile_choices(state, form);
     choices.is_empty()
         || choices
             .iter()
-            .any(|choice| choice.label.id == account && (choice.own || choice.blocked.is_none()))
+            .any(|choice| choice.label.id == profile && (choice.own || choice.blocked.is_none()))
 }
 
-/// "another calc-parser agent works there", while the folder is the one suggested.
-pub fn suggestion(state: &AppState, form: &RelocateForm) -> Option<String> {
+/// The words under the folder: why it cannot change, or "another calc-parser agent works there"
+/// while it is the one suggested.
+pub fn folder_hint(state: &AppState, form: &RelocateForm) -> Option<String> {
+    if stays_in_place(state, form.agent) {
+        return Some(FORKS_IN_PLACE.to_owned());
+    }
     if !form.suggested {
         return None;
     }
@@ -471,11 +593,17 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
     let size = form.size.loaded().copied();
     let moves = form.action == RelocateAction::Move;
     let summary = state.agents.get(&form.agent).map(|entry| &entry.summary);
-    let mut goes = vec![
-        Line::new(&conversation_words(changed, size)),
-        Line::new("Subagents and saved outputs"),
-        Line::new("Model and permission mode"),
-    ];
+    let harness = summary.map_or(HarnessKind::ClaudeCode, |summary| summary.harness);
+    let claude = harness == HarnessKind::ClaudeCode;
+    let codex = harness == HarnessKind::Codex;
+    let mut goes = vec![Line::new(&conversation_words(changed, size))];
+    if claude {
+        goes.push(Line::new("Subagents and saved outputs"));
+    }
+    goes.push(Line::new(match harness {
+        HarnessKind::ClaudeCode | HarnessKind::Codex => "Model and permission mode",
+        HarnessKind::Acp => "Model and settings",
+    }));
     if moves {
         goes.push(Line::new(if changed.machine {
             "Title and project"
@@ -497,23 +625,40 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
         let bypasses =
             summary.is_some_and(|summary| summary.mode == PermissionMode::BypassPermissions);
         if bypasses {
-            stays.push(Line::new(
-                "Bypass permissions: it starts in the default mode",
-            ));
+            stays.push(Line::new(if codex {
+                "Full access: it starts in “Ask first”"
+            } else {
+                "Bypass permissions: it starts in the default mode"
+            }));
         }
-    } else if changed.account {
+    } else if changed.profile {
         stays.push(Line::new("Settings, skills and plugins"));
         stays.push(Line::new("MCP logins"));
     }
+    // Codex keeps a subagent's conversation as one of its own, beside the agent's.
+    // What an ACP agent's program repeats of a conversation has none.
+    if codex && (changed.machine || changed.profile) || harness == HarnessKind::Acp {
+        stays.push(Line::new("Subagents’ conversations"));
+    }
     if moves {
         stays.push(background_line(
+            if codex {
+                "Background tasks"
+            } else {
+                "Background tasks and scheduled jobs"
+            },
             summary.map_or(0, |summary| summary.background_running.into()),
         ));
+    } else if !claude {
+        // The agent keeps them, so none stops.
+        stays.push(Line::new("Background tasks"));
     }
-    stays.push(Line::new("Rewind points"));
+    if claude {
+        stays.push(Line::new("Rewind points"));
+    }
     let note = if changed.machine {
         Some("The agent may still look for paths of the old machine.")
-    } else if changed.account {
+    } else if changed.profile {
         Some("The first message there re-reads the whole conversation, without the cache.")
     } else {
         None
@@ -523,8 +668,8 @@ pub fn what_happens(state: &AppState, form: &RelocateForm, folder: &str) -> What
         .map(|_| {
             if changed.machine {
                 "notes may name paths of the old machine"
-            } else if changed.account {
-                "notes the other account already has stay as they are"
+            } else if changed.profile {
+                "notes the other profile already has stay as they are"
             } else {
                 "notes the other folder already has stay as they are"
             }
@@ -603,8 +748,7 @@ fn or_more(completeness: Completeness) -> &'static str {
 }
 
 /// What the agent's process takes with it as it stops.
-fn background_line(running: u32) -> Line {
-    let text = "Background tasks and scheduled jobs";
+fn background_line(text: &str, running: u32) -> Line {
     match running {
         0 => Line::new(text),
         1 => Line {
@@ -622,8 +766,8 @@ fn background_line(running: u32) -> Line {
 /// why: the daemon would refuse it.
 pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outgoing> {
     let owner = FieldOwner::Relocate(agent);
-    let style = folder_field::style(state, owner);
     let text = drafts.folder(owner).trim().to_owned();
+    let typed = folder_field::typed(state, drafts, owner);
     let Some(form) = state.ui.pages.relocate(agent) else {
         return Vec::new();
     };
@@ -634,17 +778,19 @@ pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outg
     let Some(form) = state.ui.pages.relocate_mut(agent) else {
         return Vec::new();
     };
-    if !style.is_absolute(&text) {
-        form.error = Some("Type the folder's whole path, from its root.".to_owned());
-        return Vec::new();
-    }
-    let Some(account) = form.account else {
+    let folder = match typed {
+        Ok(folder) => folder,
+        Err(error) => {
+            form.error = Some(error.to_owned());
+            return Vec::new();
+        }
+    };
+    let Some(profile) = form.profile else {
         return Vec::new();
     };
     form.error = None;
     form.menu = None;
     form.folders = None;
-    let folder = PathBuf::from(style.resolve(&text, ""));
     let memory = if memory {
         MemoryCopy::Copy
     } else {
@@ -656,7 +802,7 @@ pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outg
         agent,
         action,
         machine,
-        account,
+        profile,
         folder: folder.clone(),
         memory,
     };
@@ -689,7 +835,7 @@ pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outg
     // A new try takes the place of the failure.
     state.failed_moves.retain(|run| run.to.agent != agent);
     if machine != MachineId::of(agent) {
-        let mut run = TransferRun::new(id, agent, action, machine, account, folder, memory);
+        let mut run = TransferRun::new(id, agent, action, machine, profile, folder, memory);
         run.stops = stops;
         state.transfer = Some(run);
         return transfer::needed_requests(state);
@@ -698,7 +844,7 @@ pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outg
     let params = PlaceParams {
         agent,
         folder,
-        account: Some(account),
+        profile: Some(profile),
         memory,
     };
     let request = match action {
@@ -776,13 +922,14 @@ pub fn answered(
         .iter()
         .position(|run| run.to.form == form)
         .map(|at| state.local_moves.remove(at));
+    let from = run.as_ref().map(|run| run.to.agent);
     let hidden = !move_progress::shows(state, form);
     let failed = match (action, result) {
         (RelocateAction::Fork, Ok(ResponseBody::AgentStarted { agent })) => {
             close(state, form);
             ended_out_of_sight(state, run.as_ref(), hidden);
-            if !hidden {
-                actions::select_agent(state, agent);
+            if let Some(from) = from.filter(|_| !hidden) {
+                move_progress::go_on(state, from, agent);
             }
             return;
         }
@@ -869,6 +1016,11 @@ pub fn size_requests(state: &mut AppState) -> Vec<Outgoing> {
 }
 
 fn size_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
+    // The size is that of a copy the daemon makes, and an ACP agent's program keeps its files to
+    // itself.
+    if stays_in_place(state, agent) {
+        return None;
+    }
     let style = folder_field::style(state, FieldOwner::Relocate(agent));
     let form = state.ui.pages.relocate_mut(agent)?;
     let folder = form.folder.trim().to_owned();
@@ -877,23 +1029,23 @@ fn size_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
     let wanted = SizeFor {
         machine: form.machine,
         // Any place of another machine gives the same answer.
-        account: form.account.filter(|_| here),
+        profile: form.profile.filter(|_| here),
         folder: if here { folder.clone() } else { String::new() },
     };
     let asks = !form.sending
         && !form.size_asked
         && form.size_for.as_ref() != Some(&wanted)
-        && (!here || (form.account.is_some() && style.is_absolute(&folder)));
+        && (!here || (form.profile.is_some() && style.is_absolute(&folder)));
     if !asks || !state.machines.get(own)?.is_connected() {
         return None;
     }
     let form = state.ui.pages.relocate_mut(agent)?;
     let to = form
-        .account
+        .profile
         .filter(|_| here)
-        .map(|account| ConversationPlace {
+        .map(|profile| ConversationPlace {
             folder: PathBuf::from(style.resolve(&folder, "")),
-            account,
+            profile,
         });
     // The answer for the last place shows until the next comes, so that nothing jumps.
     if form.size.loaded().is_none() {
@@ -949,17 +1101,20 @@ pub fn short_folder(folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        Account, AccountState, AgentDetails, BranchState, CheckoutKind, CheckoutState, ClaudeRoute,
-        ClaudeSessionId, CommitHash, CredentialSource, Event, EventRecord, FileChange, FileStatus,
-        GitStatus, Remote, Repository, ScheduledPrompt, ScheduledPromptId, SendTrigger, Seq,
-        SignIn, Timestamp, Upstream,
+        AgentDetails, BranchState, CheckoutKind, CheckoutState, ClaudeRoute, CommitHash,
+        CredentialSource, EnvironmentCredentials, Event, EventRecord, FileChange, FileStatus,
+        GitStatus, HarnessInfo, Profile, ProfileState, Remote, Repository, ScheduledPrompt,
+        ScheduledPromptId, SendTrigger, Seq, SessionId, SignIn, Timestamp, Upstream,
     };
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
     use crate::state::app_state::{AgentEntry, MachineState};
     use crate::state::docks::Dock;
-    use crate::state::fixtures::{MACHINE, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{
+        MACHINE, acp_state, codex_state, codex_state_on_an_older_daemon, profile_of, state_with,
+        summary, the_machine_mut,
+    };
     use crate::state::requests::needed_requests;
     use crate::state::{ConnectionState, apply};
 
@@ -969,54 +1124,174 @@ mod tests {
         AgentId::new(1)
     }
 
-    fn account(id: u32, name: &str) -> Account {
-        Account {
-            id: AccountId::new(id),
+    fn profile(id: u32, name: &str) -> Profile {
+        Profile {
+            id: ProfileId::new(id),
             name: name.to_owned(),
             folder: PathBuf::from(format!("/home/dev/.claude-{id}")),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         }
     }
 
-    fn set_accounts(known: &mut MachineState, accounts: &[(Account, SignIn)]) {
-        known.accounts = accounts
+    fn set_profiles(known: &mut MachineState, profiles: &[(Profile, SignIn)]) {
+        known.profiles = profiles
             .iter()
-            .map(|(account, _)| account.clone())
+            .map(|(profile, _)| profile.clone())
             .collect();
-        known.sign_ins.states = accounts
+        known.sign_ins.states = profiles
             .iter()
-            .map(|(account, sign_in)| {
-                let state = AccountState {
-                    account: account.clone(),
+            .map(|(profile, sign_in)| {
+                let state = ProfileState {
+                    profile: profile.clone(),
                     sign_in: *sign_in,
                     sign_in_command: String::new(),
+                    console_sign_in_command: None,
+                    login: None,
+                    spend: None,
                     route: ClaudeRoute::Anthropic,
                 };
-                (account.id, state)
+                (profile.id, state)
             })
             .collect();
     }
 
-    /// An idle agent in `/work/shop`, with a session, on a machine with two accounts.
+    #[test]
+    fn an_agent_whose_program_cannot_fork_or_move_gets_no_page() {
+        let with_session = || {
+            let mut idle = summary(1, AgentStatus::Idle);
+            idle.session = Some(SessionId::new("s-1".to_owned()));
+            vec![idle]
+        };
+        let opens = |mut state: AppState, action| {
+            let offered = offered(&state, agent(), action);
+            open(&mut state, &mut Drafts::default(), agent(), action);
+            (offered, state.ui.pages.relocate(agent()).is_some())
+        };
+
+        for action in [RelocateAction::Fork, RelocateAction::Move] {
+            assert_eq!(opens(state_with(with_session()), action), (true, true));
+            assert_eq!(opens(codex_state(with_session()), action), (true, true));
+            let older = codex_state_on_an_older_daemon(with_session());
+            assert_eq!(opens(older, action), (false, false));
+        }
+    }
+
+    /// An idle agent of an ACP program, on a machine with another profile of the same program.
+    fn acp_agent() -> AppState {
+        let mut first = summary(1, AgentStatus::Idle);
+        first.folder = PathBuf::from("/work/shop");
+        first.session = Some(SessionId::new("session-1".to_owned()));
+        let mut state = acp_state("opencode acp", vec![first]);
+        let known = the_machine_mut(&mut state);
+        known.connection = ConnectionState::Connected;
+        let own = known.profiles[0].clone();
+        let other = Profile {
+            id: ProfileId::new(2),
+            name: "Side".to_owned(),
+            ..own.clone()
+        };
+        set_profiles(known, &[(own, SignIn::SignedIn), (other, SignIn::SignedIn)]);
+        state
+    }
+
+    #[test]
+    fn an_acp_agent_forks_only_where_it_is_and_does_not_move() {
+        let mut state = acp_agent();
+        open(
+            &mut state,
+            &mut Drafts::default(),
+            agent(),
+            RelocateAction::Move,
+        );
+        assert!(state.ui.pages.relocate(agent()).is_none());
+        let mut drafts = opened(&mut state, RelocateAction::Fork);
+
+        let choices = profile_choices(&state, &form(&state));
+        pick_profile(&mut state, ProfileId::new(2), agent());
+        let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
+        assert_eq!(blocked, [None, Some(NOT_FOR_THIS_AGENT)]);
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
+        assert_eq!(size_requests(&mut state), []);
+        let open = form(&state);
+        assert_eq!(folder_hint(&state, &open).as_deref(), Some(FORKS_IN_PLACE));
+        assert_eq!(
+            submit_blocked(&state, &open, "/work/other"),
+            Some(FORKS_IN_PLACE)
+        );
+
+        type_text(&mut state, &mut drafts, "/work/shop");
+        let sent = submit(&mut state, &drafts, agent());
+        assert!(matches!(
+            sent.as_slice(),
+            [Outgoing { request: Request::AgentFork(params), .. }]
+                if params.folder == Path::new("/work/shop")
+                    && params.profile == Some(ProfileId::DEFAULT)
+        ));
+    }
+
+    #[test]
+    fn a_program_that_cannot_fork_shows_the_action_with_the_reason() {
+        let mut state = acp_agent();
+        opened(&mut state, RelocateAction::Fork);
+        let open_form = form(&state);
+        let mut with = |support: Option<ForkSupport>| {
+            if let Some(entry) = state.agents.get_mut(&agent()) {
+                entry.summary.fork_support = support;
+            }
+            (
+                offered(&state, agent(), RelocateAction::Fork),
+                blocked(&state, agent(), RelocateAction::Fork),
+                submit_blocked(&state, &open_form, "/work/shop"),
+            )
+        };
+
+        assert_eq!(with(None), (true, None, None));
+        assert_eq!(with(Some(ForkSupport::Supported)), (true, None, None));
+        let reason = Some("This program cannot fork a conversation");
+        assert_eq!(with(Some(ForkSupport::Unsupported)), (true, reason, reason));
+
+        cancel(&mut state, agent());
+        opened(&mut state, RelocateAction::Fork);
+        assert!(state.ui.pages.relocate(agent()).is_none());
+    }
+
+    #[test]
+    fn an_acp_agents_fork_says_what_goes_along() {
+        let mut state = acp_agent();
+        opened(&mut state, RelocateAction::Fork);
+
+        let what = what_happens(&state, &form(&state), "/work/shop");
+
+        assert_eq!(texts(&what.goes), ["Conversation", "Model and settings"]);
+        assert_eq!(
+            texts(&what.stays),
+            ["Subagents’ conversations", "Background tasks"]
+        );
+        assert_eq!((what.note, what.memory), (None, None));
+    }
+
+    /// An idle agent in `/work/shop`, with a session, on a machine with two profiles.
     fn state() -> AppState {
         let mut first = summary(1, AgentStatus::Idle);
         first.folder = PathBuf::from("/work/shop");
-        first.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+        first.session = Some(SessionId::new("session-1".to_owned()));
         let mut state = state_with(vec![first]);
         let known = the_machine_mut(&mut state);
         known.connection = ConnectionState::Connected;
-        set_accounts(
+        set_profiles(
             known,
             &[
-                (account(0, "Personal"), SignIn::SignedIn),
-                (account(2, "Work"), SignIn::SignedIn),
-                (account(3, "Lab"), SignIn::NotSignedIn),
+                (profile(0, "Personal"), SignIn::SignedIn),
+                (profile(2, "Work"), SignIn::SignedIn),
+                (profile(3, "Lab"), SignIn::NotSignedIn),
             ],
         );
         state
     }
 
-    /// [`state`], and a server whose default account is "Main", with a "personal" one too.
+    /// [`state`], and a server whose default profile is "Main", with a "personal" one too.
     fn with_server() -> AppState {
         let mut state = state();
         state.machines.insert(
@@ -1026,11 +1301,11 @@ mod tests {
         let known = state.machines.get_mut(SERVER).unwrap();
         known.connection = ConnectionState::Connected;
         known.terminals.home = Some(PathBuf::from("/home/dev"));
-        set_accounts(
+        set_profiles(
             known,
             &[
-                (account(0, "Main"), SignIn::SignedIn),
-                (account(5, "personal"), SignIn::SignedIn),
+                (profile(0, "Main"), SignIn::SignedIn),
+                (profile(5, "personal"), SignIn::SignedIn),
             ],
         );
         state
@@ -1085,7 +1360,7 @@ mod tests {
         let form = form(&state);
         assert_eq!(folder(&drafts), "/work/shop");
         assert_eq!(form.machine, MACHINE);
-        assert_eq!(form.account, Some(AccountId::DEFAULT));
+        assert_eq!(form.profile, Some(ProfileId::DEFAULT));
         assert!(!changed(&state, &form, "/work/shop").any());
         assert!(!changed(&state, &form, "/work/shop/").any());
     }
@@ -1122,7 +1397,7 @@ mod tests {
         }
         assert!(blocked(&state, agent(), RelocateAction::Move).is_some());
 
-        // It waits for a sign-in, which another account has.
+        // It waits for a sign-in, which another profile has.
         if let Some(entry) = state.agents.get_mut(&agent()) {
             entry.summary.pending_count = 0;
         }
@@ -1156,7 +1431,7 @@ mod tests {
             entry.summary.session_use = SessionUse::Fork;
         }
         let mut own = state.agents[&agent()].summary.clone();
-        own.session = Some(ClaudeSessionId::new("session-2".to_owned()));
+        own.session = Some(SessionId::new("session-2".to_owned()));
         own.session_use = SessionUse::Own;
 
         apply::apply(
@@ -1181,17 +1456,17 @@ mod tests {
         assert!(form(&state).error.is_some());
 
         type_text(&mut state, &mut drafts, "/work/shop_fix/");
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         let sent = submit(&mut state, &drafts, agent());
         let again = submit(&mut state, &drafts, agent());
 
         assert!(matches!(
             sent.as_slice(),
             [Outgoing {
-                request: Request::AgentFork(PlaceParams { folder, account: Some(account), .. }),
+                request: Request::AgentFork(PlaceParams { folder, profile: Some(profile), .. }),
                 purpose: Purpose::Relocate { action: RelocateAction::Fork, .. },
                 ..
-            }] if folder == &PathBuf::from("/work/shop_fix") && *account == AccountId::new(2)
+            }] if folder == &PathBuf::from("/work/shop_fix") && *profile == ProfileId::new(2)
         ));
         assert!(again.is_empty(), "one request at a time");
     }
@@ -1242,66 +1517,94 @@ mod tests {
     }
 
     #[test]
-    fn an_account_that_is_not_signed_in_cannot_be_picked() {
+    fn a_profile_that_is_not_signed_in_cannot_be_picked() {
         let mut state = state();
         opened(&mut state, RelocateAction::Move);
 
-        let choices = account_choices(&state, &form(&state));
-        pick_account(&mut state, AccountId::new(3), agent());
+        let choices = profile_choices(&state, &form(&state));
+        pick_profile(&mut state, ProfileId::new(3), agent());
 
         let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
         assert_eq!(blocked, [None, None, Some("not signed in")]);
         assert!(choices[0].own && !choices[1].own);
-        assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
+    }
+
+    /// A move to another machine stops the agent before that machine's daemon refuses it.
+    #[test]
+    fn a_conversation_goes_only_to_a_profile_of_its_harness() {
+        let mut state = with_server();
+        let known = state.machines.get_mut(SERVER).unwrap();
+        set_profiles(
+            known,
+            &[
+                (profile(0, "Main"), SignIn::SignedIn),
+                (
+                    profile_of(HarnessKind::Codex, 5, "personal"),
+                    SignIn::SignedIn,
+                ),
+            ],
+        );
+        let mut drafts = opened(&mut state, RelocateAction::Move);
+
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        let taken = form(&state).profile;
+        let choices = profile_choices(&state, &form(&state));
+        pick_profile(&mut state, ProfileId::new(5), agent());
+
+        let blocked: Vec<_> = choices.iter().map(|choice| choice.blocked).collect();
+        assert_eq!(taken, Some(ProfileId::DEFAULT));
+        assert_eq!(blocked, [None, Some("runs Codex")]);
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
     }
 
     #[test]
-    fn another_machine_takes_the_account_of_the_same_name_and_its_own_folder() {
+    fn another_machine_takes_the_profile_of_the_same_name_and_its_own_folder() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
         let text = pick_machine(&mut state, &mut drafts, SERVER, agent());
 
-        assert_eq!(form(&state).account, Some(AccountId::new(5)));
+        assert_eq!(form(&state).profile, Some(ProfileId::new(5)));
         assert_eq!(text.as_deref(), Some("/home/dev"));
         assert!(!form(&state).suggested);
         pick_machine(&mut state, &mut drafts, MACHINE, agent());
-        assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
         assert_eq!(folder(&drafts), "/work/shop");
     }
 
-    /// Another machine's account of the same name reads as the same one.
+    /// Another machine's profile of the same name reads as the same one.
     #[test]
-    fn on_another_machine_the_account_changes_with_its_name() {
+    fn on_another_machine_the_profile_changes_with_its_name() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
         pick_machine(&mut state, &mut drafts, SERVER, agent());
         let same_name = changed(&state, &form(&state), "/home/dev");
-        pick_account(&mut state, AccountId::DEFAULT, agent());
+        pick_profile(&mut state, ProfileId::DEFAULT, agent());
         let other_name = changed(&state, &form(&state), "/home/dev");
 
-        assert!(!same_name.account);
-        assert!(other_name.account);
+        assert!(!same_name.profile);
+        assert!(other_name.profile);
     }
 
     #[test]
-    fn a_machine_without_that_account_takes_its_default_one_unless_signed_out() {
+    fn a_machine_without_that_profile_takes_its_default_one_unless_signed_out() {
         let mut state = with_server();
         let known = state.machines.get_mut(SERVER).unwrap();
-        set_accounts(known, &[(account(0, "Main"), SignIn::SignedIn)]);
+        set_profiles(known, &[(profile(0, "Main"), SignIn::SignedIn)]);
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
         pick_machine(&mut state, &mut drafts, SERVER, agent());
-        assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
 
         pick_machine(&mut state, &mut drafts, MACHINE, agent());
         let known = state.machines.get_mut(SERVER).unwrap();
-        set_accounts(known, &[(account(0, "Main"), SignIn::NotSignedIn)]);
+        set_profiles(known, &[(profile(0, "Main"), SignIn::NotSignedIn)]);
         pick_machine(&mut state, &mut drafts, SERVER, agent());
-        assert_eq!(form(&state).account, None);
+        assert_eq!(form(&state).profile, None);
         assert_eq!(
             submit_blocked(&state, &form(&state), "/home/dev"),
-            Some("Pick an account that is signed in")
+            Some("Pick a profile that is signed in")
         );
     }
 
@@ -1319,21 +1622,226 @@ mod tests {
         assert_eq!(form(&state).machine, MACHINE);
     }
 
+    /// A move stops the agent before the other machine's daemon refuses it.
+    #[test]
+    fn a_conversation_goes_only_where_both_daemons_copy_its_programs() {
+        let listing = |capabilities: &[Capability]| {
+            vec![HarnessInfo {
+                kind: HarnessKind::Codex,
+                capabilities: capabilities.to_vec(),
+            }]
+        };
+        let with = listing(&[Capability::ChangeFolder, Capability::Transfer]);
+        let without = listing(&[Capability::ChangeFolder]);
+        let not_for_it = Some("not for this agent");
+        for (own, other, blocked) in [
+            (&with, &with, None),
+            (&with, &without, not_for_it),
+            (&without, &with, not_for_it),
+            (&with, &Vec::new(), not_for_it),
+        ] {
+            let mut state = with_server();
+            state.agents.get_mut(&agent()).unwrap().summary.harness = HarnessKind::Codex;
+            the_machine_mut(&mut state).harnesses.clone_from(own);
+            let server = state.machines.get_mut(SERVER).unwrap();
+            server.harnesses.clone_from(other);
+            let mut drafts = opened(&mut state, RelocateAction::Move);
+
+            let choices = machines(&state, agent());
+            pick_machine(&mut state, &mut drafts, SERVER, agent());
+
+            assert_eq!(choices[0].blocked, None, "its own machine");
+            assert_eq!(choices[1].blocked, blocked);
+            let picked = if blocked.is_none() { SERVER } else { MACHINE };
+            assert_eq!(form(&state).machine, picked);
+        }
+    }
+
+    /// The other daemon went back to an older build while the page was open.
+    #[test]
+    fn a_machine_that_takes_the_conversation_no_more_stops_the_move() {
+        let mut state = with_server();
+        let mut drafts = opened(&mut state, RelocateAction::Move);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        assert_eq!(submit_blocked(&state, &form(&state), "/home/dev"), None);
+
+        state.machines.get_mut(SERVER).unwrap().harnesses = vec![HarnessInfo {
+            kind: HarnessKind::ClaudeCode,
+            capabilities: vec![Capability::ChangeFolder],
+        }];
+
+        assert_eq!(
+            submit_blocked(&state, &form(&state), "/home/dev"),
+            Some("The conversation cannot go to that machine")
+        );
+    }
+
+    /// Every machine has a Claude Code profile, and maybe no other: signing in gives none.
+    #[test]
+    fn a_machine_without_a_profile_of_the_agents_program_says_so() {
+        let mut state = codex_agent_with_server(&[(profile(0, "Main"), SignIn::SignedIn)]);
+        let mut drafts = opened(&mut state, RelocateAction::Move);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        let reason = |state: &AppState| submit_blocked(state, &form(state), "/home/dev");
+
+        let without = reason(&state);
+        let known = state.machines.get_mut(SERVER).unwrap();
+        set_profiles(known, &[(codex_profile(7, "Side"), SignIn::NotSignedIn)]);
+        let signed_out = reason(&state);
+
+        assert_eq!(without, Some("The machine has no Codex profile"));
+        assert_eq!(signed_out, Some("Pick a profile that is signed in"));
+    }
+
+    fn codex_agent_with_server(profiles: &[(Profile, SignIn)]) -> AppState {
+        let mut state = with_server();
+        state.agents.get_mut(&agent()).unwrap().summary.harness = HarnessKind::Codex;
+        for machine in [MACHINE, SERVER] {
+            state.machines.get_mut(machine).unwrap().harnesses = vec![HarnessInfo {
+                kind: HarnessKind::Codex,
+                capabilities: vec![
+                    Capability::Fork,
+                    Capability::ChangeFolder,
+                    Capability::Transfer,
+                ],
+            }];
+        }
+        set_profiles(state.machines.get_mut(SERVER).unwrap(), profiles);
+        state
+    }
+
+    fn codex_profile(id: u32, name: &str) -> Profile {
+        profile_of(HarnessKind::Codex, id, name)
+    }
+
+    #[test]
+    fn a_codex_agent_takes_the_only_profile_it_can_go_to() {
+        let claude = (profile(0, "Main"), SignIn::SignedIn);
+        let side = (codex_profile(7, "Side"), SignIn::SignedIn);
+        let other = (codex_profile(8, "Other"), SignIn::SignedIn);
+        let out = (codex_profile(9, "Personal"), SignIn::NotSignedIn);
+        let taken = |profiles: &[(Profile, SignIn)]| {
+            let mut state = codex_agent_with_server(profiles);
+            let mut drafts = opened(&mut state, RelocateAction::Move);
+            pick_machine(&mut state, &mut drafts, SERVER, agent());
+            form(&state).profile
+        };
+
+        assert_eq!(
+            taken(&[claude.clone(), side.clone()]),
+            Some(ProfileId::new(7))
+        );
+        assert_eq!(
+            taken(&[claude.clone(), side.clone(), out.clone()]),
+            Some(ProfileId::new(7)),
+            "the one of the agent's profile's name is signed out"
+        );
+        assert_eq!(taken(&[claude.clone(), side, other]), None);
+        assert_eq!(taken(&[claude, out]), None);
+    }
+
+    /// The user signs in to the profile while the page waits for one.
+    #[test]
+    fn a_page_without_a_profile_takes_the_only_one_once_it_is_signed_in() {
+        let side = codex_profile(7, "Side");
+        let mut state = codex_agent_with_server(&[(side.clone(), SignIn::NotSignedIn)]);
+        let mut drafts = opened(&mut state, RelocateAction::Move);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+        let before = form(&state).profile;
+        let list = |state: &mut AppState, profiles: &[(Profile, SignIn)]| {
+            let known = state.machines.get_mut(SERVER).unwrap();
+            set_profiles(known, profiles);
+            let profiles = known.sign_ins.states.values().cloned().collect();
+            let answer = ResponseBody::Profiles {
+                profiles,
+                environment_credentials: EnvironmentCredentials::Unset,
+            };
+            profiles::listed(state, SERVER, Ok(answer));
+        };
+
+        list(&mut state, &[(side.clone(), SignIn::SignedIn)]);
+        let signed_in = form(&state).profile;
+        let other = (codex_profile(8, "Other"), SignIn::SignedIn);
+        list(
+            &mut state,
+            &[(side.clone(), SignIn::SignedIn), other.clone()],
+        );
+        pick_profile(&mut state, ProfileId::new(8), agent());
+        list(
+            &mut state,
+            &[(side, SignIn::SignedIn), (other.0, SignIn::NotSignedIn)],
+        );
+
+        assert_eq!((before, signed_in), (None, Some(ProfileId::new(7))));
+        assert_eq!(
+            form(&state).profile,
+            Some(ProfileId::new(8)),
+            "the user's choice stays"
+        );
+    }
+
+    /// Its page would show "Not copied" over an empty list.
+    #[test]
+    fn a_codex_agents_fork_says_what_is_not_copied() {
+        let mut state = state();
+        let known = state.agents.get_mut(&agent()).unwrap();
+        known.summary.harness = HarnessKind::Codex;
+        known.summary.background_running = 2;
+        opened(&mut state, RelocateAction::Fork);
+
+        let what = what_happens(&state, &form(&state), "/work/shop");
+
+        assert_eq!(what.stays, [Line::new("Background tasks")]);
+    }
+
+    #[test]
+    fn a_codex_agents_lists_name_only_what_codex_has() {
+        let mut state = state();
+        state.agents.get_mut(&agent()).unwrap().summary.harness = HarnessKind::Codex;
+        for known in &mut the_machine_mut(&mut state).profiles {
+            known.harness = HarnessKind::Codex;
+        }
+        opened(&mut state, RelocateAction::Move);
+        let folder = what_happens(&state, &form(&state), "/work/shop_fix");
+
+        pick_profile(&mut state, ProfileId::new(2), agent());
+        let profile = what_happens(&state, &form(&state), "/work/shop");
+
+        assert_eq!(
+            texts(&profile.goes),
+            [
+                "Conversation",
+                "Model and permission mode",
+                "Title, project and sidebar place",
+            ]
+        );
+        assert_eq!(texts(&folder.stays), ["Background tasks"]);
+        assert_eq!(
+            texts(&profile.stays),
+            [
+                "Settings, skills and plugins",
+                "MCP logins",
+                "Subagents’ conversations",
+                "Background tasks",
+            ]
+        );
+    }
+
     fn texts(lines: &[Line]) -> Vec<&str> {
         lines.iter().map(|line| line.text.as_str()).collect()
     }
 
     #[test]
-    fn the_lists_say_what_an_account_change_takes() {
+    fn the_lists_say_what_a_profile_change_takes() {
         let mut state = state();
         opened(&mut state, RelocateAction::Move);
         let unchanged = what_happens(&state, &form(&state), "/work/shop");
         assert_eq!(unchanged.note, None);
 
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         let moved = what_happens(&state, &form(&state), "/work/shop");
         opened(&mut state, RelocateAction::Fork);
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         let forked = what_happens(&state, &form(&state), "/work/shop");
 
         assert_eq!(
@@ -1398,11 +1906,25 @@ mod tests {
         );
     }
 
+    /// Codex has no mode named "Bypass permissions", and its default one is "Auto review".
+    #[test]
+    fn a_codex_agent_with_full_access_hears_the_mode_it_starts_in_elsewhere() {
+        let mut state = codex_agent_with_server(&[(codex_profile(7, "Side"), SignIn::SignedIn)]);
+        let summary = &mut state.agents.get_mut(&agent()).unwrap().summary;
+        summary.mode = PermissionMode::BypassPermissions;
+        let mut drafts = opened(&mut state, RelocateAction::Fork);
+        pick_machine(&mut state, &mut drafts, SERVER, agent());
+
+        let what = what_happens(&state, &form(&state), "/home/dev");
+
+        assert!(texts(&what.stays).contains(&"Full access: it starts in “Ask first”"));
+    }
+
     #[test]
     fn the_memory_is_offered_only_for_notes_that_would_stay_behind() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         toggle_memory(&mut state, agent());
         for (notes, copied) in [
             (Notes::None, MemoryCopy::Leave),
@@ -1430,7 +1952,7 @@ mod tests {
     fn escape_closes_a_dropdown_and_leaves_the_page() {
         let mut state = state();
         opened(&mut state, RelocateAction::Move);
-        toggle_menu(&mut state, RelocateMenu::Account, agent());
+        toggle_menu(&mut state, RelocateMenu::Profile, agent());
 
         assert!(state.ui.close_page_step(PageKey::Relocate(agent())));
         assert_eq!(form(&state).menu, None);
@@ -1471,10 +1993,10 @@ mod tests {
     }
 
     #[test]
-    fn the_machine_already_chosen_keeps_the_folder_and_the_account() {
+    fn the_machine_already_chosen_keeps_the_folder_and_the_profile() {
         let mut state = with_server();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         type_text(&mut state, &mut drafts, "/work/other");
         toggle_menu(&mut state, RelocateMenu::Machine, agent());
 
@@ -1482,52 +2004,52 @@ mod tests {
 
         assert_eq!(text, None);
         assert_eq!(folder(&drafts), "/work/other");
-        assert_eq!(form(&state).account, Some(AccountId::new(2)));
+        assert_eq!(form(&state).profile, Some(ProfileId::new(2)));
         assert_eq!(form(&state).menu, None);
     }
 
     #[test]
-    fn the_account_already_chosen_closes_its_dropdown_though_signed_out() {
+    fn the_profile_already_chosen_closes_its_dropdown_though_signed_out() {
         let mut state = state();
         let known = the_machine_mut(&mut state);
-        set_accounts(known, &[(account(0, "Personal"), SignIn::NotSignedIn)]);
+        set_profiles(known, &[(profile(0, "Personal"), SignIn::NotSignedIn)]);
         opened(&mut state, RelocateAction::Fork);
-        toggle_menu(&mut state, RelocateMenu::Account, agent());
+        toggle_menu(&mut state, RelocateMenu::Profile, agent());
 
-        pick_account(&mut state, AccountId::DEFAULT, agent());
+        pick_profile(&mut state, ProfileId::DEFAULT, agent());
 
         assert_eq!(form(&state).menu, None);
-        assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
     }
 
     #[test]
-    fn an_account_that_signs_out_or_goes_while_the_page_is_open_stops_the_move() {
+    fn a_profile_that_signs_out_or_goes_while_the_page_is_open_stops_the_move() {
         let mut state = state();
         opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         let reason = |state: &AppState| submit_blocked(state, &form(state), "/work/shop");
         assert_eq!(reason(&state), None);
 
         let known = the_machine_mut(&mut state);
-        set_accounts(
+        set_profiles(
             known,
             &[
-                (account(0, "Personal"), SignIn::SignedIn),
-                (account(2, "Work"), SignIn::NotSignedIn),
+                (profile(0, "Personal"), SignIn::SignedIn),
+                (profile(2, "Work"), SignIn::NotSignedIn),
             ],
         );
-        assert_eq!(reason(&state), Some("Pick an account that is signed in"));
+        assert_eq!(reason(&state), Some("Pick a profile that is signed in"));
 
         let known = the_machine_mut(&mut state);
-        set_accounts(known, &[(account(0, "Personal"), SignIn::SignedIn)]);
-        assert_eq!(reason(&state), Some("Pick an account that is signed in"));
+        set_profiles(known, &[(profile(0, "Personal"), SignIn::SignedIn)]);
+        assert_eq!(reason(&state), Some("Pick a profile that is signed in"));
     }
 
     #[test]
-    fn the_agents_own_account_stays_possible_signed_out() {
+    fn the_agents_own_profile_stays_possible_signed_out() {
         let mut state = state();
         let known = the_machine_mut(&mut state);
-        set_accounts(known, &[(account(0, "Personal"), SignIn::NotSignedIn)]);
+        set_profiles(known, &[(profile(0, "Personal"), SignIn::NotSignedIn)]);
         let mut drafts = opened(&mut state, RelocateAction::Move);
         type_text(&mut state, &mut drafts, "/work/other");
 
@@ -1641,8 +2163,8 @@ mod tests {
         let again = form(&state);
         assert!(sends(&state, &again));
         assert_eq!(
-            (again.id, again.action, again.machine, again.account),
-            (sending.id, sending.action, SERVER, sending.account)
+            (again.id, again.action, again.machine, again.profile),
+            (sending.id, sending.action, SERVER, sending.profile)
         );
         assert_eq!(folder(&drafts), "/home/dev");
         cancel(&mut state, agent());
@@ -1683,13 +2205,13 @@ mod tests {
         assert_eq!(form(&state).size, Loadable::Loading);
     }
 
-    /// Ticked for one account, the box stays in sight and counts while the size for another place
+    /// Ticked for one profile, the box stays in sight and counts while the size for another place
     /// is on its way.
     #[test]
     fn a_ticked_memory_goes_along_while_the_next_size_is_on_its_way() {
         let mut state = state();
         let mut drafts = opened(&mut state, RelocateAction::Move);
-        pick_account(&mut state, AccountId::new(2), agent());
+        pick_profile(&mut state, ProfileId::new(2), agent());
         let size = ConversationSize {
             bytes: 1,
             notes: Notes::Apart,
@@ -1726,14 +2248,14 @@ mod tests {
     }
 
     #[test]
-    fn a_source_account_the_app_does_not_know_gives_the_other_machines_default() {
+    fn a_source_profile_the_app_does_not_know_gives_the_other_machines_default() {
         let mut state = with_server();
-        the_machine_mut(&mut state).accounts.clear();
+        the_machine_mut(&mut state).profiles.clear();
         let mut drafts = opened(&mut state, RelocateAction::Move);
 
         pick_machine(&mut state, &mut drafts, SERVER, agent());
 
-        assert_eq!(form(&state).account, Some(AccountId::DEFAULT));
+        assert_eq!(form(&state).profile, Some(ProfileId::DEFAULT));
     }
 
     #[test]

@@ -1,0 +1,7 @@
+{
+  "id": 1,
+  "method": "account/login/start",
+  "params": {
+    "type": "chatgptDeviceCode"
+  }
+}

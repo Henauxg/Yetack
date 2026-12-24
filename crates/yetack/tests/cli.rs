@@ -308,22 +308,22 @@ fn list_prints_no_control_character() {
 }
 
 #[test]
-fn adds_an_account_starts_an_agent_with_it_and_refuses_to_remove_it_while_used() {
+fn adds_a_profile_starts_an_agent_with_it_and_refuses_to_remove_it_while_used() {
     let daemon = Daemon::start();
     let folder = daemon.temp.path().join("claude-work");
     let work = daemon.work();
 
-    let added = daemon.ok(&["account", "add", "Work", "--folder", folder_arg(&folder)]);
+    let added = daemon.ok(&["profile", "add", "Work", "--folder", folder_arg(&folder)]);
     daemon.ok(&[
         "start",
-        "--account",
+        "--profile",
         "1",
         folder_arg(&work),
         "Fix the parser",
     ]);
-    let refused = daemon.run(&["account", "remove", "1"]);
-    daemon.ok(&["account", "change", "1", "--name", "Client work"]);
-    let listed = daemon.ok(&["account", "list"]);
+    let refused = daemon.run(&["profile", "remove", "1"]);
+    daemon.ok(&["profile", "change", "1", "--name", "Client work"]);
+    let listed = daemon.ok(&["profile", "list"]);
 
     let command = format!(
         "CLAUDE_CONFIG_DIR='{}' '{}' auth login",
@@ -337,7 +337,7 @@ fn adds_an_account_starts_an_agent_with_it_and_refuses_to_remove_it_while_used()
     );
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("use the account"), "{stderr}");
+    assert!(stderr.contains("use the profile"), "{stderr}");
     let ids: Vec<&str> = listed
         .lines()
         .skip(1)
@@ -414,10 +414,11 @@ fn a_command_under_an_agent_says_it_cannot_drive_the_daemon() {
         let out = temp.join("under-agent.txt");
         let (state, out) = (state.display(), out.display());
         // The hub knows the agent's `claude` once it runs, a moment after the script starts. The
-        // script runs with no argument first, to check that it can run.
+        // script runs with no argument first, to check that it can run, and the daemon runs it as
+        // `claude auth status`: neither run is the agent's.
         format!(
             r#"#!/bin/sh
-[ $# -gt 0 ] || exit 0
+[ $# -gt 0 ] && [ "$1" != auth ] || exit 0
 for try in $(seq 50); do
     "{BINARY}" --state-dir "{state}" list > "{out}.new" 2>&1
     grep -q "no agent's claude" "{out}.new" || break

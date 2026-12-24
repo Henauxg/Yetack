@@ -239,7 +239,9 @@ impl ItemId {
 Convert at the storage boundary only. With an SQL `INTEGER` column (signed),
 the Rust API stays unsigned: `u32::try_from(row.id)` into `ItemId::new` when
 reading, and `id.get().into()` as an `i64` when binding. Reject a negative or
-overflowing ID. Never truncate one.
+overflowing ID. Never truncate one. The queries themselves are checked as the
+code compiles
+([implementation.md](implementation.md#check-queries-as-the-code-compiles)).
 
 ### Declare a reusable string once
 

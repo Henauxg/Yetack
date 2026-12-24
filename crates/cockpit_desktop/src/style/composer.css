@@ -1,0 +1,575 @@
+/* Composer. */
+
+.composer-wrap {
+  grid-row: 2;
+  padding-right: 296px;
+}
+
+.center.blocks-folded .composer-wrap {
+  padding-right: 52px;
+}
+
+.composer-column {
+  position: relative;
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 10px 20px 16px;
+}
+
+/* While the agent has exited, above the composer. It opens by its height and pushes the chat up
+   with it. Its height is fixed so that the animation has a height to reach: the text stays on one
+   line, and its title holds the whole of it. */
+.exited-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  margin-bottom: 6px;
+  padding: 0 5px 0 10px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  font-size: 13px;
+  color: var(--text-soft);
+  animation: exited-bar-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* It opened as its agent showed, as after a switch: the agent's layout draws at once. */
+.exited-bar.instant {
+  animation: none;
+}
+
+.exited-bar.leaving {
+  pointer-events: none;
+  animation: exited-bar-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes exited-bar-in {
+  from {
+    height: 0;
+    margin-bottom: 0;
+    opacity: 0;
+    border-color: transparent;
+  }
+}
+
+@keyframes exited-bar-out {
+  to {
+    height: 0;
+    margin-bottom: 0;
+    opacity: 0;
+    border-color: transparent;
+  }
+}
+
+.exited-state.refused {
+  color: var(--red);
+  background: rgba(244, 112, 103, 0.12);
+}
+
+.exited-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exited-bar > .button {
+  flex: none;
+  min-height: 30px;
+}
+
+/* Resume is on its way. */
+.exited-bar > .button:disabled {
+  opacity: 0.55;
+}
+
+/* A fork or a move goes on with its dialog hidden: the bar says how far, in the teal of work under
+   way, or in red that it failed. It opens and leaves as the exited bar does. */
+.move-bar {
+  --give-up-gap: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  margin-bottom: 6px;
+  padding: 0 5px 0 12px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid rgba(45, 212, 191, 0.25);
+  background: rgba(45, 212, 191, 0.06);
+  font-size: 13px;
+  color: var(--text-soft);
+  animation: exited-bar-in var(--motion-in) var(--ease-out) backwards;
+  transition:
+    border-color var(--motion-hover) var(--ease),
+    background var(--motion-hover) var(--ease);
+}
+
+.move-bar.instant {
+  animation: none;
+}
+
+.move-bar.leaving {
+  pointer-events: none;
+  animation: exited-bar-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.move-bar.failed {
+  border-color: rgba(244, 112, 103, 0.3);
+  background: rgba(244, 112, 103, 0.06);
+}
+
+.move-bar > .spinner {
+  font-size: 13px;
+}
+
+/* The bar's text shows the dialog again. */
+.move-bar-open {
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--motion-hover) var(--ease);
+}
+
+.move-bar-open:hover {
+  color: var(--text-bright);
+}
+
+.move-bar-open:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.move-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform-origin: left center;
+  transition: transform var(--motion-hover) var(--ease);
+}
+
+.move-bar-open:active .move-bar-text {
+  transform: scale(var(--press-scale));
+}
+
+.move-bar .button {
+  flex: none;
+  min-height: 30px;
+}
+
+/* At most four rows show; more scroll inside the list. */
+.waiting-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 136px;
+  margin-bottom: 6px;
+  overflow-y: auto;
+}
+
+.waiting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 3px 6px 3px 10px;
+  border-radius: 10px;
+  border: 1px dashed #444444;
+  font-size: 13px;
+  color: var(--text-soft);
+}
+
+.waiting-state,
+.exited-state {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.waiting-row.sent .waiting-state {
+  color: var(--teal);
+  background: rgba(45, 212, 191, 0.12);
+}
+
+/* Claude has the message but a running call holds it. */
+.waiting-row.blocked .waiting-state {
+  color: var(--amber);
+  background: rgba(245, 165, 36, 0.12);
+  font-variant-numeric: tabular-nums;
+}
+
+.waiting-call {
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.3);
+  text-underline-offset: 2px;
+}
+
+.waiting-call:hover {
+  color: var(--text-bright);
+  text-decoration-color: currentColor;
+}
+
+/* A message on its way, until the daemon's echo replaces it. */
+.waiting-row.sending {
+  opacity: 0.6;
+}
+
+/* A message the app still holds: its buttons can stop it, so it stays bright. */
+.waiting-row.sending.held {
+  opacity: 1;
+}
+
+.waiting-row.held .waiting-state {
+  color: var(--amber);
+  background: rgba(245, 165, 36, 0.12);
+  font-variant-numeric: tabular-nums;
+}
+
+.waiting-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waiting-images {
+  flex: none;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.waiting-thumbs {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.waiting-thumb {
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-control);
+  border-radius: 5px;
+  background: var(--well);
+}
+
+.waiting-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A message the daemon sends later, after the messages that wait for Claude. */
+.waiting-row.scheduled {
+  border-color: rgba(45, 212, 191, 0.45);
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.waiting-row.scheduled .waiting-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--teal);
+  background: rgba(45, 212, 191, 0.1);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A message to send later that could not go: why, in red, with Retry. The reason comes from the
+   daemon and can be long. */
+.waiting-row.scheduled.failed {
+  border-color: rgba(244, 112, 103, 0.5);
+}
+
+.waiting-row.scheduled.failed .waiting-state {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  color: var(--red);
+  background: rgba(244, 112, 103, 0.12);
+}
+
+.waiting-state-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A button whose request is on its way takes no click until the answer. */
+.icon-button[aria-busy="true"],
+.button[aria-busy="true"],
+.menu-item[aria-busy="true"] {
+  opacity: 0.45;
+  cursor: progress;
+}
+
+/* "Send later": the narrow chevron between the microphone and Send, and its menu. */
+.icon-button.later-chevron {
+  width: 22px;
+  height: 32px;
+}
+
+.send-later-menu {
+  right: 8px;
+  width: 340px;
+  transform-origin: bottom right;
+}
+
+.later-choice {
+  width: 100%;
+}
+
+.later-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  width: 100%;
+}
+
+.later-time-shown {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.later-custom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.later-day,
+.later-time {
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+/* A time typed as HH:MM (`ClockField` in ui/send_later.rs). */
+.clock-field {
+  font-variant-numeric: tabular-nums;
+}
+
+.later-time {
+  width: 64px;
+}
+
+.later-custom .button.small {
+  flex: none;
+  min-height: 28px;
+  padding: 0 9px;
+}
+
+.later-refusal,
+.later-note {
+  margin: 0;
+  padding: 0 8px 6px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--dim);
+}
+
+.later-refusal {
+  color: var(--red);
+}
+
+/* Under a turn that stopped at the plan's limit. */
+.limit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 4px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.button.later-continue {
+  border-color: rgba(45, 212, 191, 0.5);
+  background: transparent;
+  color: var(--teal);
+}
+
+.button.later-continue:not(:disabled):hover {
+  border-color: rgba(45, 212, 191, 0.8);
+  background: rgba(45, 212, 191, 0.08);
+}
+
+.limit-actions .button.active {
+  background: var(--line-divider);
+}
+.waiting-thumb:hover,
+.attachment-open:hover {
+  border-color: var(--muted);
+}
+
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+
+/* Grows with its text up to ten lines, then scrolls. Without field-sizing it keeps its two rows. */
+.composer-input {
+  field-sizing: content;
+  min-height: 44px;
+  max-height: calc(10lh + 8px);
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  resize: none;
+  outline: none;
+}
+
+.composer-input::placeholder,
+.text-field::placeholder,
+.search-input::placeholder,
+.palette-input::placeholder {
+  color: var(--dim);
+}
+
+/* One line, however narrow the chat, so Stop and Send never wrap: the model button's label
+   shortens first, with an ellipsis, and the other tools keep their size. Only past that does the
+   mode's label shorten, clipped: the shrink spreads over both buttons, and the mode's share of a
+   normal one is a fraction of a pixel, which an ellipsis would show as "Au…". */
+.composer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.composer-tools > * {
+  flex: none;
+}
+
+.composer-tools > .spacer {
+  flex: 1 1 auto;
+}
+
+.composer-tools > .model-button {
+  flex: 0 1000 auto;
+  min-width: 0;
+}
+
+.composer-tools > .mode-button {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* The buttons after the message share one height, Send's. */
+.composer-tools .menu-button,
+.prompt-tools .menu-button {
+  min-height: 32px;
+}
+
+.menu-button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cache-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.cache-timer.warning {
+  color: var(--amber);
+}
+
+.menu-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.menu-button.raised {
+  background: var(--selected);
+  color: var(--text);
+}
+
+/* The effort on the new agent page's model button, which can arrive from the daemon after the
+   dialog opens: the button widens and the level fades in. The negative margin takes back the
+   button's gap while the level has no width. The max-width holds "Extra high". */
+.button-level {
+  flex: none;
+  max-width: 8em;
+  overflow: hidden;
+  white-space: nowrap;
+  animation: button-level-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.button-level.leaving {
+  animation: button-level-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes button-level-in {
+  from {
+    max-width: 0;
+    margin-left: -6px;
+    opacity: 0;
+  }
+}
+
+@keyframes button-level-out {
+  to {
+    max-width: 0;
+    margin-left: -6px;
+    opacity: 0;
+  }
+}
+
+.composer-tools .key-hint {
+  margin-left: 6px;
+}

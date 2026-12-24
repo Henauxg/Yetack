@@ -2,8 +2,6 @@
 //! machine starts in. Its field is the new agent page's folder field ([`folder_field`]): it lists
 //! the folders of that machine as you type.
 
-use std::path::PathBuf;
-
 use cockpit_protocol::AgentId;
 
 use super::app_state::AppState;
@@ -46,16 +44,17 @@ pub fn open(
 /// Opens the terminal in the folder the field names, with the machine's default shell. A path
 /// that is not absolute stays in the field, and the dialog says why: the daemon would refuse it.
 pub fn submit(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
-    let style = folder_field::style(state, FieldOwner::TerminalFolder);
+    let typed = folder_field::typed(state, drafts, FieldOwner::TerminalFolder);
     let Some(Dialog::TerminalFolder(form)) = &mut state.ui.dialog else {
         return Vec::new();
     };
-    let text = drafts.folder(FieldOwner::TerminalFolder).trim();
-    if !style.is_absolute(text) {
-        form.error = Some("Type the folder's whole path, from its root.".to_owned());
-        return Vec::new();
-    }
-    let folder = PathBuf::from(style.resolve(text, ""));
+    let folder = match typed {
+        Ok(folder) => folder,
+        Err(error) => {
+            form.error = Some(error.to_owned());
+            return Vec::new();
+        }
+    };
     let (agent, machine, dock) = (form.agent, form.machine, form.dock);
     state.ui.dialog = None;
     machine_terminals::open(state, agent, machine, None, Some(folder), dock)

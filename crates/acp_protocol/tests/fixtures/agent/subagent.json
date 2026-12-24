@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "subagent_update",
+      "sessionId": "session-2",
+      "title": "Check the rates",
+      "description": "Looks for old rates",
+      "capabilities": {
+        "cancel": {}
+      }
+    }
+  }
+}

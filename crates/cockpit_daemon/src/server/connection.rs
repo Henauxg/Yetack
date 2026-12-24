@@ -7,6 +7,7 @@
 //! name, so a command an agent runs can read no more than the agent's own MCP server.
 
 use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,9 +26,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Interval, MissedTickBehavior, Sleep};
 
+use crate::harness::HarnessKind;
 #[cfg(unix)]
 use crate::hub::AgentSession;
-use crate::hub::{HubInput, Joined, Registration};
+use crate::hub::{ClientId, HubInput, Joined, Registration};
 use crate::server::last_read::LastRead;
 use crate::store::{ReplayRead, read_replay};
 
@@ -101,11 +103,29 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let Greeting {
-        last_seq,
-        heartbeat,
-    } = hello(reader, writer).await?;
+    let greeting = hello(reader, writer).await?;
+    let joining = join(hub, &greeting).await?;
+    let client = joining.client;
+    let served = serve_client(reader, writer, hub, joining, greeting.heartbeat).await;
+    // The hub is gone once the daemon stops.
+    let _ = hub.send(HubInput::ClientLeft { client }).await;
+    served
+}
+
+/// Serves a client that joined, from its welcome on.
+async fn serve_client<R, W>(
+    reader: &mut Reader<R>,
+    writer: &mut W,
+    hub: &mpsc::Sender<HubInput>,
+    joining: Joining,
+    heartbeat: bool,
+) -> Result<(), End>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let Joining {
+        client,
         catchup,
         replayed_through,
         replay,
@@ -114,9 +134,10 @@ where
             AboutDaemon {
                 agent_tools,
                 claude_command,
+                home,
                 daemon_id,
             },
-    } = join(hub, last_seq).await?;
+    } = joining;
     let welcome = ServerMessage::Welcome {
         protocol_version: PROTOCOL_VERSION,
         daemon_version: ReleaseVersion::new(RELEASE_VERSION.to_owned()),
@@ -126,13 +147,16 @@ where
         agent_tools,
         agent_session: None,
         claude_command,
+        home,
         daemon_id,
+        harnesses: HarnessKind::infos(),
     };
     send(writer, &welcome).await?;
     for frame in replay {
         write(writer, &frame).await?;
     }
-    serve_requests(reader, writer, hub, live, None, heartbeat).await
+    let session = Session::Client(client);
+    serve_requests(reader, writer, hub, live, session, heartbeat).await
 }
 
 /// Serves a process under the daemon, which descends from the daemon's child `child`: an agent's
@@ -199,12 +223,28 @@ where
         agent_tools,
         agent_session: Some(agent),
         claude_command: None,
+        home: None,
         daemon_id,
+        harnesses: HarnessKind::infos(),
     };
     send(writer, &welcome).await?;
     // Open and never sent to: the connection gets no event.
     let (_no_events, live) = mpsc::channel(1);
-    serve_requests(reader, writer, hub, live, Some(agent), heartbeat).await
+    let session = Session::Agent(agent);
+    serve_requests(reader, writer, hub, live, session, heartbeat).await
+}
+
+/// Whom a connection serves.
+#[derive(Clone, Copy)]
+enum Session {
+    /// A client of the hub's.
+    Client(ClientId),
+    /// A process under the daemon, which may only read this agent's shared terminals.
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only a Unix socket has a peer to check")
+    )]
+    Agent(AgentId),
 }
 
 /// Refuses a request of an agent's session other than the agent's reads of its own terminals.
@@ -231,6 +271,7 @@ fn check_agent_request(request: &Request, agent: AgentId) -> Result<(), String> 
 /// What a client gets after its hello: the welcome's catch-up, the replay's frames, then the live
 /// events.
 struct Joining {
+    client: ClientId,
     catchup: Catchup,
     /// The last event the replay covers. `None` with a snapshot.
     replayed_through: Option<Seq>,
@@ -244,12 +285,19 @@ struct Joining {
 struct AboutDaemon {
     agent_tools: bool,
     claude_command: Option<String>,
+    home: Option<PathBuf>,
     daemon_id: DaemonId,
 }
 
 impl Joining {
-    fn snapshot(snapshot: Snapshot, live: mpsc::Receiver<Frame>, daemon: AboutDaemon) -> Self {
+    fn snapshot(
+        client: ClientId,
+        snapshot: Snapshot,
+        live: mpsc::Receiver<Frame>,
+        daemon: AboutDaemon,
+    ) -> Self {
         Self {
+            client,
             catchup: Catchup::Snapshot(snapshot),
             replayed_through: None,
             replay: Vec::new(),
@@ -259,27 +307,32 @@ impl Joining {
     }
 }
 
-/// A registration's catch-up, its live events, and what the welcome says of the daemon.
-fn split(registration: Registration) -> (Joined, mpsc::Receiver<Frame>, AboutDaemon) {
+/// A registration's client, its catch-up, its live events, and what the welcome says of the
+/// daemon.
+fn split(registration: Registration) -> (ClientId, Joined, mpsc::Receiver<Frame>, AboutDaemon) {
     let Registration {
+        client,
         joined,
         daemon_id,
         agent_tools,
         claude_command,
+        home,
         frames,
     } = registration;
     let daemon = AboutDaemon {
         agent_tools,
         claude_command,
+        home,
         daemon_id,
     };
-    (joined, frames, daemon)
+    (client, joined, frames, daemon)
 }
 
 /// What a client's hello asks for.
 struct Greeting {
     last_seq: Option<Seq>,
     heartbeat: bool,
+    attached_output_only: bool,
 }
 
 /// Reads the `Hello`, refusing a client of another protocol version.
@@ -296,11 +349,13 @@ where
             protocol_version,
             last_seq,
             heartbeat,
+            attached_output_only,
         })) => {
             if protocol_version == PROTOCOL_VERSION {
                 return Ok(Greeting {
                     last_seq,
                     heartbeat,
+                    attached_output_only,
                 });
             }
             format!("the daemon speaks protocol {PROTOCOL_VERSION}, the client {protocol_version}")
@@ -321,10 +376,14 @@ where
 
 /// Registers with the hub and reads the replay from the logs. A replay too large to send becomes
 /// a snapshot.
-async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joining, End> {
-    let (joined, frames, daemon) = split(register(hub, last_seq).await?);
+async fn join(hub: &mpsc::Sender<HubInput>, greeting: &Greeting) -> Result<Joining, End> {
+    let attached_output_only = greeting.attached_output_only;
+    let registration = register(hub, greeting.last_seq, attached_output_only).await?;
+    let (client, joined, frames, daemon) = split(registration);
     let (after, upto, events, details) = match joined {
-        Joined::Snapshot(snapshot) => return Ok(Joining::snapshot(*snapshot, frames, daemon)),
+        Joined::Snapshot(snapshot) => {
+            return Ok(Joining::snapshot(client, *snapshot, frames, daemon));
+        }
         Joined::Replay {
             after,
             upto,
@@ -339,6 +398,7 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
     match read {
         Ok(Ok(ReplayRead::Frames(replay))) => {
             return Ok(Joining {
+                client,
                 catchup: Catchup::Replay,
                 replayed_through: upto,
                 replay,
@@ -354,9 +414,10 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
     }
     // Leaves the hub's clients, so no event reaches the client twice.
     drop(frames);
-    let (joined, frames, daemon) = split(register(hub, None).await?);
+    let registration = register(hub, None, attached_output_only).await?;
+    let (client, joined, frames, daemon) = split(registration);
     match joined {
-        Joined::Snapshot(snapshot) => Ok(Joining::snapshot(*snapshot, frames, daemon)),
+        Joined::Snapshot(snapshot) => Ok(Joining::snapshot(client, *snapshot, frames, daemon)),
         Joined::Replay { .. } => Err(End::HubGone),
     }
 }
@@ -364,11 +425,16 @@ async fn join(hub: &mpsc::Sender<HubInput>, last_seq: Option<Seq>) -> Result<Joi
 async fn register(
     hub: &mpsc::Sender<HubInput>,
     last_seq: Option<Seq>,
+    attached_output_only: bool,
 ) -> Result<Registration, End> {
     let (reply, registration) = oneshot::channel();
-    hub.send(HubInput::Connect { last_seq, reply })
-        .await
-        .map_err(|_| End::HubGone)?;
+    hub.send(HubInput::Connect {
+        last_seq,
+        attached_output_only,
+        reply,
+    })
+    .await
+    .map_err(|_| End::HubGone)?;
     registration.await.map_err(|_| End::HubGone)
 }
 
@@ -377,7 +443,7 @@ async fn serve_requests<R, W>(
     writer: &mut W,
     hub: &mpsc::Sender<HubInput>,
     mut frames: mpsc::Receiver<Frame>,
-    agent: Option<AgentId>,
+    session: Session,
     heartbeat: bool,
 ) -> Result<(), End>
 where
@@ -393,13 +459,19 @@ where
         mpsc::Receiver<SessionSearchProgress>,
     ) = mpsc::channel(SEARCH_PROGRESS_QUEUE);
     loop {
+        // The select below takes any branch that is ready. On a slow link, events always wait, and
+        // a ping that lost its turn several times would leave the client nothing to answer until
+        // it read as silent.
+        if is_ping_due(&mut pings).await {
+            timed_write(&mut silence, send(writer, &ServerMessage::Ping)).await?;
+        }
         tokio::select! {
             message = next_message(reader, silence.as_mut()),
                 if in_flight.len() < MAX_IN_FLIGHT =>
             {
                 match message? {
                     Ok(Some(ClientMessage::Request { id, request })) => {
-                        if let Some(agent) = agent
+                        if let Session::Agent(agent) = session
                             && let Err(message) = check_agent_request(&request, agent)
                         {
                             let result = failure(ErrorCode::InvalidRequest, message);
@@ -407,20 +479,23 @@ where
                             continue;
                         }
                         let (reply, answer) = oneshot::channel();
-                        let input = match *request {
-                            Request::SessionsSearchCancel => {
+                        let input = match (*request, session) {
+                            (Request::SessionsSearchCancel, _) => {
                                 search.cancel();
                                 let done = ResponseResult::Ok(ResponseBody::Done);
                                 timed_write(&mut silence, respond(writer, id, done)).await?;
                                 continue;
                             }
-                            Request::SessionsSearch(params) => HubInput::SessionsSearch {
+                            (Request::SessionsSearch(params), _) => HubInput::SessionsSearch {
                                 params,
                                 cancel: search.start(),
                                 progress: progress.clone(),
                                 reply,
                             },
-                            request => HubInput::Request { request, reply },
+                            (request, Session::Client(client)) => {
+                                HubInput::ClientRequest { client, request, reply }
+                            }
+                            (request, Session::Agent(_)) => HubInput::Request { request, reply },
                         };
                         hub.send(input).await.map_err(|_| End::HubGone)?;
                         in_flight.spawn(async move {
@@ -519,6 +594,15 @@ async fn next_ping(pings: &mut Option<Interval>) {
             pings.tick().await;
         }
         None => std::future::pending().await,
+    }
+}
+
+/// Whether a ping is due now, which then counts as sent.
+async fn is_ping_due(pings: &mut Option<Interval>) -> bool {
+    tokio::select! {
+        biased;
+        () = next_ping(pings) => true,
+        () = std::future::ready(()) => false,
     }
 }
 
@@ -635,13 +719,17 @@ mod tests {
 
     #[cfg(unix)]
     use cockpit_protocol::FrameWriter;
-    use cockpit_protocol::{ClaudeCommandParams, Event, EventRecord, Request, Settings};
+    use cockpit_protocol::{
+        ClaudeCommandParams, Event, EventRecord, MachineTerminalOpenParams, Request, Settings,
+        TerminalChange, TerminalId, TerminalInputParams, TerminalOwner, TerminalParams,
+        TerminalRenameParams, TerminalResizeParams, TerminalSize, TerminalUpdate,
+    };
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
     use tokio::sync::Semaphore;
 
     use super::*;
     use crate::daemon::Daemon;
-    use crate::daemon_config::{ClaudeConfigSource, DaemonConfig};
+    use crate::daemon_config::{ClaudeConfigSource, DaemonConfig, HOME_ENV};
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -650,6 +738,7 @@ mod tests {
         Daemon::prepare(DaemonConfig {
             state_dir: temp.join("state"),
             claude_program: temp.join("no-claude"),
+            codex_program: temp.join("no-codex"),
             claude_config_dir: temp.join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         })
@@ -674,10 +763,38 @@ mod tests {
             Self::join_with(hub, last_seq, true).await
         }
 
+        /// Connects as a client that answers pings and gets the output of only the terminals it
+        /// attaches to.
+        async fn join_on_demand(
+            hub: &mpsc::Sender<HubInput>,
+            last_seq: Option<Seq>,
+        ) -> (Self, ServerMessage) {
+            let hello = ClientMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                last_seq,
+                heartbeat: true,
+                attached_output_only: true,
+            };
+            Self::join_saying(hub, &hello).await
+        }
+
         async fn join_with(
             hub: &mpsc::Sender<HubInput>,
             last_seq: Option<Seq>,
             heartbeat: bool,
+        ) -> (Self, ServerMessage) {
+            let hello = ClientMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                last_seq,
+                heartbeat,
+                attached_output_only: false,
+            };
+            Self::join_saying(hub, &hello).await
+        }
+
+        async fn join_saying(
+            hub: &mpsc::Sender<HubInput>,
+            hello: &ClientMessage,
         ) -> (Self, ServerMessage) {
             let (ours, theirs) = tokio::io::duplex(64 * 1024);
             let (read, write) = tokio::io::split(theirs);
@@ -688,12 +805,7 @@ mod tests {
                 writer: write,
                 requests: 0,
             };
-            let hello = ClientMessage::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                last_seq,
-                heartbeat,
-            };
-            client.send(&hello).await;
+            client.send(hello).await;
             let welcome = client.next().await;
             (client, welcome)
         }
@@ -729,6 +841,72 @@ mod tests {
                 if let ServerMessage::Event(record) = self.next().await {
                     return record;
                 }
+            }
+        }
+
+        async fn send_request(&mut self, request: Request) -> RequestId {
+            self.requests += 1;
+            let id = RequestId::new(self.requests);
+            let request = Box::new(request);
+            self.send(&ClientMessage::Request { id, request }).await;
+            id
+        }
+
+        /// Sends `request`. Returns its answer, and the terminal updates that came before it.
+        async fn ask(&mut self, request: Request) -> (ResponseBody, Vec<TerminalUpdate>) {
+            let asked = self.send_request(request).await;
+            let mut updates = Vec::new();
+            loop {
+                match self.next().await {
+                    ServerMessage::Response { id, result } if id == asked => {
+                        return (result.into_result().unwrap(), updates);
+                    }
+                    ServerMessage::Terminal(update) => updates.push(update),
+                    _ => {}
+                }
+            }
+        }
+
+        /// The terminal updates up to the first one that `last` holds for, which every client
+        /// gets.
+        async fn updates_through(
+            &mut self,
+            last: impl Fn(&TerminalChange) -> bool,
+        ) -> Vec<TerminalUpdate> {
+            let mut updates = Vec::new();
+            loop {
+                if let ServerMessage::Terminal(update) = self.next().await {
+                    let ends = last(&update.change);
+                    updates.push(update);
+                    if ends {
+                        return updates;
+                    }
+                }
+            }
+        }
+
+        /// Opens a terminal of the machine in `folder`.
+        async fn open_terminal(&mut self, folder: &Path) -> TerminalId {
+            let request = Request::MachineTerminalOpen(MachineTerminalOpenParams {
+                owner: TerminalOwner {
+                    daemon: DaemonId::new("a1b2c3d4e5f60718293a4b5c6d7e8f90".to_owned()),
+                    agent: AgentId::new(7),
+                },
+                folder: Some(folder.to_owned()),
+                size: TerminalSize { cols: 80, rows: 24 },
+                shell: None,
+            });
+            match self.ask(request).await.0 {
+                ResponseBody::TerminalOpened { terminal } => terminal,
+                other => panic!("expected a terminal, got {other:?}"),
+            }
+        }
+
+        /// The size the shell of `terminal` writes for.
+        async fn terminal_size(&mut self, terminal: TerminalId) -> Option<TerminalSize> {
+            match self.ask(attach(terminal)).await.0 {
+                ResponseBody::TerminalScreen { sizes, .. } => sizes.last().map(|last| last.size),
+                other => panic!("expected a screen, got {other:?}"),
             }
         }
 
@@ -819,6 +997,7 @@ mod tests {
         let mut prepared = Daemon::prepare(DaemonConfig {
             state_dir: other.path().join("state"),
             claude_program: other.path().join("no-claude"),
+            codex_program: other.path().join("no-codex"),
             claude_config_dir: other.path().join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         })
@@ -839,9 +1018,7 @@ mod tests {
     #[test]
     fn an_agents_session_takes_only_its_own_reads() {
         use cockpit_protocol::{
-            AgentParams, DaemonId, MachineTerminalOpenParams, SpeechHintsParams, TaskId,
-            TaskParams, TaskPauseParams, TerminalId, TerminalOwner, TerminalParams,
-            TerminalReadParams, TerminalSize,
+            AgentParams, SpeechHintsParams, TaskId, TaskParams, TaskPauseParams, TerminalReadParams,
         };
 
         let agent = AgentId::new(4);
@@ -869,6 +1046,13 @@ mod tests {
         let machine_attach = check_agent_request(
             &Request::TerminalAttach(TerminalParams {
                 agent: None,
+                terminal: TerminalId::new(2),
+            }),
+            agent,
+        );
+        let detach = check_agent_request(
+            &Request::TerminalDetach(TerminalParams {
+                agent: Some(agent),
                 terminal: TerminalId::new(2),
             }),
             agent,
@@ -902,7 +1086,7 @@ mod tests {
             }),
             agent,
         );
-        // A search reads the text of every past session of an account.
+        // A search reads the text of every past session of a profile.
         let search = check_agent_request(&search_request(), agent);
         let search_cancel = check_agent_request(&Request::SessionsSearchCancel, agent);
         let speech_hints = check_agent_request(
@@ -915,6 +1099,7 @@ mod tests {
         assert!(others.unwrap_err().contains("only its own terminals"));
         assert!(typing.unwrap_err().contains("`terminal.attach`"));
         assert!(machine_attach.unwrap_err().contains("`terminal.attach`"));
+        assert!(detach.unwrap_err().contains("`terminal.detach`"));
         assert!(machine_list.unwrap_err().contains("`machine.terminals`"));
         assert!(
             machine_open
@@ -935,6 +1120,290 @@ mod tests {
                 .contains("`sessions.search_cancel`")
         );
         assert!(speech_hints.unwrap_err().contains("`agent.speech_hints`"));
+    }
+
+    /// Has `terminal`'s shell write `text`, as the hub gets it.
+    async fn write(hub: &mpsc::Sender<HubInput>, terminal: TerminalId, text: &str) {
+        let data = text.as_bytes().to_vec();
+        let output = HubInput::TerminalOutput { terminal, data };
+        assert!(hub.send(output).await.is_ok(), "the hub runs");
+    }
+
+    /// Has `terminal`'s name change, which every client gets, after the output so far.
+    async fn rename(hub: &mpsc::Sender<HubInput>, terminal: TerminalId, name: &str) {
+        let (reply, _answer) = oneshot::channel();
+        let request = Request::TerminalRename(TerminalRenameParams {
+            agent: None,
+            terminal,
+            name: Some(name.to_owned()),
+        });
+        let renamed = HubInput::Request { request, reply };
+        assert!(hub.send(renamed).await.is_ok(), "the hub runs");
+    }
+
+    fn is_name(change: &TerminalChange, expected: &str) -> bool {
+        matches!(change, TerminalChange::Renamed { name } if name.as_deref() == Some(expected))
+    }
+
+    fn attach(terminal: TerminalId) -> Request {
+        Request::TerminalAttach(TerminalParams {
+            agent: None,
+            terminal,
+        })
+    }
+
+    fn detach(terminal: TerminalId) -> Request {
+        Request::TerminalDetach(TerminalParams {
+            agent: None,
+            terminal,
+        })
+    }
+
+    /// The terminals that wrote the output in `updates`, each once.
+    fn writers(updates: &[TerminalUpdate]) -> BTreeSet<TerminalId> {
+        let outputs = updates
+            .iter()
+            .filter(|update| matches!(update.change, TerminalChange::Output { .. }));
+        outputs.map(|update| update.terminal).collect()
+    }
+
+    /// A client that asks for it gets the output of a terminal from its attach to its detach, and
+    /// the other changes of every terminal. A client that does not ask gets everything.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_gets_the_output_of_the_terminals_it_attached_to_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut desktop, _) = Client::join(hub, None).await;
+        let (mut phone, _) = Client::join_on_demand(hub, None).await;
+        let shown = desktop.open_terminal(temp.path()).await;
+        let hidden = desktop.open_terminal(temp.path()).await;
+        let both_write = async |name: &str| {
+            write(hub, shown, "test result: ok\r\n").await;
+            write(hub, hidden, "Compiling shop\r\n").await;
+            rename(hub, hidden, name).await;
+        };
+
+        both_write("before").await;
+        let before = phone
+            .updates_through(|change| is_name(change, "before"))
+            .await;
+        phone.ask(attach(shown)).await;
+        both_write("attached").await;
+        let attached = phone
+            .updates_through(|change| is_name(change, "attached"))
+            .await;
+        phone.ask(attach(shown)).await;
+        phone.ask(detach(shown)).await;
+        both_write("detached").await;
+        let detached = phone
+            .updates_through(|change| is_name(change, "detached"))
+            .await;
+        desktop
+            .updates_through(|change| is_name(change, "detached"))
+            .await;
+        desktop.ask(detach(shown)).await;
+        both_write("desktop").await;
+        let desktops = desktop
+            .updates_through(|change| is_name(change, "desktop"))
+            .await;
+        let close = Request::TerminalClose(TerminalParams {
+            agent: None,
+            terminal: shown,
+        });
+        desktop.send_request(close).await;
+        let closing = phone
+            .updates_through(|change| *change == TerminalChange::Closed)
+            .await;
+        let (late, _) = phone.ask(detach(shown)).await;
+        daemon.stop_hub();
+
+        let opened = before
+            .iter()
+            .filter(|update| matches!(update.change, TerminalChange::Opened { .. }));
+        let opened: Vec<TerminalId> = opened.map(|update| update.terminal).collect();
+        assert_eq!(opened, [shown, hidden]);
+        assert_eq!(writers(&before), BTreeSet::new());
+        assert_eq!(writers(&attached), BTreeSet::from([shown]));
+        assert_eq!(writers(&detached), BTreeSet::new(), "one detach is enough");
+        assert_eq!(writers(&desktops), BTreeSet::from([shown, hidden]));
+        assert_eq!(closing.last().map(|update| update.terminal), Some(shown));
+        assert_eq!(late, ResponseBody::Done, "a closed terminal's detach");
+    }
+
+    /// The attach takes effect as the hub answers it: each byte the shell writes meanwhile is in
+    /// the answer or in the output that follows, and not in both.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_that_attaches_while_the_shell_writes_misses_and_repeats_nothing() {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut phone, _) = Client::join_on_demand(hub, None).await;
+        let terminal = phone.open_terminal(temp.path()).await;
+        let writer = hub.clone();
+        let writing = tokio::spawn(async move {
+            for line in 0..1000 {
+                write(&writer, terminal, &format!("line {line}\r\n")).await;
+            }
+            rename(&writer, terminal, "written").await;
+        });
+
+        let (answer, mut updates) = phone.ask(attach(terminal)).await;
+        // Every write may reach the hub before the attach does.
+        if !updates
+            .iter()
+            .any(|update| is_name(&update.change, "written"))
+        {
+            updates.extend(
+                phone
+                    .updates_through(|change| is_name(change, "written"))
+                    .await,
+            );
+        }
+        writing.await.unwrap();
+        daemon.stop_hub();
+
+        let ResponseBody::TerminalScreen { offset, data, .. } = answer else {
+            panic!("expected a screen, got {answer:?}");
+        };
+        let mut text = STANDARD.decode(data).unwrap();
+        for update in updates {
+            if let TerminalChange::Output { offset: at, data } = update.change {
+                assert_eq!(at, offset + text.len() as u64, "no gap, and no repeat");
+                text.extend(STANDARD.decode(data).unwrap());
+            }
+        }
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains("line 999\r\n"), "{text}");
+    }
+
+    /// The desktop has not said its screen's size yet as the phone shows the terminal and says its
+    /// own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_that_shows_a_terminal_another_opened_does_not_lead_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut desktop, _) = Client::join(hub, None).await;
+        let (mut phone, _) = Client::join_on_demand(hub, None).await;
+        let terminal = desktop.open_terminal(temp.path()).await;
+
+        phone.ask(attach(terminal)).await;
+        let resize = Request::TerminalResize(TerminalResizeParams {
+            agent: None,
+            terminal,
+            size: TerminalSize { cols: 50, rows: 30 },
+        });
+        phone.ask(resize).await;
+        let size = phone.terminal_size(terminal).await;
+        daemon.stop_hub();
+
+        assert_eq!(size, Some(TerminalSize { cols: 80, rows: 24 }));
+    }
+
+    /// The phone, typed on last, loses its connection without a detach: the desktop's size comes
+    /// back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_client_whose_connection_ends_gives_the_terminals_size_back() {
+        const DESKTOP: TerminalSize = TerminalSize {
+            cols: 120,
+            rows: 40,
+        };
+        const PHONE: TerminalSize = TerminalSize { cols: 50, rows: 30 };
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut desktop, _) = Client::join(hub, None).await;
+        let (mut phone, _) = Client::join_on_demand(hub, None).await;
+        let (mut watcher, _) = Client::join(hub, None).await;
+        let terminal = desktop.open_terminal(temp.path()).await;
+        let resize = |size| {
+            Request::TerminalResize(TerminalResizeParams {
+                agent: None,
+                terminal,
+                size,
+            })
+        };
+        desktop.ask(resize(DESKTOP)).await;
+        phone.ask(attach(terminal)).await;
+        phone.ask(resize(PHONE)).await;
+        phone
+            .ask(Request::TerminalInput(TerminalInputParams {
+                agent: None,
+                terminal,
+                data: " ".to_owned(),
+                answer: false,
+            }))
+            .await;
+
+        let typed = watcher.terminal_size(terminal).await;
+        drop(phone);
+        let returned = tokio::time::timeout(WAIT, async {
+            while watcher.terminal_size(terminal).await != Some(DESKTOP) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        daemon.stop_hub();
+
+        assert_eq!(typed, Some(PHONE));
+        assert!(returned.is_ok(), "the desktop's size came back");
+    }
+
+    /// A screen that leaves and the next one of the same terminal send their requests without a
+    /// wait between them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_attach_right_after_a_detach_gets_the_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut phone, _) = Client::join_on_demand(hub, None).await;
+        let terminal = phone.open_terminal(temp.path()).await;
+
+        phone.send_request(attach(terminal)).await;
+        phone.send_request(detach(terminal)).await;
+        phone.ask(attach(terminal)).await;
+        write(hub, terminal, "$ ").await;
+        rename(hub, terminal, "written").await;
+        let updates = phone
+            .updates_through(|change| is_name(change, "written"))
+            .await;
+        daemon.stop_hub();
+
+        assert_eq!(writers(&updates), BTreeSet::from([terminal]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_connection_is_attached_to_no_terminal() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut first, _) = Client::join_on_demand(hub, None).await;
+        let last_seq = first.hide("notes").await;
+        let terminal = first.open_terminal(temp.path()).await;
+        first.ask(attach(terminal)).await;
+        drop(first);
+
+        let (mut again, welcome) = Client::join_on_demand(hub, Some(last_seq)).await;
+        write(hub, terminal, "Compiling shop\r\n").await;
+        rename(hub, terminal, "back").await;
+        let before = again
+            .updates_through(|change| is_name(change, "back"))
+            .await;
+        again.ask(attach(terminal)).await;
+        write(hub, terminal, "test result: ok\r\n").await;
+        rename(hub, terminal, "attached").await;
+        let attached = again
+            .updates_through(|change| is_name(change, "attached"))
+            .await;
+        daemon.stop_hub();
+
+        assert_eq!(replayed_through(&welcome), Some(last_seq), "a replay");
+        assert_eq!(writers(&before), BTreeSet::new());
+        assert_eq!(writers(&attached), BTreeSet::from([terminal]));
     }
 
     /// A second app follows the first one's change, and an app that joins later reads it in the
@@ -1008,6 +1477,24 @@ mod tests {
         assert_ne!(daemon_id(&elsewhere_welcome), daemon_id(&first_welcome));
     }
 
+    /// The app expands a typed `~` from the home folder the welcome gives: the daemon user's, when
+    /// it is absolute.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_welcome_gives_the_daemon_users_home_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let (_client, welcome) = Client::join(daemon.inputs(), None).await;
+        daemon.stop_hub();
+
+        let ServerMessage::Welcome { home, .. } = welcome else {
+            panic!("expected a welcome, got {welcome:?}");
+        };
+        let expected = std::env::var_os(HOME_ENV)
+            .map(PathBuf::from)
+            .filter(|home| home.is_absolute());
+        assert_eq!(home, expected);
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_process_under_the_daemon_that_is_no_agents_is_refused() {
@@ -1029,6 +1516,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             last_seq: None,
             heartbeat: true,
+            attached_output_only: false,
         };
         writer.send(&hello).await.unwrap();
         let answer: ServerMessage = tokio::time::timeout(WAIT, reader.next_message())
@@ -1140,7 +1628,8 @@ mod tests {
     }
 
     /// A hub in front of `daemon`'s, which takes up to `capacity` inputs and passes each one on
-    /// only once the returned gate gives it a permit. A client's connecting passes at once.
+    /// only once the returned gate gives it a permit. A client that connects or leaves passes at
+    /// once.
     fn gated_hub(daemon: &Daemon, capacity: usize) -> (mpsc::Sender<HubInput>, Arc<Semaphore>) {
         let real = daemon.inputs().clone();
         let (proxy, mut inputs) = mpsc::channel(capacity);
@@ -1148,7 +1637,11 @@ mod tests {
         let opened = gate.clone();
         tokio::spawn(async move {
             while let Some(input) = inputs.recv().await {
-                if !matches!(input, HubInput::Connect { .. }) {
+                let passes = matches!(
+                    input,
+                    HubInput::Connect { .. } | HubInput::ClientLeft { .. }
+                );
+                if !passes {
                     opened.acquire().await.unwrap().forget();
                 }
                 if real.send(input).await.is_err() {
@@ -1280,6 +1773,45 @@ mod tests {
         );
     }
 
+    /// Each event waits for the client to read the one before, for 20 seconds, so that the next one
+    /// is always ready when a ping is due. The pings still go out as they are due: a client that
+    /// gets none for long enough answers none, and reads as silent.
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_goes_out_before_the_events_that_wait() {
+        const EVENTS: usize = 40;
+        const EVENT_BYTES: usize = 100_000;
+        let temp = tempfile::tempdir().unwrap();
+        let daemon = start(temp.path());
+        let hub = daemon.inputs();
+        let (mut slow, _) = Client::join(hub, None).await;
+        let (mut feeder, _) = Client::join_with(hub, None, false).await;
+        for number in 0..EVENTS {
+            let name = format!("{number}-{}", "x".repeat(EVENT_BYTES));
+            feeder.hide(&name).await;
+        }
+
+        let mut events_before_pings = vec![0];
+        while events_before_pings.iter().sum::<usize>() < EVENTS {
+            match slow.next_or_end().await.expect("the connection is open") {
+                ServerMessage::Ping => {
+                    events_before_pings.push(0);
+                    slow.send(&ClientMessage::Pong).await;
+                }
+                ServerMessage::Event(_) => {
+                    *events_before_pings.last_mut().unwrap() += 1;
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                }
+                _ => {}
+            }
+        }
+        daemon.stop_hub();
+
+        assert!(
+            events_before_pings.iter().all(|&events| events <= 3),
+            "events between the pings: {events_before_pings:?}"
+        );
+    }
+
     /// Each write to a client that reads at once ends at once, so it does not count as hearing
     /// from the client.
     #[tokio::test(start_paused = true)]
@@ -1373,11 +1905,11 @@ mod tests {
     }
 
     fn search_request() -> Request {
-        use cockpit_protocol::{AccountId, SearchScope, SessionSearchId, SessionSearchParams};
+        use cockpit_protocol::{ProfileId, SearchScope, SessionSearchId, SessionSearchParams};
 
         Request::SessionsSearch(SessionSearchParams {
             search: SessionSearchId::new(1),
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
             query: "cart total".to_owned(),
             scope: SearchScope::Prompts,
         })

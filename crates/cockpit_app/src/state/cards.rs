@@ -4,10 +4,11 @@
 use std::path::Path;
 
 use cockpit_protocol::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, PlanAnswer,
-    PlanDecision, Question, QuestionAnswer,
+    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, FreeText, PlanAnswer,
+    PlanDecision, Question, QuestionAnswer, Requirement, Selection,
 };
 
+use super::product::Product;
 use super::{file_edits, tool_shape};
 
 /// What a withdrawn card says.
@@ -17,14 +18,14 @@ const WITHDRAWN: &str = "Withdrawn when the turn stopped.";
 pub const WAITING: &str = "Waiting for you";
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const DENY: &str = "Deny";
-pub const PLAN_HEADING: &str = "Claude proposes a plan";
-/// What a question asks of a multiple-choice question, after its text.
-pub const PICK_ANY: &str = "Pick any";
-pub const OTHER_PLACEHOLDER: &str = "Other: type your own…";
+/// The button that refuses a program's question whole.
+pub const DECLINE: &str = "Decline";
+/// What that button says while the refusal is on its way.
+pub const DECLINING: &str = "Declining…";
 /// What an edit whose texts are the same shows in place of its rows.
 pub const NO_CHANGE: &str = "No change";
-/// The name of a question's "Other" field.
-pub const OTHER_ANSWER: &str = "Other answer";
+/// The answer to an optional question that got none.
+const LEFT_EMPTY: &str = "Left empty";
 /// What the send button of a question says while its answers are on their way.
 pub const SENDING: &str = "Sending…";
 
@@ -51,7 +52,7 @@ pub fn send_answers_label(count: usize) -> &'static str {
 pub enum RequestAnswer {
     Allowed,
     Denied,
-    /// Claude Code withdrew the request, after an interrupt or when its process ended.
+    /// The agent's program withdrew the request, after an interrupt or when its process ended.
     Withdrawn,
 }
 
@@ -81,11 +82,12 @@ impl RequestAnswer {
     }
 
     /// What the tag says whole.
-    pub fn title(self) -> &'static str {
+    pub fn title(self, program: Product) -> String {
+        let name = program.name();
         match self {
-            Self::Allowed => "You allowed it when Claude Code asked",
-            Self::Denied => "You denied it when Claude Code asked",
-            Self::Withdrawn => "Claude Code stopped asking before you answered",
+            Self::Allowed => format!("You allowed it when {name} asked"),
+            Self::Denied => format!("You denied it when {name} asked"),
+            Self::Withdrawn => format!("{name} stopped asking before you answered"),
         }
     }
 }
@@ -126,16 +128,17 @@ impl RequestDetail {
 }
 
 /// "Claude asks to run a command", to change a file, or to use a tool.
-pub fn approval_heading(approval: &Approval, folder: &Path) -> String {
-    if approval.tool == file_edits::BASH_TOOL {
-        "Claude asks to run a command".to_owned()
+pub fn approval_heading(program: Product, approval: &Approval, folder: &Path) -> String {
+    let speaker = program.speaker();
+    if tool_shape::asks_for_command(approval) {
+        format!("{speaker} asks to run a command")
     } else if let Some(edit) = &approval.edit {
         format!(
-            "Claude asks to change {}",
+            "{speaker} asks to change {}",
             file_edits::shown_path(folder, &edit.path)
         )
     } else {
-        format!("Claude asks to use {}", approval.tool)
+        format!("{speaker} asks to use {}", approval.tool)
     }
 }
 
@@ -150,7 +153,7 @@ pub fn approval_text(approval: &Approval) -> String {
 /// The whole input as indented JSON, for a tool other than a command or an edit: the daemon's
 /// one-line summary leaves most of it out, and may be empty.
 pub fn approval_input(approval: &Approval) -> Option<String> {
-    let shown_whole = approval.tool == file_edits::BASH_TOOL || approval.edit.is_some();
+    let shown_whole = tool_shape::asks_for_command(approval) || approval.edit.is_some();
     if shown_whole || approval.input.is_null() {
         return None;
     }
@@ -158,11 +161,14 @@ pub fn approval_input(approval: &Approval) -> Option<String> {
 }
 
 /// What an answered or withdrawn approval says, `None` while it waits.
-pub fn approval_outcome(answer: &AnswerState<ApprovalAnswer>) -> Option<String> {
-    match answer {
+pub fn approval_outcome(approval: &Approval) -> Option<String> {
+    match &approval.answer {
         AnswerState::Waiting => None,
         AnswerState::Answered(answer) => Some(match (answer.decision, &answer.message) {
-            (ApprovalDecision::Allow, _) => "You allowed it.".to_owned(),
+            (ApprovalDecision::Allow, _) => match always_picked(approval, answer) {
+                Some(always) => format!("You answered “{always}”."),
+                None => "You allowed it.".to_owned(),
+            },
             (ApprovalDecision::Deny, Some(message)) => format!("You denied it: {message}"),
             (ApprovalDecision::Deny, None) => "You denied it.".to_owned(),
         }),
@@ -170,20 +176,37 @@ pub fn approval_outcome(answer: &AnswerState<ApprovalAnswer>) -> Option<String> 
     }
 }
 
+/// The name of the "always" answer the user picked.
+fn always_picked<'approval>(
+    approval: &'approval Approval,
+    answer: &ApprovalAnswer,
+) -> Option<&'approval str> {
+    let picked = answer.always.as_ref()?;
+    let choice = approval.always.iter().find(|choice| choice.id == *picked)?;
+    Some(&choice.name)
+}
+
+/// "Claude proposes a plan".
+pub fn plan_heading(program: Product) -> String {
+    format!("{} proposes a plan", program.speaker())
+}
+
 /// What an answered or withdrawn plan says, `None` while it waits.
-pub fn plan_outcome(answer: &AnswerState<PlanAnswer>) -> Option<String> {
+pub fn plan_outcome(program: Product, answer: &AnswerState<PlanAnswer>) -> Option<String> {
+    let speaker = program.speaker();
+    let inside = program.named();
     match answer {
         AnswerState::Waiting => None,
         AnswerState::Answered(answer) => Some(match answer.decision {
             PlanDecision::AcceptEdits => {
-                "You approved the plan. Claude edits files without asking.".to_owned()
+                format!("You approved the plan. {speaker} edits files without asking.")
             }
             PlanDecision::AskBeforeEdits => {
-                "You approved the plan. Claude asks before each edit.".to_owned()
+                format!("You approved the plan. {speaker} asks before each edit.")
             }
             PlanDecision::KeepPlanning => match &answer.message {
-                Some(message) => format!("You asked Claude to keep planning: {message}"),
-                None => "You asked Claude to keep planning.".to_owned(),
+                Some(message) => format!("You asked {inside} to keep planning: {message}"),
+                None => format!("You asked {inside} to keep planning."),
             },
         }),
         AnswerState::Cancelled => Some(WITHDRAWN.to_owned()),
@@ -191,14 +214,15 @@ pub fn plan_outcome(answer: &AnswerState<PlanAnswer>) -> Option<String> {
 }
 
 /// "Claude asks a question", or "Claude asks 3 questions".
-pub fn question_heading(question: &Question) -> String {
+pub fn question_heading(program: Product, question: &Question) -> String {
+    let speaker = program.speaker();
     match question.questions.len() {
-        1 => "Claude asks a question".to_owned(),
-        count => format!("Claude asks {count} questions"),
+        1 => format!("{speaker} asks a question"),
+        count => format!("{speaker} asks {count} questions"),
     }
 }
 
-/// A question's tab: its header, or its place when Claude gave none.
+/// A question's tab: its header, or its place when it has none.
 pub fn tab_label(asked: &AskedQuestion, index: usize) -> String {
     if asked.header.is_empty() {
         format!("Question {}", index + 1)
@@ -207,8 +231,49 @@ pub fn tab_label(asked: &AskedQuestion, index: usize) -> String {
     }
 }
 
+/// What a question's text ends with: how many options it takes, and whether it takes none.
+pub fn question_kind(asked: &AskedQuestion) -> Option<&'static str> {
+    match (asked.selection, asked.requirement) {
+        (Selection::Single, Requirement::Required) => None,
+        (Selection::Single, Requirement::Optional) => Some("Optional"),
+        (Selection::Multiple, Requirement::Required) => Some("Pick any"),
+        (Selection::Multiple, Requirement::Optional) => Some("Pick any · optional"),
+    }
+}
+
+/// The words of a question's text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextField {
+    /// What a screen reader calls it.
+    pub name: &'static str,
+    pub placeholder: &'static str,
+}
+
+/// The field a question takes a typed answer in. `None` when only its options answer it.
+pub fn text_field(asked: &AskedQuestion) -> Option<TextField> {
+    match asked.free_text {
+        FreeText::Refused => None,
+        FreeText::Accepted if asked.options.is_empty() => Some(TextField {
+            name: "Your answer",
+            placeholder: "Type your answer…",
+        }),
+        FreeText::Accepted => Some(TextField {
+            name: "Other answer",
+            placeholder: "Other: type your own…",
+        }),
+    }
+}
+
+/// Why the daemon refused an answer, as the card says it while it waits for another.
+pub fn refusal_words(reason: &str) -> String {
+    format!("Not accepted: {reason}")
+}
+
 /// An answer in words: the picked labels, then the "Other" text in quotes.
 pub fn answer_words(answer: &QuestionAnswer) -> String {
+    if answer.is_empty() {
+        return LEFT_EMPTY.to_owned();
+    }
     let mut words = answer.selected.clone();
     if let Some(other) = &answer.other {
         words.push(format!("“{other}”"));
@@ -216,14 +281,23 @@ pub fn answer_words(answer: &QuestionAnswer) -> String {
     words.join(", ")
 }
 
-/// What a question once answered or withdrawn says on its one line.
+/// What a question once answered, declined or withdrawn says on its one line.
 pub fn question_outcome(question: &Question) -> String {
-    match (&question.answer, question.questions.len()) {
-        (AnswerState::Waiting | AnswerState::Cancelled, _) => {
-            "Withdrawn before an answer".to_owned()
-        }
-        (AnswerState::Answered(_), 1) => "You answered".to_owned(),
-        (AnswerState::Answered(_), count) => format!("You answered {count} questions"),
+    let AnswerState::Answered(answers) = &question.answer else {
+        let outcome = if question.is_declined() {
+            "You declined to answer"
+        } else {
+            "Withdrawn before an answer"
+        };
+        return outcome.to_owned();
+    };
+    let count = question.questions.len();
+    let given = answers.iter().filter(|answer| !answer.is_empty()).count();
+    match (given, count) {
+        (0, 1..) => "You sent no answer".to_owned(),
+        (_, 1) => "You answered".to_owned(),
+        _ if given < count => format!("You answered {given} of {count} questions"),
+        _ => format!("You answered {count} questions"),
     }
 }
 
@@ -231,7 +305,10 @@ pub fn question_outcome(question: &Question) -> String {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{EditTexts, FileEdit, PendingId};
+    use cockpit_protocol::{
+        AllowOnce, AlwaysChoice, AlwaysChoiceId, Decline, EditTexts, FileEdit, PendingId,
+        QuestionOption,
+    };
 
     use serde_json::{Value, json};
 
@@ -241,6 +318,7 @@ mod tests {
         AnswerState::Answered(ApprovalAnswer {
             decision,
             message: None,
+            always: None,
         })
     }
 
@@ -274,6 +352,8 @@ mod tests {
             reason: None,
             answer,
             tool_call: None,
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         };
         let command = with(
             "Bash",
@@ -282,6 +362,7 @@ mod tests {
             AnswerState::Answered(ApprovalAnswer {
                 decision: ApprovalDecision::Deny,
                 message: Some("Keep the cache.".to_owned()),
+                always: None,
             }),
         );
         let mcp = with(
@@ -335,14 +416,40 @@ mod tests {
     fn approval(summary: &str, input: serde_json::Value) -> Approval {
         Approval {
             pending: PendingId::new("request-1".to_owned()),
-            tool: file_edits::BASH_TOOL.to_owned(),
+            tool: "Bash".to_owned(),
             summary: summary.to_owned(),
             input,
             edit: None,
             reason: None,
             answer: AnswerState::Waiting,
             tool_call: None,
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }
+    }
+
+    #[test]
+    fn an_answered_card_says_which_always_you_picked() {
+        let id = AlwaysChoiceId::new("push".to_owned());
+        let mut asked = approval("git push", json!({ "command": "git push" }));
+        asked.always = vec![AlwaysChoice {
+            id: id.clone(),
+            name: "Always allow git push".to_owned(),
+        }];
+        assert_eq!(approval_outcome(&asked), None);
+
+        asked.answer = answered(ApprovalDecision::Allow);
+        assert_eq!(approval_outcome(&asked).as_deref(), Some("You allowed it."));
+
+        asked.answer = AnswerState::Answered(ApprovalAnswer {
+            decision: ApprovalDecision::Allow,
+            message: None,
+            always: Some(id),
+        });
+        assert_eq!(
+            approval_outcome(&asked).as_deref(),
+            Some("You answered “Always allow git push”.")
+        );
     }
 
     #[test]
@@ -393,5 +500,130 @@ mod tests {
 
         assert_eq!(approval_input(&command), None);
         assert_eq!(approval_input(&edit), None);
+    }
+
+    #[test]
+    fn a_card_names_the_program_that_asks() {
+        let folder = Path::new("/work/app");
+        let mut command = approval("cargo test", json!({ "command": "cargo test" }));
+        command.tool = "Shell".to_owned();
+        let mut search = approval("", json!({ "command": "list" }));
+        search.tool = "mcp__notes__run".to_owned();
+        let question = Question {
+            pending: PendingId::new("request-1".to_owned()),
+            questions: Vec::new(),
+            answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
+        };
+        let accepted = AnswerState::Answered(PlanAnswer {
+            decision: PlanDecision::AskBeforeEdits,
+            message: None,
+        });
+        let codex = Product::Codex;
+
+        assert_eq!(
+            approval_heading(Product::ClaudeCode, &command, folder),
+            "Claude asks to run a command"
+        );
+        assert_eq!(
+            approval_heading(codex, &command, folder),
+            "Codex asks to run a command"
+        );
+        assert_eq!(approval_input(&command), None);
+        assert_eq!(
+            approval_heading(codex, &search, folder),
+            "Codex asks to use mcp__notes__run"
+        );
+        assert_eq!(plan_heading(codex), "Codex proposes a plan");
+        assert_eq!(
+            plan_outcome(codex, &accepted).as_deref(),
+            Some("You approved the plan. Codex asks before each edit.")
+        );
+        assert_eq!(question_heading(codex, &question), "Codex asks 0 questions");
+        assert_eq!(
+            RequestAnswer::Allowed.title(codex),
+            "You allowed it when Codex asked"
+        );
+        assert_eq!(
+            RequestAnswer::Withdrawn.title(Product::ClaudeCode),
+            "Claude Code stopped asking before you answered"
+        );
+    }
+
+    #[test]
+    fn a_question_says_how_much_of_it_was_answered() {
+        let asked = AskedQuestion {
+            header: String::new(),
+            text: "Which city?".to_owned(),
+            options: Vec::new(),
+            selection: Selection::Single,
+            requirement: Requirement::Optional,
+            free_text: FreeText::Accepted,
+            default_answer: None,
+        };
+        let given = QuestionAnswer {
+            selected: vec!["Oslo".to_owned()],
+            other: None,
+        };
+        let empty = QuestionAnswer {
+            selected: Vec::new(),
+            other: None,
+        };
+        let outcome = |answers: &[&QuestionAnswer]| {
+            question_outcome(&Question {
+                pending: PendingId::new("request-1".to_owned()),
+                questions: vec![asked.clone(); answers.len()],
+                answer: AnswerState::Answered(answers.iter().copied().cloned().collect()),
+                decline: Decline::Offered,
+            })
+        };
+        let ended = |decline| {
+            question_outcome(&Question {
+                pending: PendingId::new("request-1".to_owned()),
+                questions: vec![asked.clone()],
+                answer: AnswerState::Cancelled,
+                decline,
+            })
+        };
+
+        assert_eq!(outcome(&[&given]), "You answered");
+        assert_eq!(outcome(&[&given, &given]), "You answered 2 questions");
+        assert_eq!(outcome(&[&given, &empty]), "You answered 1 of 2 questions");
+        assert_eq!(outcome(&[&empty]), "You sent no answer");
+        assert_eq!(ended(Decline::Declined), "You declined to answer");
+        assert_eq!(ended(Decline::Offered), "Withdrawn before an answer");
+        assert_eq!(answer_words(&empty), "Left empty");
+        assert_eq!(question_kind(&asked), Some("Optional"));
+    }
+
+    #[test]
+    fn a_question_has_a_text_field_only_where_a_text_answers_it() {
+        let option = QuestionOption {
+            label: "Oslo".to_owned(),
+            description: String::new(),
+        };
+        let placeholder = |options: &[QuestionOption], free_text| {
+            let asked = AskedQuestion {
+                header: String::new(),
+                text: "Which city?".to_owned(),
+                options: options.to_vec(),
+                selection: Selection::Single,
+                requirement: Requirement::Required,
+                free_text,
+                default_answer: None,
+            };
+            text_field(&asked).map(|field| field.placeholder)
+        };
+        let options = [option];
+
+        assert_eq!(
+            placeholder(&options, FreeText::Accepted),
+            Some("Other: type your own…")
+        );
+        assert_eq!(
+            placeholder(&[], FreeText::Accepted),
+            Some("Type your answer…")
+        );
+        assert_eq!(placeholder(&options, FreeText::Refused), None);
     }
 }

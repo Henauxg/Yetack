@@ -29,7 +29,7 @@ use crate::ui::presence::{Shown, use_presence};
 use crate::ui::stop_session::{StopIdleDialog, StopSessionDialog};
 use crate::ui::task_page::RunTaskNowDialog;
 
-use crate::ui::folder_field::{FolderRows, folder_key, type_folder};
+use crate::ui::folder_field::{FolderRows, folder_key, show_resolved, type_folder};
 
 /// The class of the box over the window that holds the open dialog. `dialog_height` finds the
 /// dialogs in it.
@@ -67,8 +67,6 @@ enum WindowDialog {
 pub fn Dialogs() -> Element {
     let cockpit: Cockpit = use_context();
     use_hook(dialog_height::start);
-    // A click beside the dialog closes it only when its press reached the overlay.
-    let mut pressed_beside = use_signal(|| false);
     // The window shows one dialog at a time (`Cockpit::change` and `Cockpit::change_desktop`):
     // should both be open for a moment, the shared one shows.
     let dialog = match (
@@ -87,27 +85,16 @@ pub fn Dialogs() -> Element {
     else {
         return rsx! {};
     };
-    let mut overlay_class = vec![OVERLAY_CLASS];
-    if leaving {
-        overlay_class.push("leaving");
-    }
-    let overlay_class = overlay_class.join(" ");
     rsx! {
         // Keyed by opening: a dialog reopened while the last one leaves mounts afresh, its fields
         // empty.
         for opening in [opening] {
-            div {
+            Overlay {
                 key: "{opening}",
-                class: "{overlay_class}",
-                inert: leaving.then_some(true),
-                onmousedown: move |event| {
-                    pressed_beside.set(event.trigger_button() == Some(MouseButton::Primary));
-                },
-                onclick: move |_| {
-                    if pressed_beside.take() {
-                        cockpit.update(|state| state.ui.close_dialog());
-                        cockpit.change_desktop(|desktop| desktop.dialog = None);
-                    }
+                leaving,
+                on_close: move |()| {
+                    cockpit.update(|state| state.ui.close_dialog());
+                    cockpit.change_desktop(|desktop| desktop.dialog = None);
                 },
                 match dialog.clone() {
                     WindowDialog::Desktop(DesktopDialog::AppUpdate) => rsx! {
@@ -118,6 +105,39 @@ pub fn Dialogs() -> Element {
                     },
                     WindowDialog::Shared(dialog) => shared_dialog(*dialog),
                 }
+            }
+        }
+    }
+}
+
+/// The dimmed window behind a dialog. A click on it closes the dialog when both its press and its
+/// release were on it: a drag that selects the dialog's text may start or end beside it, and the
+/// web view then sends its click to the overlay.
+#[component]
+fn Overlay(leaving: bool, on_close: EventHandler, children: Element) -> Element {
+    let mut pressed_beside = use_signal(|| false);
+    rsx! {
+        div {
+            class: if leaving { "{OVERLAY_CLASS} leaving" } else { "{OVERLAY_CLASS}" },
+            inert: leaving.then_some(true),
+            onmousedown: move |event| {
+                pressed_beside.set(event.trigger_button() == Some(MouseButton::Primary));
+            },
+            onclick: move |_| {
+                if pressed_beside.take() {
+                    on_close.call(());
+                }
+            },
+            // Without a box of its own, it keeps the dialog's presses from the overlay, and a
+            // release in the dialog cancels a press beside it.
+            div {
+                class: "dialog-frame",
+                onmousedown: move |event| {
+                    event.stop_propagation();
+                    pressed_beside.set(false);
+                },
+                onmouseup: move |_| pressed_beside.set(false),
+                {children}
             }
         }
     }
@@ -163,16 +183,9 @@ fn shared_dialog(dialog: Dialog) -> Element {
 #[component]
 fn CloseAgentDialog(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
-    let question = {
-        let state = cockpit.state.read();
-        let drafts = cockpit.drafts.read();
-        let Some(entry) = state.agents.get(&agent) else {
-            return rsx! {};
-        };
-        match actions::close_warning(entry, &drafts) {
-            Some(warning) => format!("{warning} Close it?"),
-            None => format!("Close {}?", entry.summary.title),
-        }
+    let question = actions::close_question(&cockpit.state.read(), agent, &cockpit.drafts.read());
+    let Some(question) = question else {
+        return rsx! {};
     };
     // The shortcut that asked confirms too.
     let close_keys = cockpit
@@ -193,10 +206,7 @@ fn CloseAgentDialog(agent: AgentId) -> Element {
                 h2 { "Close the agent" }
                 span { class: "key-hint", "{close_keys}" }
             }
-            p { class: "dialog-text",
-                "{question} "
-                "Its session stays in Resume a session."
-            }
+            p { class: "dialog-text", "{question}" }
             div { class: "dialog-actions",
                 button {
                     class: "button",
@@ -239,6 +249,7 @@ fn StopAgentDialog(agent: AgentId) -> Element {
         };
         entry.summary.title.clone()
     };
+    let speaker = cockpit.product(agent).speaker();
     let written = cockpit
         .drafts
         .read()
@@ -288,7 +299,7 @@ fn StopAgentDialog(agent: AgentId) -> Element {
                 span { class: "key-hint", "Enter" }
             }
             p { class: "dialog-text",
-                "Stop \u{201c}{title}\u{201d}? Claude stops its current turn."
+                "Stop \u{201c}{title}\u{201d}? {speaker} stops its current turn."
                 if written {
                     " Your message stays in the composer."
                 }
@@ -470,6 +481,7 @@ fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
         "Its shell starts in the folder you pick, and its tab shows beside {title}'s terminals."
     );
     let submit = move || {
+        show_resolved(cockpit, FieldOwner::TerminalFolder);
         cockpit.change_with_drafts(|state, drafts| terminal_folder::submit(state, drafts));
     };
     rsx! {
@@ -500,6 +512,7 @@ fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
                             },
                             onkeydown: move |event: KeyboardEvent| {
                                 folder_key(cockpit, FieldOwner::TerminalFolder, &event, || {
+                                    show_resolved(cockpit, FieldOwner::TerminalFolder);
                                     cockpit.change_with_drafts(|state, drafts| terminal_folder::submit(state, drafts));
                                 });
                             },
@@ -532,7 +545,97 @@ fn TerminalFolderDialog(form: TerminalFolderForm) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use dioxus::dioxus_core::{ElementId, Mutation};
+    use dioxus::html::{PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData};
+
     use super::*;
+
+    thread_local! {
+        static CLOSED: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// A dialog in its overlay, which stops its own clicks as the dialogs do.
+    #[component]
+    fn DialogInOverlay() -> Element {
+        rsx! {
+            Overlay {
+                leaving: false,
+                on_close: move |()| CLOSED.with(|closed| closed.set(closed.get() + 1)),
+                div { class: "dialog", onclick: move |event| event.stop_propagation(), "Close it?" }
+            }
+        }
+    }
+
+    /// A primary press or click on `element`, which bubbles as the web view's does.
+    fn primary(dom: &VirtualDom, name: &str, element: ElementId) {
+        let data: Rc<dyn Any> = Rc::new(PlatformEventData::new(Box::new(
+            SerializedMouseData::default(),
+        )));
+        dom.runtime()
+            .handle_event(name, Event::new(data, true), element);
+    }
+
+    /// A drag between the dialog and the overlay, either way, as when it selects the dialog's
+    /// text, leaves the dialog open. A press and a click on the overlay close it.
+    #[test]
+    fn only_a_press_on_the_overlay_lets_its_click_close_the_dialog() {
+        dioxus::html::set_event_converter(Box::new(SerializedHtmlEventConverter));
+        let mut dom = VirtualDom::new(DialogInOverlay);
+        let listeners: Vec<(String, ElementId)> = dom
+            .rebuild_to_vec()
+            .edits
+            .into_iter()
+            .filter_map(|edit| match edit {
+                Mutation::NewEventListener { name, id } => Some((name, id)),
+                _ => None,
+            })
+            .collect();
+        let with = |wanted: &str| -> Vec<ElementId> {
+            listeners
+                .iter()
+                .filter(|(name, _)| name == wanted)
+                .map(|(_, id)| *id)
+                .collect()
+        };
+        let (clicked, pressed) = (with("click"), with("mousedown"));
+        let overlay = *clicked
+            .iter()
+            .find(|id| pressed.contains(id))
+            .expect("the overlay listens to presses and clicks");
+        let dialog = *clicked
+            .iter()
+            .find(|id| **id != overlay)
+            .expect("the dialog listens to clicks");
+
+        primary(&dom, "mousedown", dialog);
+        primary(&dom, "click", overlay);
+        assert_eq!(
+            CLOSED.with(Cell::get),
+            0,
+            "a press in the dialog that ends on the overlay leaves the dialog open"
+        );
+
+        primary(&dom, "mousedown", overlay);
+        primary(&dom, "mouseup", dialog);
+        primary(&dom, "click", overlay);
+        assert_eq!(
+            CLOSED.with(Cell::get),
+            0,
+            "a press on the overlay that ends in the dialog leaves the dialog open"
+        );
+
+        primary(&dom, "mousedown", overlay);
+        primary(&dom, "click", overlay);
+        assert_eq!(
+            CLOSED.with(Cell::get),
+            1,
+            "a press and a click on the overlay close the dialog"
+        );
+    }
 
     #[test]
     fn the_stop_dialogs_controls_keep_enter_and_space_and_let_the_rest_through() {

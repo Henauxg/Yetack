@@ -181,17 +181,10 @@ pub fn requests(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
             })
         })
         .collect();
+    requests.extend(status_request(state, agent));
     let Some(entry) = state.agents.get_mut(&agent) else {
         return requests;
     };
-    if entry.git.status.wanted() {
-        entry.git.status.start();
-        requests.push(outgoing(
-            agent,
-            Request::AgentGitStatus(AgentParams { agent }),
-            Purpose::Git(GitPurpose::Status { agent }),
-        ));
-    }
     // Only the shown files' git is kept, as only their texts are: a file's can be large.
     let shown: Vec<PathBuf> = views
         .iter()
@@ -202,6 +195,20 @@ pub fn requests(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
         file_requests(entry, agent, view, &mut requests);
     }
     requests
+}
+
+/// The request for the state of `agent`'s checkouts, when it is to be read now.
+pub fn status_request(state: &mut AppState, agent: AgentId) -> Option<Outgoing> {
+    let status = &mut state.agents.get_mut(&agent)?.git.status;
+    if !status.wanted() {
+        return None;
+    }
+    status.start();
+    Some(outgoing(
+        agent,
+        Request::AgentGitStatus(AgentParams { agent }),
+        Purpose::Git(GitPurpose::Status { agent }),
+    ))
 }
 
 /// What a file view shows, as its git needs it.
@@ -296,7 +303,7 @@ fn file_requests(
 
 /// The state of another agent's checkouts, for the card a sidebar row shows on hover, for the
 /// row's menu, and for the page that forks or moves its conversation.
-pub fn card_requests(state: &mut AppState) -> Vec<Outgoing> {
+pub fn card_requests(state: &mut AppState) -> Option<Outgoing> {
     let menu_agent = match state.ui.popover {
         Some(Popover::RowMenu { agent, .. }) => Some(agent),
         _ => None,
@@ -306,24 +313,11 @@ pub fn card_requests(state: &mut AppState) -> Vec<Outgoing> {
         .selected
         .filter(|agent| state.ui.pages.relocate(*agent).is_some());
     let card_agent = state.ui.branch_card.map(|card| card.agent);
-    let Some(agent) = card_agent.or(menu_agent).or(page_agent) else {
-        return Vec::new();
-    };
+    let agent = card_agent.or(menu_agent).or(page_agent)?;
     if !state.reaches_agent(agent) {
-        return Vec::new();
+        return None;
     }
-    let Some(entry) = state.agents.get_mut(&agent) else {
-        return Vec::new();
-    };
-    if !entry.git.status.wanted() {
-        return Vec::new();
-    }
-    entry.git.status.start();
-    vec![outgoing(
-        agent,
-        Request::AgentGitStatus(AgentParams { agent }),
-        Purpose::Git(GitPurpose::Status { agent }),
-    )]
+    status_request(state, agent)
 }
 
 /// Opens or closes the shown file's history, with its top right corner at `x`, `y`: under its
@@ -549,6 +543,61 @@ pub struct BranchSummary<'a> {
     /// The page on GitHub of the branch's upstream.
     pub github: Option<String>,
     pub checkout: &'a CheckoutState,
+}
+
+/// The agent's branch, as the Git rows of its menu show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuGit {
+    Reading,
+    Outside,
+    /// The daemon answered with an error, as one older than the git requests does: the menu has
+    /// no Git row.
+    Unavailable,
+    Branch(MenuBranch),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuBranch {
+    /// The branch's name, or "detached at 9f8e7d6".
+    pub branch: String,
+    pub words: String,
+    /// The name to copy: a detached HEAD has none.
+    pub name: Option<String>,
+    /// How many files are uncommitted, as "3" or "2000+". `None` without one.
+    pub uncommitted: Option<String>,
+    /// The branch's page on GitHub.
+    pub github: Option<String>,
+}
+
+impl MenuGit {
+    pub fn of(entry: &AgentEntry) -> Self {
+        let summary = match (branch_summary(entry), &entry.git.status.value) {
+            (Some(summary), _) => summary,
+            (None, Loadable::NotRequested | Loadable::Loading) => return Self::Reading,
+            (None, Loadable::Loaded(_)) => return Self::Outside,
+            (None, Loadable::Failed(_)) => return Self::Unavailable,
+        };
+        let checkout = summary.checkout;
+        let more = match checkout.completeness {
+            Completeness::Complete => "",
+            Completeness::Truncated => "+",
+        };
+        let files = checkout.files.len();
+        Self::Branch(MenuBranch {
+            name: checkout.branch.name.clone(),
+            uncommitted: (files > 0).then(|| format!("{files}{more}")),
+            branch: summary.branch,
+            words: summary.words,
+            github: summary.github,
+        })
+    }
+
+    pub fn branch(&self) -> Option<&MenuBranch> {
+        match self {
+            Self::Branch(branch) => Some(branch),
+            Self::Reading | Self::Outside | Self::Unavailable => None,
+        }
+    }
 }
 
 /// The branch of `entry`'s folder's checkout. `None` before the daemon said, or outside git.
@@ -1023,6 +1072,7 @@ mod tests {
             body: ItemBody::ToolCall(ToolCall {
                 tool: "Bash".to_owned(),
                 summary: "git commit -m Start && cargo test".to_owned(),
+                kind: None,
                 input: serde_json::Value::Null,
                 status: ToolCallStatus::Failed,
                 output: None,
@@ -1065,6 +1115,48 @@ mod tests {
         assert!(!has_history(&entry, path));
         assert_eq!(github_file_page(&entry, path, PageKind::Blob), None);
         assert!(has_history(&entry, Path::new(r"C:\work\app\src\lib.rs")));
+    }
+
+    #[test]
+    fn a_menu_counts_the_uncommitted_files_and_says_when_there_are_more() {
+        use cockpit_protocol::FileStatus;
+
+        let mut entry = AgentEntry::new(crate::state::summary(1, AgentStatus::Idle));
+        entry.summary.folder = PathBuf::from("/work/app");
+        let counted = |entry: &mut AgentEntry, files, completeness| {
+            entry.git.status.value = Loadable::Loaded(GitStatus {
+                checkouts: vec![CheckoutState {
+                    root: PathBuf::from("/work/app"),
+                    remote: None,
+                    kind: CheckoutKind::MainWorktree,
+                    branch: BranchState {
+                        name: Some("main".to_owned()),
+                        head: Some(commit('a')),
+                        upstream: None,
+                    },
+                    files,
+                    completeness,
+                }],
+            });
+            let MenuGit::Branch(branch) = MenuGit::of(entry) else {
+                panic!("the folder is in a checkout");
+            };
+            branch.uncommitted
+        };
+        let file = |name: &str| FileStatus {
+            path: PathBuf::from(format!("/work/app/{name}")),
+            change: FileChange::Modified,
+            counts: None,
+        };
+        let files = vec![file("a.rs"), file("b.rs")];
+
+        let clean = counted(&mut entry, Vec::new(), Completeness::Complete);
+        let some = counted(&mut entry, files.clone(), Completeness::Complete);
+        let more = counted(&mut entry, files, Completeness::Truncated);
+
+        assert_eq!(clean, None);
+        assert_eq!(some.as_deref(), Some("2"));
+        assert_eq!(more.as_deref(), Some("2+"));
     }
 
     #[test]

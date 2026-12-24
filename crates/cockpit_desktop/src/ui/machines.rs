@@ -1,6 +1,6 @@
-//! The "Machines" page: a row per machine, Local first, with its status, its version and what to
-//! do about it, a ⋯ menu on each server's row that edits, copies or removes it, and the form that
-//! adds a server.
+//! The "Machines" page: a row per machine, Local first, with its status, its daemon's version and
+//! what to do about it, and the form that adds a server. A row opens the machine's own page (module
+//! `machine_page`), whose ⋯ menu edits, copies or removes a server.
 
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -9,11 +9,11 @@ use std::time::Instant;
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::daemon_probe::{APP_BIN_FOLDER, LinuxCpu, UNIT_FILE};
+use cockpit_app::state::harnesses::HarnessNote;
 use cockpit_app::state::machine_status::{StatusAction, StripAction};
 use cockpit_app::state::machines::{
     self, MachineChange, MachineRow, RowNote, RowVersion, ServerRow, UpdateLine, VersionCell,
 };
-use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::server_setup::{
     self, BootStart, InstallReport, InstallStep, ServerSetup, SetupStage, Starter,
 };
@@ -25,19 +25,19 @@ use cockpit_app::state::{
 };
 use cockpit_protocol::PROGRAM;
 use dioxus::html::ScrollBehavior;
-use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::{Clock, Cockpit};
 use crate::desktop_state::DesktopDialog;
 use crate::machine_line::{self, LineAction};
-use crate::ui::accounts::CommandBox;
 use crate::ui::field_help::FieldHelp;
 use crate::ui::icons::{Icon, IconKind};
+use crate::ui::machine_page::{MachineBody, MachineHead};
 use crate::ui::machine_sources::{AddSource, SourceCardView, SourceMenuView};
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::presence::use_presence;
+use crate::ui::profiles::CommandBox;
 
 /// Between the parts of a machine row's detail line.
 const DETAIL_SEPARATOR: &str = " · ";
@@ -117,7 +117,7 @@ pub fn run_strip_action(cockpit: Cockpit, machines: &[MachineId], action: StripA
                 cockpit.retry_machine(machine);
             }
         }
-        StripAction::Details => cockpit.update(machines::open_machines),
+        StripAction::Details => cockpit.update(machines::open_list),
     }
 }
 
@@ -132,9 +132,11 @@ pub fn MachinesPage(view: MachinesView) -> Element {
             machine_sources::cards(&state),
         )
     };
+    let opened = view
+        .opened
+        .and_then(|machine| rows.iter().find(|row| row.machine == machine).cloned());
     let (servers, sourced): (Vec<_>, Vec<_>) =
         rows.iter().cloned().partition(|row| row.source.is_none());
-    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Machines));
     let menu_open = view.menu.is_some() || view.source_menu.is_some();
     let menu = view.menu.and_then(|menu| {
         let row = rows.iter().find(|row| row.machine == menu.machine)?;
@@ -145,18 +147,10 @@ pub fn MachinesPage(view: MachinesView) -> Element {
     });
     rsx! {
         div {
-            class: "page-form accounts machines",
+            class: "page-form profiles machines",
             role: "region",
             aria_label: "Machines",
-            // A press here is no press beside the page: a drag that selects an error to copy may
-            // end past its edge, which would close it. The mouse's side buttons go on to the page.
-            onmousedown: move |event| {
-                if event.trigger_button() == Some(MouseButton::Primary) {
-                    event.stop_propagation();
-                }
-            },
-            onclick: move |event| {
-                event.stop_propagation();
+            onclick: move |_| {
                 if menu_open {
                     cockpit.update(|state| {
                         machines::close_menu(state);
@@ -164,31 +158,33 @@ pub fn MachinesPage(view: MachinesView) -> Element {
                     });
                 }
             },
-            div { class: "page-head",
-                h2 { "Machines" }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
-            }
-            div { class: "page-body",
-                div { class: "machine-table",
-                    div { class: "machine-columns",
-                        span {}
-                        span { "Machine" }
-                        span { "Status" }
-                        span { "Version" }
-                        span {}
-                        span {}
+            match opened {
+                Some(row) => rsx! {
+                    MachineHead {
+                        menu_open: view.menu.is_some_and(|menu| menu.machine == row.machine),
+                        row: row.clone(),
                     }
-                    for row in servers {
-                        match view.editing.as_ref().filter(|edit| edit.machine == row.machine).cloned() {
-                            Some(edit) => rsx! {
-                                MachineEditView { key: "{row.machine.get()}", name: row.name.name.clone(), agents: row.agents, edit }
-                            },
-                            None => rsx! {
+                    div { class: "page-body machine-page",
+                        MachineBody { key: "{row.machine.get()}", row, view: view.clone() }
+                    }
+                },
+                None => rsx! {
+                    div { class: "page-head",
+                        h2 { "Machines" }
+                    }
+                    div { class: "page-body",
+                        div { class: "machine-table",
+                            div { class: "machine-columns",
+                                span {}
+                                span { "Machine" }
+                                span { "Status" }
+                                span { "Yetack" }
+                                span {}
+                                span {}
+                            }
+                            for row in servers {
                                 MachineRowView {
                                     key: "{row.machine.get()}",
-                                    menu_open: view.menu.is_some_and(|menu| menu.machine == row.machine),
                                     focused: view.focus == Some(row.machine),
                                     row: row.clone(),
                                 }
@@ -200,22 +196,22 @@ pub fn MachinesPage(view: MachinesView) -> Element {
                                         report,
                                     }
                                 }
-                            },
+                            }
+                        }
+                        for card in cards {
+                            SourceCardView {
+                                key: "{card.name}",
+                                rows: sourced.iter().filter(|row| card.machines.contains(&row.machine)).cloned().collect::<Vec<_>>(),
+                                card: card.clone(),
+                                view: view.clone(),
+                            }
+                        }
+                        div { class: "machine-foot",
+                            AddServer { view: view.clone() }
+                            AddSource { view: view.clone() }
                         }
                     }
-                }
-                for card in cards {
-                    SourceCardView {
-                        key: "{card.name}",
-                        rows: sourced.iter().filter(|row| card.machines.contains(&row.machine)).cloned().collect::<Vec<_>>(),
-                        card: card.clone(),
-                        view: view.clone(),
-                    }
-                }
-                div { class: "machine-foot",
-                    AddServer { view: view.clone() }
-                    AddSource { view: view.clone() }
-                }
+                },
             }
             ServerMenu { open: menu }
             SourceMenuView { open: view.source_menu.clone() }
@@ -223,10 +219,41 @@ pub fn MachinesPage(view: MachinesView) -> Element {
     }
 }
 
+/// Opens the ⋯ menu of `machine` under its `button`, or closes it.
+pub fn open_menu_under(
+    cockpit: Cockpit,
+    machine: MachineId,
+    button: Option<Rc<MountedData>>,
+    event: &MouseEvent,
+) {
+    // The page closes an open menu on the clicks it gets.
+    event.stop_propagation();
+    let Some(button) = button else {
+        return;
+    };
+    spawn(async move {
+        // The page may have gone meanwhile: no menu then.
+        let Ok(rect) = button.get_client_rect().await else {
+            return;
+        };
+        // Whole pixels are enough to place a menu.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a window's pixels fit in i32"
+        )]
+        let (x, y) = (
+            (rect.max_x() - MENU_WIDTH).round() as i32,
+            (rect.max_y() + MENU_GAP).round() as i32,
+        );
+        cockpit.update(|state| machines::toggle_menu(state, machine, x, y));
+    });
+}
+
+/// A machine in the list. A click anywhere on it opens the machine's page, and the arrow at its
+/// end is the button the keys reach.
 #[component]
-pub fn MachineRowView(row: MachineRow<LineAction>, menu_open: bool, focused: bool) -> Element {
+pub fn MachineRowView(row: MachineRow<LineAction>, focused: bool) -> Element {
     let cockpit: Cockpit = use_context();
-    let mut more = use_signal(|| None::<Rc<MountedData>>);
     let MachineRow {
         machine,
         name,
@@ -239,7 +266,10 @@ pub fn MachineRowView(row: MachineRow<LineAction>, menu_open: bool, focused: boo
         detail,
         version,
         action,
-        server,
+        harness_note,
+        harness_update,
+        // The machine's page has its menu.
+        server: _,
         // The page shows it under the row.
         boot_offer: _,
         source: _,
@@ -250,41 +280,21 @@ pub fn MachineRowView(row: MachineRow<LineAction>, menu_open: bool, focused: boo
         .clone()
         .map(UnderRow::Error)
         .or(detail.map(UnderRow::Detail));
-    let toggle_menu = move |event: MouseEvent| {
-        // The page closes an open menu on the clicks it gets.
-        event.stop_propagation();
-        let Some(button) = more() else {
-            return;
-        };
-        spawn(async move {
-            // The row may have gone meanwhile: no menu then.
-            let Ok(rect) = button.get_client_rect().await else {
-                return;
-            };
-            // Whole pixels are enough to place a menu.
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a window's pixels fit in i32"
-            )]
-            let (x, y) = (
-                (rect.max_x() - MENU_WIDTH).round() as i32,
-                (rect.max_y() + MENU_GAP).round() as i32,
-            );
-            cockpit.update(|state| machines::toggle_menu(state, machine, x, y));
-        });
-    };
+    // The machine's page has the lines that always hold, such as where its agents stop.
+    let note = note.filter(|note| !matches!(note, RowNote::Text(_)));
     rsx! {
         div {
-            class: "machine-grid-row",
+            class: "machine-grid-row opens",
             // The page opened on this machine, from the error under its line.
             onmounted: move |event| async move {
                 if focused {
                     // The page may have closed before the scroll: nothing to do then.
                     let _ = event.data().scroll_to(ScrollBehavior::Smooth).await;
-                    // Once: the row mounts again as its form closes, which leaves the list be.
+                    // Once: the row mounts again as the list comes back, which leaves it be.
                     cockpit.update(machines::focus_shown);
                 }
             },
+            onclick: move |_| cockpit.update(|state| machines::open_machine(state, machine)),
             span { class: "machine-cell-icon", Icon { kind: machine_icon(name.local), size: 18 } }
             div { class: "machine-cell-main",
                 span { class: "machine-cell-name", "{name.name}" }
@@ -292,6 +302,7 @@ pub fn MachineRowView(row: MachineRow<LineAction>, menu_open: bool, focused: boo
                 if let Some(note) = note {
                     RowNoteView { note }
                 }
+                HarnessNoteView { note: harness_note }
             }
             span { class: "machine-cell-state",
                 span { class: "machine-chip {tone.class()}", title: error.unwrap_or_default(),
@@ -309,33 +320,71 @@ pub fn MachineRowView(row: MachineRow<LineAction>, menu_open: bool, focused: boo
                 if let Some(action) = action {
                     button {
                         class: if matches!(action, LineAction::Shared(StatusAction::Update(_))) { "button small line-button primary" } else { "button small line-button" },
-                        onclick: move |_| run_action(cockpit, machine, action),
+                        onclick: move |event| {
+                            event.stop_propagation();
+                            run_action(cockpit, machine, action);
+                        },
                         "{action.button_label()}"
                     }
                 }
             }
-            if server.is_some() {
+            span { class: "machine-cell-open",
+                HarnessMark { update: harness_update }
                 button {
-                    class: if menu_open { "icon-button small server-more active" } else { "icon-button small server-more" },
-                    title: "More",
-                    aria_label: "More for {name.name}",
-                    aria_haspopup: "menu",
-                    aria_expanded: menu_open,
-                    onmounted: move |event| more.set(Some(event.data())),
-                    onclick: toggle_menu,
-                    Icon { kind: IconKind::Dots, size: 16 }
+                    class: "icon-button tiny",
+                    title: "Open {name.name}",
+                    aria_label: "Open {name.name}",
+                    onclick: move |event| {
+                        event.stop_propagation();
+                        cockpit.update(|state| machines::open_machine(state, machine));
+                    },
+                    Icon { kind: IconKind::ChevronRight, size: 16 }
                 }
-            } else {
-                span {}
             }
             RowWords { words }
         }
     }
 }
 
+/// "Updating Claude Code…" or "Claude Code update failed", under the machine's detail.
+#[component]
+fn HarnessNoteView(note: Option<HarnessNote>) -> Element {
+    let Some(shown) = use_presence(note) else {
+        return rsx! {};
+    };
+    let (text, class) = match shown.value {
+        HarnessNote::Updating(text) => (text, "machine-cell-note"),
+        HarnessNote::Failed(text) => (text, "machine-cell-note failed"),
+    };
+    rsx! {
+        div { class: if shown.leaving { "machine-error-fold leaving" } else { "machine-error-fold" },
+            div { class: "machine-error-clip",
+                span { class, "{text}" }
+            }
+        }
+    }
+}
+
+/// The mark of a machine with a program to update, which names it.
+#[component]
+fn HarnessMark(update: Option<String>) -> Element {
+    let Some(shown) = use_presence(update) else {
+        return rsx! {};
+    };
+    rsx! {
+        span {
+            class: if shown.leaving { "machine-newer presence-fade leaving" } else { "machine-newer presence-fade" },
+            role: "img",
+            title: "{shown.value}",
+            aria_label: "{shown.value}",
+            Icon { kind: IconKind::Newer, size: 15 }
+        }
+    }
+}
+
 /// What a machine's row in the page has under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum UnderRow {
+pub enum UnderRow {
     /// What failed, in the red box.
     Error(String),
     /// Words that are no failure, dim.
@@ -345,7 +394,7 @@ enum UnderRow {
 /// The whole error under the row, across its width: wrapped, and selectable to copy. Words that
 /// are no failure show there dim. They fold open and shut as they come and go.
 #[component]
-fn RowWords(words: Option<UnderRow>) -> Element {
+pub fn RowWords(words: Option<UnderRow>) -> Element {
     let Some(shown) = use_presence(words) else {
         return rsx! {};
     };
@@ -354,7 +403,10 @@ fn RowWords(words: Option<UnderRow>) -> Element {
         UnderRow::Detail(detail) => (detail, "machine-cell-error quiet"),
     };
     rsx! {
-        div { class: if shown.leaving { "machine-error-fold leaving" } else { "machine-error-fold" },
+        div {
+            class: if shown.leaving { "machine-error-fold leaving" } else { "machine-error-fold" },
+            // A click that selects the words opens nothing.
+            onclick: move |event| event.stop_propagation(),
             div { class: "machine-error-clip",
                 p { class, "{words}" }
             }
@@ -365,7 +417,7 @@ fn RowWords(words: Option<UnderRow>) -> Element {
 /// The Stop of a running source machine, beside its chip. It fades out once the stop command
 /// runs or the machine stops.
 #[component]
-fn StopLink(machine: MachineId, name: String, offered: bool) -> Element {
+pub fn StopLink(machine: MachineId, name: String, offered: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let Some(shown) = use_presence(offered.then_some(())) else {
         return rsx! {};
@@ -377,7 +429,10 @@ fn StopLink(machine: MachineId, name: String, offered: bool) -> Element {
             inert: shown.leaving.then_some(true),
             title: "Runs the source's stop command, which ends the machine's agents",
             aria_label: "Stop {name}",
-            onclick: move |_| cockpit.stop_source_machine(machine, source_stop::stop),
+            onclick: move |event: MouseEvent| {
+                event.stop_propagation();
+                cockpit.stop_source_machine(machine, source_stop::stop);
+            },
             "Stop"
         }
     }
@@ -386,7 +441,7 @@ fn StopLink(machine: MachineId, name: String, offered: bool) -> Element {
 /// The releases over the commits, in a grid whose columns line up. A screen reader reads the
 /// builds as one text instead.
 #[component]
-fn VersionCellView(version: RowVersion) -> Element {
+pub fn VersionCellView(version: RowVersion) -> Element {
     let grid = match version.cell() {
         VersionCell::Runs { release, commit } => rsx! {
             span { class: "version-grid runs", aria_hidden: true,
@@ -426,7 +481,7 @@ fn UpdateLineView(line: UpdateLine, small: bool) -> Element {
 
 /// The only part of a row that reads the clock, so its tick renders this text alone.
 #[component]
-fn RowNoteView(note: RowNote) -> Element {
+pub fn RowNoteView(note: RowNote) -> Element {
     let Clock(now) = use_context::<Clock>();
     // Reading the clock counts down to the next try every second.
     let _tick = now();
@@ -1070,10 +1125,10 @@ fn BootStartAction(report: InstallReport, on_add: EventHandler<()>) -> Element {
     }
 }
 
-/// A server's row as its form, filled from its config. Save checks it as Add does and reconnects
+/// A server's form in its page, filled from its config. Save checks it as Add does and reconnects
 /// to the server, Cancel leaves it as it was.
 #[component]
-fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
+pub fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Element {
     let cockpit: Cockpit = use_context();
     let type_into = move |field: fn(&mut MachineEdit) -> &mut String| {
         move |event: FormEvent| {
@@ -1246,7 +1301,7 @@ mod tests {
 
     #[test]
     fn the_server_menu_keeps_its_right_edge_under_its_button_near_the_window_edge() {
-        const STYLESHEET: &str = include_str!("../style.css");
+        use crate::style::STYLESHEET;
         // The window keeps this much room on the menu's right, at most.
         const MARGIN: f64 = 16.0;
 

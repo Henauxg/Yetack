@@ -12,10 +12,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use cockpit_app::format;
 use cockpit_app::keymap::{self, Chord, Command, FixedShortcut, Group, Keymap, Refusal};
 use cockpit_app::prefs::{
-    CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState, ProjectSplit,
-    Scrollback, SteerHold, ToolCallDetail,
+    BadgeContent, CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState,
+    ProjectSplit, Scrollback, SteerHold, ToolCallDetail,
 };
-use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::{
     RefusedChord, SettingsTab, SettingsView, grouping, notification_levels, settings,
 };
@@ -52,6 +51,7 @@ const SCROLLBACK_LABEL_ID: &str = "setting-scrollback";
 const GROUP_BY_LABEL_ID: &str = "setting-group-by";
 const PROJECT_SPLIT_LABEL_ID: &str = "setting-project-split";
 const FIRST_MARK_LABEL_ID: &str = "setting-first-mark";
+const BADGE_LABEL_ID: &str = "setting-badge";
 const LOCAL_START_LABEL_ID: &str = "setting-local-start";
 
 const LOCAL_START_HELP: &str = "Applies from the next start. In this app, the agents stop when the app closes. The background service keeps them running. Ask uses a service that runs, and asks when none answers.";
@@ -77,6 +77,14 @@ fn first_mark_label(first: FirstMark) -> &'static str {
     match first {
         FirstMark::Kept => "Until you clear it",
         FirstMark::UntilMessage => "Until a message",
+    }
+}
+
+fn badge_label(content: BadgeContent) -> &'static str {
+    match content {
+        BadgeContent::Logo => "Logo",
+        BadgeContent::Letters => "Letters",
+        BadgeContent::Both => "Both",
     }
 }
 
@@ -123,7 +131,6 @@ pub fn SettingsPage(view: SettingsView) -> Element {
     let voice: VoiceDesk = use_context();
     // A computer that cannot run dictation still shows the tab, which says why.
     let voice_built = voice.state.read().dictation != Dictation::NotBuilt;
-    let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Settings));
     let tab = |tab: SettingsTab, icon: IconKind, label: &'static str| {
         let selected = view.tab == tab;
         rsx! {
@@ -145,13 +152,6 @@ pub fn SettingsPage(view: SettingsView) -> Element {
             class: "page-form settings",
             role: "region",
             aria_label: "Settings",
-            onclick: move |event| event.stop_propagation(),
-            div { class: "page-head",
-                h2 { "Settings" }
-                button { class: "icon-button small", aria_label: "Close", onclick: close,
-                    Icon { kind: IconKind::Close, size: 14 }
-                }
-            }
             div { class: "section-tabs", role: "tablist", aria_label: "Settings",
                 {tab(SettingsTab::General, IconKind::Gear, "General")}
                 {tab(SettingsTab::Keyboard, IconKind::Keyboard, "Keyboard")}
@@ -207,11 +207,12 @@ fn GeneralTab() -> Element {
             state.prefs.terminal.scrollback,
         )
     };
-    let (first_mark, mark_keys) = {
+    let (first_mark, mark_keys, badge) = {
         let state = cockpit.state.read();
         (
             state.prefs.sidebar.first_mark,
             state.prefs.keys.shown(Command::MarkToHandle),
+            state.prefs.sidebar.badge,
         )
     };
     rsx! {
@@ -268,6 +269,25 @@ fn GeneralTab() -> Element {
                             aria_pressed: choice == first_mark,
                             onclick: move |_| cockpit.update(|state| state.prefs.sidebar.first_mark = choice),
                             "{first_mark_label(choice)}"
+                        }
+                    }
+                }
+            }
+            div { class: "setting-row",
+                div { class: "setting-text",
+                    span { id: BADGE_LABEL_ID, class: "setting-label", "Badge of an agent" }
+                    span { class: "setting-help",
+                        "On its profile's color: the logo of its program, the profile's letters, or both. The logos show once you have profiles of two programs. The Profiles page sets the letters."
+                    }
+                }
+                div { class: "segmented", role: "group", aria_labelledby: BADGE_LABEL_ID,
+                    for &choice in BadgeContent::VARIANTS {
+                        button {
+                            key: "{badge_label(choice)}",
+                            class: if choice == badge { "segment chosen" } else { "segment" },
+                            aria_pressed: choice == badge,
+                            onclick: move |_| cockpit.update(|state| state.prefs.sidebar.badge = choice),
+                            "{badge_label(choice)}"
                         }
                     }
                 }
@@ -336,7 +356,7 @@ fn GeneralTab() -> Element {
                 div { class: "setting-text",
                     span { id: STEER_HOLD_LABEL_ID, class: "setting-label", "Time to cancel a message sent while the agent works" }
                     span { class: "setting-help",
-                        "Claude reads such a message at its next step, and once it has it, nothing takes it back. With a time set, the message waits that long above the composer first, with Send now and Cancel."
+                        "A busy agent reads such a message at its next step, and one of Codex at once. Then nothing takes it back. With a time set, the message waits that long above the composer first, with Send now and Cancel."
                     }
                 }
                 div { class: "segmented", role: "group", aria_labelledby: STEER_HOLD_LABEL_ID,

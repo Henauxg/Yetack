@@ -92,8 +92,8 @@ impl From<CallStage> for StepState {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AnswerState, Approval, ApprovalAnswer, ApprovalDecision, ItemId, NoticeKind, PendingId,
-        UserMessage,
+        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, ItemId, NoticeKind,
+        PendingId, UserMessage,
     };
 
     use super::*;
@@ -102,6 +102,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: serde_json::Value::Null,
             status,
             output: None,
@@ -120,6 +121,8 @@ mod tests {
             reason: None,
             answer,
             tool_call: None,
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         })
     }
 
@@ -139,6 +142,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let message = ItemBody::UserMessage(UserMessage {
             text: "Run the tests".to_owned(),

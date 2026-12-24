@@ -15,9 +15,10 @@
 //! [`ClientMessage`] and [`ServerMessage`] are the two directions. This crate does not know
 //! Claude Code's wire format: the daemon converts it into these types.
 
-mod account;
+mod acp_program;
 mod agent;
 mod agent_ids;
+mod agent_option;
 mod base64_bytes;
 mod build_commit;
 mod claude_command;
@@ -26,10 +27,12 @@ mod details_change;
 mod event;
 mod frame;
 mod git;
+mod harness;
 mod ids;
 mod machine_load;
 mod move_progress;
 mod position;
+mod profile;
 mod program;
 mod repository;
 mod request;
@@ -48,14 +51,12 @@ mod transcript;
 mod transfer;
 mod usage;
 
-pub use account::{
-    Account, AccountState, CLAUDE_HOME_FOLDER, ClaudeRoute, CredentialSource,
-    EnvironmentCredentials, FOLDER_SEPARATOR, MAX_ACCOUNT_NAME_CHARS, SignIn, account_folder_name,
-};
+pub use acp_program::{AcpProgram, FolderVariable, MAX_FOLDER_VARIABLES, NotAVariable};
 pub use agent::{
-    AgentStatus, AgentSummary, ClaudeCodeVersion, Effort, EffortSource, Mark, PermissionMode,
-    SessionUse, SignInWait, TaskProgress,
+    AgentStatus, AgentSummary, Effort, EffortSource, ForkSupport, HarnessVersion, Mark,
+    PermissionMode, SessionUse, SignInWait, TaskProgress,
 };
+pub use agent_option::{AgentOption, AgentOptionCategory, AgentOptionChoice, AgentOptionValue};
 pub use base64_bytes::{Base64, NotBase64};
 pub use build_commit::{RELEASE_VERSION, build_commit, version_text};
 pub use claude_command::{ClaudeCommandError, ClaudeCommandLine, MAX_CLAUDE_COMMAND_CHARS};
@@ -74,34 +75,43 @@ pub use git::{
     GitStatus, LineCounts, LogEntry, MAX_COMMIT_BODY_BYTES, MAX_LOG_COMMITS, MAX_STATUS_FILES,
     MAX_UNPUSHED_COMMITS, OnRemote, Remote, Upstream,
 };
+pub use harness::{
+    Capability, HarnessInfo, HarnessInstall, HarnessKind, HarnessModel, HarnessModels,
+    HarnessParams, HarnessUpdate, MachineHarness,
+};
 pub use ids::{
-    AccountId, AgentId, BackgroundTaskId, ClaudeSessionId, ItemId, PendingId, ProcessId, PromptId,
-    RequestId, ScheduledPromptId, Seq, TaskId,
+    AgentId, AgentOptionId, AlwaysChoiceId, BackgroundTaskId, ItemId, PendingId, ProcessId,
+    ProfileId, PromptId, RequestId, ScheduledPromptId, Seq, SessionId, TaskId,
 };
 pub use machine_load::{
-    AgentHistory, AgentLoad, ClaudeLoad, CommandLoad, Cores, LoadAverage, LoadHistory, MachineLoad,
-    ResourceUse, ServerLoad, ServerPoint,
+    AgentHistory, AgentLoad, CommandLoad, Cores, HarnessLoad, LoadAverage, LoadHistory,
+    MachineLoad, ResourceUse, ServerLoad, ServerPoint,
 };
 pub use move_progress::{ByteCount, MoveProgress, MoveStep};
 pub use position::{Placed, Position, list_order, move_agent, place_on_top};
-pub use program::{NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
+pub use profile::{
+    CLAUDE_HOME_FOLDER, CONSOLE_LOGIN_FLAG, ClaudeRoute, CredentialSource, EnvironmentCredentials,
+    FOLDER_SEPARATOR, LoginKind, MAX_PROFILE_NAME_CHARS, Profile, ProfileSpend, ProfileState,
+    SignIn, profile_folder_name,
+};
+pub use program::{MCP_SERVER_NAME, NOT_SERVING_HINT, PROGRAM, SERVE_SUBCOMMAND};
 pub use repository::Repository;
 pub use request::{
-    AccountAddParams, AccountChangeParams, AccountParams, AgentParams, Answer, AnswerParams,
-    COMMAND_PREFIX, ClaudeCommandParams, ClaudeDefaultsParams, DEFAULT_TITLE_MAX_CHARS,
-    FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch, ListDirParams,
-    MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PROMPTS, MAX_TITLE_CHARS, MarkParams, McpCallbackParams,
-    McpRemoveParams, McpServerParams, McpToggleAction, McpToggleParams, MemoryCopy, Method,
-    MoveParams, PlaceParams, Prompt, PromptDelivery, PromptParams, QueuedPromptParams,
-    ReadFileParams, RenameParams, Request, ScheduleParams, ScheduledPromptParams,
-    SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams, StartParams,
-    StopProcessParams, StopTaskParams, default_title,
+    AgentParams, Answer, AnswerParams, COMMAND_PREFIX, ClaudeCommandParams, ClaudeDefaultsParams,
+    DEFAULT_TITLE_MAX_CHARS, FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch,
+    ListDirParams, LocateFilesParams, MAX_LOCATED_FILES, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PROMPTS,
+    MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams, McpServerParams,
+    McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PathOrigin, PlaceParams,
+    ProfileAddParams, ProfileChangeParams, ProfileParams, Prompt, PromptDelivery, PromptParams,
+    QueuedPromptParams, ReadFileParams, RenameParams, Request, ScheduleParams,
+    ScheduledPromptParams, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams,
+    SetOptionParams, StartParams, StopProcessParams, StopTaskParams, default_title,
 };
 pub use response::{
     ClaudeDefaults, CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink,
-    ErrorBody, ErrorCode, FoundFile, GitIgnore, HistoryPage, IgnoredSearched,
-    MAX_FIRST_PROMPT_CHARS, McpSignIn, OlderItems, PastSession, ResponseBody, ResponseResult,
-    is_pdf_name,
+    ErrorBody, ErrorCode, FileLocation, FileNow, FoundFile, GitIgnore, HistoryPage,
+    IgnoredSearched, MAX_FIRST_PROMPT_CHARS, McpSignIn, OlderItems, PastSession, ResponseBody,
+    ResponseResult, is_pdf_name,
 };
 pub use schedule::{
     MAX_EVERY_HOURS, Schedule, ScheduleError, TaskDate, TaskTime, TaskZone, Weekday,
@@ -135,11 +145,12 @@ pub use terminal::{
 };
 pub use time::Timestamp;
 pub use transcript::{
-    AnswerState, Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, EditTexts, FileEdit,
-    Image, ImageMediaType, ItemBody, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES,
-    MessageOrigin, NoticeKind, Plan, PlanAnswer, PlanDecision, Question, QuestionAnswer,
-    QuestionOption, Selection, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
-    UserMessage, skill_instructions_title,
+    AllowOnce, AlwaysChoice, AnswerState, Approval, ApprovalAnswer, ApprovalDecision,
+    AskedQuestion, Decline, EditTexts, FileEdit, FreeText, Image, ImageMediaType, ItemBody,
+    MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES_BYTES, McpToolId, MessageOrigin, NoticeKind, Plan,
+    PlanAnswer, PlanDecision, Question, QuestionAnswer, QuestionOption, Requirement, Selection,
+    ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd, TurnOutcome, UserMessage,
+    skill_instructions_title,
 };
 pub use transfer::{
     Conversation, ConversationParams, ConversationPlace, ConversationSize, ExportEndParams,
@@ -147,5 +158,5 @@ pub use transfer::{
     MAX_CHUNK_BYTES, Notes, TransferAction, TransferFile, TransferId, TransferParams, TransferPart,
 };
 pub use usage::{
-    AccountPlanUsage, CostUsd, PlanUsage, RateLimitStatus, TokenUsage, UsageWindow, WindowUsage,
+    CostUsd, PlanUsage, ProfilePlanUsage, RateLimitStatus, TokenUsage, UsageWindow, WindowUsage,
 };

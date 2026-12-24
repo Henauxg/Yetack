@@ -14,47 +14,52 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cockpit_protocol::{
-    Account, AccountAddParams, AccountChangeParams, AccountId, AccountParams, AccountPlanUsage,
-    AccountState, AgentDetails, AgentHistory, AgentId, AgentLoad, AgentParams, AgentStatus,
-    AgentSummary, AgentWorks, Answer, AnswerParams, AnswerState, Approval, ApprovalAnswer,
-    ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId, BackgroundTaskKind,
-    BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit, ByteCount, Catchup,
-    ChangedFile, CheckoutKind, CheckoutState, ClaudeCodeVersion, ClaudeCommandParams,
-    ClaudeDefaults, ClaudeDefaultsParams, ClaudeLoad, ClaudeRoute, ClaudeSessionId, ClientMessage,
-    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
-    ContextCategory, ContextUsage, Conversation, ConversationParams, ConversationPlace,
-    ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId,
-    DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
-    EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
-    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileStatus,
-    FindFilesParams, FoldersListParams, FoundFile, GitBlame, GitCommitFile, GitFile, GitFileParams,
-    GitIgnore, GitShowParams, GitStatus, HistoryPage, HistoryParams, IgnoredSearch,
-    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
-    KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory, LogEntry,
-    MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams, MatchedLine,
-    McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams, McpServerStatus,
-    McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpTransport, MemoryCopy, MessageOrigin,
-    Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind, OlderItems, OnRemote,
-    PROTOCOL_VERSION, PastSession, PendingId, PermissionMode, PlaceParams, Plan, PlanAnswer,
-    PlanDecision, PlanUsage, Position, ProcessId, Prompt, PromptDelivery, PromptId, PromptParams,
-    Question, QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
-    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, ResourceUse,
+    AgentDetails, AgentHistory, AgentId, AgentLoad, AgentOption, AgentOptionCategory,
+    AgentOptionChoice, AgentOptionId, AgentOptionValue, AgentParams, AgentStatus, AgentSummary,
+    AgentWorks, AllowOnce, AlwaysChoice, AlwaysChoiceId, Answer, AnswerParams, AnswerState,
+    Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
+    BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit,
+    ByteCount, Capability, Catchup, ChangedFile, CheckoutKind, CheckoutState, ClaudeCommandParams,
+    ClaudeDefaults, ClaudeDefaultsParams, ClaudeRoute, ClientMessage, CommandChanges, CommandKind,
+    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
+    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
+    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, Decline, DetailsChange, DirEntry,
+    DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
+    ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
+    ExportStartParams, FileChange, FileEdit, FileLocation, FileNow, FileStatus, FindFilesParams,
+    FoldersListParams, ForkSupport, FoundFile, FreeText, GitBlame, GitCommitFile, GitFile,
+    GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind,
+    HarnessLoad, HarnessModel, HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion,
+    HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
+    ImportStartParams, ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts,
+    ListDirParams, LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind,
+    MachineHarness, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
+    MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
+    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport,
+    MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes,
+    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
+    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
+    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
+    ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptId, PromptParams, Question,
+    QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
+    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, Requirement, ResourceUse,
     ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
     ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
     Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
-    SessionCursor, SessionLookupParams, SessionMatch, SessionResumeParams, SessionSearchEnd,
-    SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse, SessionsOlderParams,
-    SetEffortParams, SetModeParams, SetModelParams, Settings, ShellChoice, SignIn, SignInWait,
-    SlashCommand, Snapshot, Speaker, SpeechHintsFile, SpeechHintsParams, StartParams,
-    StopProcessParams, StopTaskParams, Subagent, SubagentRun, SubagentStatus, SubagentToolCall,
-    Task, TaskDate, TaskId, TaskListItem, TaskParams, TaskPauseParams, TaskProgress, TaskRun,
-    TaskSaveParams, TaskSpec, TaskStatus, TaskTime, TaskZone, TerminalChange, TerminalCursor,
-    TerminalExit, TerminalId, TerminalInfo, TerminalInputParams, TerminalOpenParams, TerminalOwner,
-    TerminalParams, TerminalReadParams, TerminalRenameParams, TerminalResizeParams,
-    TerminalShareParams, TerminalSize, TerminalSizeAt, TerminalUpdate, TextRead, Timestamp,
-    TokenUsage, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TransferFile, TransferId,
-    TransferParams, TransferPart, TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage,
-    WaitingPrompt, WaitingState, Weekday, WindowUsage,
+    SessionCursor, SessionId, SessionLookupParams, SessionMatch, SessionResumeParams,
+    SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, Settings,
+    ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker, SpeechHintsFile,
+    SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
+    SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem, TaskParams,
+    TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus, TaskTime,
+    TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
+    TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
+    TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, ToolKind,
+    TranscriptItem, TransferAction, TransferFile, TransferId, TransferParams, TransferPart,
+    TurnEnd, TurnOutcome, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, Weekday,
+    WindowUsage,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -113,8 +118,8 @@ fn pending() -> PendingId {
     PendingId::new("toolu_01".to_owned())
 }
 
-fn session_id() -> ClaudeSessionId {
-    ClaudeSessionId::new("0b7e1c2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d".to_owned())
+fn session_id() -> SessionId {
+    SessionId::new("0b7e1c2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d".to_owned())
 }
 
 fn at(millis: u64) -> Timestamp {
@@ -131,7 +136,7 @@ fn summary() -> AgentSummary {
         pending_count: 1,
         model: Some("opus".to_owned()),
         effort: Some(Effort::High),
-        effort_source: EffortSource::ClaudeCodeDefault,
+        effort_source: EffortSource::HarnessDefault,
         mode: PermissionMode::AcceptEdits,
         task_progress: Some(TaskProgress { done: 3, total: 5 }),
         context_percent: Some(42),
@@ -145,12 +150,14 @@ fn summary() -> AgentSummary {
         session: Some(session_id()),
         session_use: SessionUse::Fork,
         position: Position::new(2048),
-        account: work_account().id,
+        profile: work_profile().id,
+        harness: HarnessKind::ClaudeCode,
         sign_in_wait: SignInWait::Waiting,
         background_running: 2,
         mark: Mark::ToHandle,
         repository: None,
-        claude_code_version: Some(ClaudeCodeVersion::new("9.9.9".to_owned())),
+        harness_version: Some(HarnessVersion::new("9.9.9".to_owned())),
+        fork_support: Some(ForkSupport::Unsupported),
         next_scheduled_at: Some(at(1_700_010_060_000)),
         task: Some(TaskId::new(2)),
     }
@@ -180,41 +187,59 @@ fn idle_summary() -> AgentSummary {
         session: None,
         session_use: SessionUse::Own,
         position: Position::new(1024),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
+        harness: HarnessKind::ClaudeCode,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: Mark::Unmarked,
         repository: None,
-        claude_code_version: None,
+        harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: None,
     }
 }
 
-fn default_account() -> Account {
-    Account {
-        id: AccountId::DEFAULT,
+fn default_profile() -> Profile {
+    Profile {
+        id: ProfileId::DEFAULT,
         name: "Personal".to_owned(),
         folder: PathBuf::from("/home/sam/.claude"),
         credentials: CredentialSource::SignIn,
+        harness: HarnessKind::ClaudeCode,
+        program: None,
     }
 }
 
-fn work_account() -> Account {
-    Account {
-        id: AccountId::new(2),
+fn work_profile() -> Profile {
+    Profile {
+        id: ProfileId::new(2),
         name: "Work".to_owned(),
         folder: PathBuf::from("/home/sam/.claude-work"),
         credentials: CredentialSource::Environment,
+        harness: HarnessKind::ClaudeCode,
+        program: None,
     }
 }
 
-fn work_account_state() -> AccountState {
-    AccountState {
-        account: work_account(),
+fn work_profile_state() -> ProfileState {
+    ProfileState {
+        profile: work_profile(),
         sign_in: SignIn::NotSignedIn,
         sign_in_command: "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude".to_owned(),
+        console_sign_in_command: Some(
+            "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude --console".to_owned(),
+        ),
+        login: Some(LoginKind::Console),
+        spend: Some(work_spend()),
         route: ClaudeRoute::Bedrock,
+    }
+}
+
+fn work_spend() -> ProfileSpend {
+    ProfileSpend {
+        spent: CostUsd::new(12.5),
+        since: Timestamp::from_unix_millis(1_700_000_000_000),
     }
 }
 
@@ -245,6 +270,7 @@ fn tool_call(status: ToolCallStatus) -> ToolCall {
     ToolCall {
         tool: "Bash".to_owned(),
         summary: "cargo test".to_owned(),
+        kind: Some(ToolKind::Command),
         input: json!({"command": "cargo test", "description": "Run the tests"}),
         status,
         output: Some("test result: FAILED. 3 passed; 1 failed".to_owned()),
@@ -268,6 +294,9 @@ fn asked_question() -> AskedQuestion {
             },
         ],
         selection: Selection::Single,
+        requirement: Requirement::Required,
+        free_text: FreeText::Accepted,
+        default_answer: None,
     }
 }
 
@@ -282,6 +311,14 @@ fn approval_answer() -> ApprovalAnswer {
     ApprovalAnswer {
         decision: ApprovalDecision::Deny,
         message: Some("Run only the login tests".to_owned()),
+        always: None,
+    }
+}
+
+fn always_choice() -> AlwaysChoice {
+    AlwaysChoice {
+        id: AlwaysChoiceId::new("0".to_owned()),
+        name: "Always allow".to_owned(),
     }
 }
 
@@ -339,6 +376,9 @@ fn bodies() -> Vec<ItemBody> {
         ItemBody::ToolCall(ToolCall {
             tool: "Edit".to_owned(),
             summary: "src/login.rs".to_owned(),
+            kind: Some(ToolKind::FileEdit {
+                path: PathBuf::from("src/login.rs"),
+            }),
             input: json!({"file_path": "src/login.rs"}),
             status: ToolCallStatus::Done,
             output: None,
@@ -355,6 +395,8 @@ fn bodies() -> Vec<ItemBody> {
             reason: Some("The command deletes files".to_owned()),
             answer: AnswerState::Answered(approval_answer()),
             tool_call: Some(ItemId::new(12)),
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }),
         ItemBody::Approval(Approval {
             pending: pending(),
@@ -365,11 +407,14 @@ fn bodies() -> Vec<ItemBody> {
             reason: None,
             answer: AnswerState::Waiting,
             tool_call: None,
+            always: vec![always_choice()],
+            allow_once: AllowOnce::Offered,
         }),
         ItemBody::Question(Question {
             pending: pending(),
             questions: vec![asked_question()],
             answer: AnswerState::Answered(question_answers()),
+            decline: Decline::Unavailable,
         }),
         ItemBody::Plan(Plan {
             pending: pending(),
@@ -502,6 +547,40 @@ fn commands() -> Vec<SlashCommand> {
     ]
 }
 
+fn options() -> Vec<AgentOption> {
+    let choice = |value: &str, name: &str| AgentOptionChoice {
+        value: value.to_owned(),
+        name: name.to_owned(),
+        description: None,
+        group: None,
+    };
+    vec![
+        AgentOption {
+            id: AgentOptionId::new("llm".to_owned()),
+            name: "Model".to_owned(),
+            description: Some("What answers".to_owned()),
+            category: AgentOptionCategory::Model,
+            current: AgentOptionValue::Choice("small".to_owned()),
+            choices: vec![
+                choice("small", "Small"),
+                AgentOptionChoice {
+                    description: Some("Slower".to_owned()),
+                    group: Some("Cloud".to_owned()),
+                    ..choice("large", "Large")
+                },
+            ],
+        },
+        AgentOption {
+            id: AgentOptionId::new("web".to_owned()),
+            name: "Web search".to_owned(),
+            description: None,
+            category: AgentOptionCategory::Other,
+            current: AgentOptionValue::Switch(true),
+            choices: Vec::new(),
+        },
+    ]
+}
+
 fn details() -> AgentDetails {
     AgentDetails {
         tasks: vec![
@@ -563,10 +642,11 @@ fn details() -> AgentDetails {
             },
         ],
         scheduled_prompts: vec![scheduled_prompt()],
+        options: options(),
     }
 }
 
-/// A prompt that waits for the account's 5-hour window to reset.
+/// A prompt that waits for the profile's 5-hour window to reset.
 fn scheduled_prompt() -> ScheduledPrompt {
     ScheduledPrompt {
         id: ScheduledPromptId::new(2),
@@ -633,6 +713,7 @@ fn details_changes() -> Vec<DetailsChange> {
         subagents,
         waiting_prompts,
         scheduled_prompts,
+        options,
     } = details();
     vec![
         DetailsChange::Tasks { tasks },
@@ -642,6 +723,7 @@ fn details_changes() -> Vec<DetailsChange> {
         DetailsChange::McpServers { mcp_servers },
         DetailsChange::WaitingPrompts { waiting_prompts },
         DetailsChange::ScheduledPrompts { scheduled_prompts },
+        DetailsChange::Options { options },
         DetailsChange::Subagents {
             changed: subagents,
             removed: vec![ItemId::new(12)],
@@ -691,9 +773,9 @@ fn snapshot() -> Snapshot {
         plan_usage: plan_usage(),
         settings: settings(),
         last_seq: Some(Seq::new(41)),
-        accounts: vec![default_account(), work_account()],
-        other_plan_usage: vec![AccountPlanUsage {
-            account: work_account().id,
+        profiles: vec![default_profile(), work_profile()],
+        other_plan_usage: vec![ProfilePlanUsage {
+            profile: work_profile().id,
             usage: plan_usage(),
         }],
     }
@@ -710,7 +792,7 @@ fn requests() -> Vec<Request> {
             effort: Some(Effort::Medium),
             mode: Some(PermissionMode::Plan),
             prompt: Some(prompt()),
-            account: work_account().id,
+            profile: work_profile().id,
         }),
         Request::AgentPrompt(PromptParams {
             agent,
@@ -747,6 +829,7 @@ fn requests() -> Vec<Request> {
         Request::AgentInterrupt(AgentParams { agent }),
         Request::AgentStop(AgentParams { agent }),
         Request::AgentResume(AgentParams { agent }),
+        Request::AgentRestart(AgentParams { agent }),
         Request::AgentRemove(AgentParams { agent }),
         Request::AgentClose(AgentParams { agent }),
         Request::AgentHistory(HistoryParams {
@@ -767,6 +850,11 @@ fn requests() -> Vec<Request> {
             agent,
             mode: PermissionMode::BypassPermissions,
         }),
+        Request::AgentSetOption(SetOptionParams {
+            agent,
+            option: AgentOptionId::new("tone".to_owned()),
+            value: AgentOptionValue::Choice("dry".to_owned()),
+        }),
         Request::AgentRename(RenameParams {
             agent,
             title: "Login form".to_owned(),
@@ -778,20 +866,20 @@ fn requests() -> Vec<Request> {
         Request::AgentFork(PlaceParams {
             agent,
             folder: PathBuf::from("/work/app_fork"),
-            account: Some(AccountId::new(2)),
+            profile: Some(ProfileId::new(2)),
             memory: MemoryCopy::Copy,
         }),
         Request::AgentChangeFolder(PlaceParams {
             agent,
             folder: PathBuf::from("/work/app_moved"),
-            account: None,
+            profile: None,
             memory: MemoryCopy::Leave,
         }),
         Request::AgentConversation(ConversationParams {
             agent,
             to: Some(ConversationPlace {
                 folder: PathBuf::from("/work/app_moved"),
-                account: AccountId::new(2),
+                profile: ProfileId::new(2),
             }),
         }),
         Request::AgentExportStart(ExportStartParams {
@@ -811,7 +899,7 @@ fn requests() -> Vec<Request> {
         Request::SessionsImportStart(ImportStartParams {
             conversation: conversation(),
             action: TransferAction::Fork,
-            account: AccountId::new(2),
+            profile: ProfileId::new(2),
             folder: PathBuf::from("/srv/work/app"),
             memory: MemoryCopy::Copy,
         }),
@@ -866,6 +954,7 @@ fn requests() -> Vec<Request> {
             agent,
             path: PathBuf::from("src/login.rs"),
             ignored: IgnoredSearch::All,
+            origin: PathOrigin::Changed,
         }),
         Request::AgentListDir(ListDirParams {
             agent,
@@ -874,6 +963,10 @@ fn requests() -> Vec<Request> {
         Request::AgentFindFiles(FindFilesParams {
             agent,
             name: "login".to_owned(),
+        }),
+        Request::AgentLocateFiles(LocateFilesParams {
+            agent,
+            paths: vec![PathBuf::from("/srv/projects/shop/flake.nix")],
         }),
         Request::AgentSpeechHints(SpeechHintsParams { agent }),
         Request::AgentGitFile(GitFileParams {
@@ -904,10 +997,15 @@ fn requests() -> Vec<Request> {
             agent: Some(agent),
             terminal: TerminalId::new(2),
         }),
+        Request::TerminalDetach(TerminalParams {
+            agent: Some(agent),
+            terminal: TerminalId::new(2),
+        }),
         Request::TerminalInput(TerminalInputParams {
             agent: Some(agent),
             terminal: TerminalId::new(2),
             data: "ls\r".to_owned(),
+            answer: false,
         }),
         Request::TerminalResize(TerminalResizeParams {
             agent: Some(agent),
@@ -954,11 +1052,11 @@ fn requests() -> Vec<Request> {
         Request::SessionsList,
         Request::SessionsResume(SessionResumeParams {
             session: session_id(),
-            account: work_account().id,
+            profile: work_profile().id,
         }),
         Request::SessionsSearch(SessionSearchParams {
             search: SessionSearchId::new(4),
-            account: work_account().id,
+            profile: work_profile().id,
             query: "login form".to_owned(),
             scope: SearchScope::PromptsAndAnswers,
         }),
@@ -967,7 +1065,7 @@ fn requests() -> Vec<Request> {
             session: session_id(),
         }),
         Request::SessionsOlder(SessionsOlderParams {
-            account: work_account().id,
+            profile: work_profile().id,
             after: Some(SessionCursor {
                 last_activity: at(1_700_000_500_000),
                 id: session_id(),
@@ -977,26 +1075,48 @@ fn requests() -> Vec<Request> {
             path: PathBuf::from("/srv/projects"),
         }),
         Request::ClaudeDefaults(ClaudeDefaultsParams {
-            account: work_account().id,
+            profile: work_profile().id,
             folder: PathBuf::from("/srv/projects/shop"),
             model: Some("opus".to_owned()),
         }),
         Request::MachineLoad,
+        Request::MachineHarnesses,
+        Request::MachineUpdateHarness(HarnessParams {
+            harness: HarnessKind::ClaudeCode,
+        }),
         Request::MachineTerminalOpen(machine_terminal_open()),
         Request::MachineTerminals,
-        Request::AccountsList,
-        Request::AccountsAdd(AccountAddParams {
+        Request::ProfilesList,
+        Request::ProfilesAdd(ProfileAddParams {
             name: "Work".to_owned(),
             folder: None,
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         }),
-        Request::AccountsChange(AccountChangeParams {
-            account: work_account().id,
+        Request::ProfilesChange(ProfileChangeParams {
+            profile: work_profile().id,
             name: Some("Client work".to_owned()),
             credentials: None,
+            program: None,
         }),
-        Request::AccountsRemove(AccountParams {
-            account: work_account().id,
+        Request::ProfilesRemove(ProfileParams {
+            profile: work_profile().id,
+        }),
+        Request::ProfilesRefreshUsage(ProfileParams {
+            profile: work_profile().id,
+        }),
+        Request::ProfilesResetSpend(ProfileParams {
+            profile: work_profile().id,
+        }),
+        Request::ProfilesModels(ProfileParams {
+            profile: ProfileId::new(2),
+        }),
+        Request::ProfilesSignIn(ProfileParams {
+            profile: work_profile().id,
+        }),
+        Request::ProfilesSignInCancel(ProfileParams {
+            profile: work_profile().id,
         }),
         Request::TasksList,
         Request::TasksSave(TaskSaveParams {
@@ -1028,7 +1148,7 @@ fn task_spec() -> TaskSpec {
         effort: Some(Effort::High),
         mode: Some(PermissionMode::AcceptEdits),
         runs_in: RunsIn::NewAgent {
-            account: work_account().id,
+            profile: work_profile().id,
             folder: PathBuf::from("/srv/projects/shop"),
             if_last_run_works: LastRunWorks::Skip,
             keep: KeepRuns::LastFive,
@@ -1181,16 +1301,54 @@ fn answers() -> Vec<Answer> {
         Answer::Approval(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         }),
         Answer::Approval(approval_answer()),
         Answer::Question {
             answers: question_answers(),
         },
+        Answer::Decline,
         Answer::Plan(plan_answer()),
     ]
 }
 
 /// A server of 64 cores where one agent builds and another waits, over two samples.
+/// The one harness, in each state its install and its update can be in.
+fn harnesses() -> Vec<MachineHarness> {
+    let installed = HarnessInstall::Installed {
+        version: HarnessVersion::new("9.9.9".to_owned()),
+    };
+    [
+        (installed.clone(), HarnessUpdate::NotRun),
+        (installed.clone(), HarnessUpdate::Running),
+        (installed.clone(), HarnessUpdate::Updated),
+        (
+            installed.clone(),
+            HarnessUpdate::Unchanged {
+                output: "Claude Code is up to date (9.9.9)".to_owned(),
+            },
+        ),
+        (
+            installed,
+            HarnessUpdate::Failed {
+                error: "claude update failed: no network".to_owned(),
+            },
+        ),
+        (
+            HarnessInstall::Unknown {
+                error: "cannot run claude: program not found".to_owned(),
+            },
+            HarnessUpdate::NotRun,
+        ),
+    ]
+    .map(|(install, update)| MachineHarness {
+        kind: HarnessKind::ClaudeCode,
+        install,
+        update,
+    })
+    .to_vec()
+}
+
 fn machine_load() -> MachineLoad {
     MachineLoad {
         taken_at: at(1_700_000_003_000),
@@ -1217,7 +1375,7 @@ fn machine_load() -> MachineLoad {
                     cpu: Cores::new(7.75),
                     memory_bytes: 6_000_000_000,
                 }],
-                claude: Some(ClaudeLoad {
+                harness: Some(HarnessLoad {
                     cpu: Cores::new(1.25),
                     memory_bytes: 9_000_000_000,
                     running_seconds: 19_200,
@@ -1230,7 +1388,7 @@ fn machine_load() -> MachineLoad {
                 memory_bytes: 400_000_000,
                 processes: 1,
                 heaviest: Vec::new(),
-                claude: None,
+                harness: None,
             },
         ],
         others: ResourceUse {
@@ -1280,7 +1438,7 @@ fn past_session() -> PastSession {
         last_activity: at(1_700_000_500_000),
         turns: 7,
         first_prompt: Some("The login form forgets the email after an error".to_owned()),
-        account: work_account().id,
+        profile: work_profile().id,
     }
 }
 
@@ -1288,7 +1446,7 @@ fn session_matches() -> Vec<SessionMatch> {
     vec![SessionMatch {
         session: past_session(),
         line: MatchedLine {
-            speaker: Speaker::Claude,
+            speaker: Speaker::Agent,
             before: "…the ".to_owned(),
             matched: "Login form".to_owned(),
             after: " keeps the email now…".to_owned(),
@@ -1322,11 +1480,11 @@ fn response_bodies() -> Vec<ResponseBody> {
             ancestors: Vec::new(),
         }),
         ResponseBody::Details {
-            details: details(),
+            details: Box::new(details()),
             last_seq: Some(Seq::new(41)),
         },
         ResponseBody::Details {
-            details: AgentDetails::default(),
+            details: Box::default(),
             last_seq: None,
         },
         ResponseBody::ContextUsage(context_usage()),
@@ -1334,6 +1492,20 @@ fn response_bodies() -> Vec<ResponseBody> {
             servers: mcp_servers(),
         },
         ResponseBody::McpSignIn(McpSignIn::NotNeeded),
+        ResponseBody::CodeSignIn {
+            url: "https://example.com/device".to_owned(),
+            code: "ABCD-1234".to_owned(),
+        },
+        ResponseBody::Models(HarnessModels {
+            models: vec![HarnessModel {
+                model: "model-large".to_owned(),
+                name: "Model Large".to_owned(),
+                efforts: vec![Effort::Low, Effort::Ultra],
+                default_effort: Some(Effort::Low),
+            }],
+            default_model: Some("model-large".to_owned()),
+            default_effort: None,
+        }),
         ResponseBody::McpSignIn(McpSignIn::InBrowser {
             url: "https://claude.example/connect".to_owned(),
         }),
@@ -1467,6 +1639,28 @@ fn response_bodies() -> Vec<ResponseBody> {
             }],
             cut_short: false,
         },
+        ResponseBody::FileLocations {
+            locations: vec![
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/flake.nix"),
+                    now: FileNow::Moved {
+                        to: PathBuf::from("/srv/projects/shop/nix/flake.nix"),
+                    },
+                },
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/src/login.rs"),
+                    now: FileNow::Here,
+                },
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/mod.rs"),
+                    now: FileNow::Several,
+                },
+                FileLocation {
+                    path: PathBuf::from("/srv/projects/shop/old.rs"),
+                    now: FileNow::Gone,
+                },
+            ],
+        },
         ResponseBody::FileNotFound {
             ignored: IgnoredSearched::CutShort {
                 files: 2_100_000,
@@ -1540,7 +1734,7 @@ fn response_bodies() -> Vec<ResponseBody> {
         ResponseBody::Sessions {
             sessions: vec![past_session()],
             totals: Some(vec![SessionCount {
-                account: work_account().id,
+                profile: work_profile().id,
                 sessions: 540,
             }]),
         },
@@ -1552,23 +1746,29 @@ fn response_bodies() -> Vec<ResponseBody> {
             outcome: SearchOutcome::TimeLimit { seconds: 20 },
         }),
         ResponseBody::MachineLoad(machine_load()),
+        ResponseBody::Harnesses {
+            harnesses: harnesses(),
+        },
         ResponseBody::ClaudeDefaults(ClaudeDefaults {
             model: Some("claude-opus-5-5".to_owned()),
             effort: Some(Effort::High),
         }),
-        ResponseBody::Accounts {
-            accounts: vec![
-                AccountState {
-                    account: default_account(),
+        ResponseBody::Profiles {
+            profiles: vec![
+                ProfileState {
+                    profile: default_profile(),
                     sign_in: SignIn::SignedIn,
                     sign_in_command: "claude".to_owned(),
+                    console_sign_in_command: None,
+                    login: None,
+                    spend: None,
                     route: ClaudeRoute::Anthropic,
                 },
-                work_account_state(),
+                work_profile_state(),
             ],
             environment_credentials: EnvironmentCredentials::Set,
         },
-        ResponseBody::Account(work_account_state()),
+        ResponseBody::Profile(work_profile_state()),
         ResponseBody::Tasks { tasks: tasks() },
         ResponseBody::Task(Box::new(tasks().remove(0))),
         ResponseBody::TaskImages {
@@ -1617,12 +1817,20 @@ fn events() -> Vec<Event> {
         },
         Event::PlanUsageChanged(plan_usage()),
         Event::SettingsChanged(settings()),
-        Event::AccountPlanUsageChanged(AccountPlanUsage {
-            account: work_account().id,
+        Event::ProfilePlanUsageChanged(ProfilePlanUsage {
+            profile: work_profile().id,
             usage: plan_usage(),
         }),
-        Event::AccountsChanged {
-            accounts: vec![default_account(), work_account()],
+        Event::ProfileSignInEnded {
+            profile: work_profile().id,
+            error: Some("The code expired".to_owned()),
+        },
+        Event::ProfileSpendChanged {
+            profile: work_profile().id,
+            spend: work_spend(),
+        },
+        Event::ProfilesChanged {
+            profiles: vec![default_profile(), work_profile()],
         },
         Event::ClaudeCommandChanged {
             command: Some("direnv exec . claude".to_owned()),
@@ -1637,11 +1845,13 @@ fn client_messages() -> Vec<ClientMessage> {
             protocol_version: PROTOCOL_VERSION,
             last_seq: None,
             heartbeat: false,
+            attached_output_only: false,
         },
         ClientMessage::Hello {
             protocol_version: PROTOCOL_VERSION,
             last_seq: Some(Seq::new(41)),
             heartbeat: true,
+            attached_output_only: true,
         },
     ];
     let mut requests = requests();
@@ -1673,7 +1883,12 @@ fn server_messages() -> Vec<ServerMessage> {
             agent_tools: true,
             agent_session: Some(AgentId::new(3)),
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
+            harnesses: vec![HarnessInfo {
+                kind: HarnessKind::ClaudeCode,
+                capabilities: Capability::VARIANTS.to_vec(),
+            }],
         },
         ServerMessage::Welcome {
             protocol_version: PROTOCOL_VERSION,
@@ -1684,7 +1899,9 @@ fn server_messages() -> Vec<ServerMessage> {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
+            harnesses: Vec::new(),
         },
         ServerMessage::Welcome {
             protocol_version: PROTOCOL_VERSION,
@@ -1695,7 +1912,9 @@ fn server_messages() -> Vec<ServerMessage> {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
+            harnesses: Vec::new(),
         },
         ServerMessage::Refused {
             reason: "the daemon speaks protocol 2".to_owned(),
@@ -1743,6 +1962,9 @@ fn server_messages() -> Vec<ServerMessage> {
         }));
     }
     messages.push(ServerMessage::TasksChanged { tasks: tasks() });
+    messages.push(ServerMessage::HarnessesChanged {
+        harnesses: harnesses(),
+    });
     messages.push(ServerMessage::SessionSearch(SessionSearchProgress {
         search: SessionSearchId::new(4),
         searched: 212,
@@ -1857,6 +2079,7 @@ fn method_names_are_pinned() {
             "agent.interrupt",
             "agent.stop",
             "agent.resume",
+            "agent.restart",
             "agent.remove",
             "agent.close",
             "agent.history",
@@ -1864,6 +2087,7 @@ fn method_names_are_pinned() {
             "agent.set_model",
             "agent.set_effort",
             "agent.set_mode",
+            "agent.set_option",
             "agent.rename",
             "agent.mark",
             "agent.fork",
@@ -1891,6 +2115,7 @@ fn method_names_are_pinned() {
             "agent.read_file",
             "agent.list_dir",
             "agent.find_files",
+            "agent.locate_files",
             "agent.speech_hints",
             "agent.git_file",
             "agent.git_blame",
@@ -1900,6 +2125,7 @@ fn method_names_are_pinned() {
             "agent.terminal_open",
             "agent.terminals",
             "terminal.attach",
+            "terminal.detach",
             "terminal.input",
             "terminal.resize",
             "terminal.close",
@@ -1919,12 +2145,19 @@ fn method_names_are_pinned() {
             "folders.list",
             "claude.defaults",
             "machine.load",
+            "machine.harnesses",
+            "machine.update_harness",
             "machine.terminal_open",
             "machine.terminals",
-            "accounts.list",
-            "accounts.add",
-            "accounts.change",
-            "accounts.remove",
+            "profiles.list",
+            "profiles.add",
+            "profiles.change",
+            "profiles.remove",
+            "profiles.refresh_usage",
+            "profiles.reset_spend",
+            "profiles.models",
+            "profiles.sign_in",
+            "profiles.sign_in_cancel",
             "tasks.list",
             "tasks.save",
             "tasks.remove",
@@ -1959,6 +2192,7 @@ fn message_and_body_tags_are_pinned() {
             "terminal",
             "move_progress",
             "tasks_changed",
+            "harnesses_changed",
             "session_search",
             "ping"
         ]
@@ -1995,6 +2229,8 @@ fn message_and_body_tags_are_pinned() {
             "context_usage",
             "mcp_servers",
             "mcp_sign_in",
+            "code_sign_in",
+            "models",
             "commands",
             "skills_reloaded",
             "plugins_reloaded",
@@ -2010,6 +2246,7 @@ fn message_and_body_tags_are_pinned() {
             "directory",
             "file_matches",
             "ignored_file_matches",
+            "file_locations",
             "file_not_found",
             "speech_hints",
             "git_file",
@@ -2020,9 +2257,10 @@ fn message_and_body_tags_are_pinned() {
             "sessions",
             "session_search_ended",
             "machine_load",
+            "harnesses",
             "claude_defaults",
-            "accounts",
-            "account",
+            "profiles",
+            "profile",
             "tasks",
             "task",
             "task_images",
@@ -2041,8 +2279,10 @@ fn message_and_body_tags_are_pinned() {
             "commands_changed",
             "plan_usage_changed",
             "settings_changed",
-            "account_plan_usage_changed",
-            "accounts_changed",
+            "profile_plan_usage_changed",
+            "profile_sign_in_ended",
+            "profile_spend_changed",
+            "profiles_changed",
             "claude_command_changed",
         ]
     );
@@ -2071,10 +2311,14 @@ fn message_and_body_tags_are_pinned() {
             "mcp_servers",
             "waiting_prompts",
             "scheduled_prompts",
+            "options",
             "subagents",
         ]
     );
-    assert_eq!(tags(&answers(), "type"), ["approval", "question", "plan"]);
+    assert_eq!(
+        tags(&answers(), "type"),
+        ["approval", "question", "decline", "plan"]
+    );
     assert_eq!(
         tags(
             &[
@@ -2122,9 +2366,66 @@ fn message_and_body_tags_are_pinned() {
 }
 
 #[test]
+fn an_agents_options_are_pinned() {
+    assert_eq!(
+        serde_json::to_value(options()).unwrap(),
+        json!([
+            {
+                "id": "llm",
+                "name": "Model",
+                "description": "What answers",
+                "category": "model",
+                "current": "small",
+                "choices": [
+                    {"value": "small", "name": "Small"},
+                    {"value": "large", "name": "Large", "description": "Slower", "group": "Cloud"},
+                ],
+            },
+            {"id": "web", "name": "Web search", "category": "other", "current": true},
+        ])
+    );
+}
+
+#[test]
 fn words_are_pinned() {
+    assert_eq!(words::<HarnessKind>(), ["claude_code", "codex", "acp"]);
+    assert_eq!(
+        words::<Capability>(),
+        [
+            "fork",
+            "change_folder",
+            "transfer",
+            "past_sessions",
+            "session_search",
+            "plan_mode",
+            "plan_usage",
+            "mcp_servers",
+            "mcp_toggle",
+            "mcp_sign_in",
+            "mcp_remove",
+            "reload_skills",
+            "reload_plugins",
+            "defaults",
+            "slash_commands",
+            "stop_task",
+            "cost",
+            "code_sign_in",
+            "model_list"
+        ]
+    );
+    assert_eq!(
+        words::<AgentOptionCategory>(),
+        [
+            "mode",
+            "model",
+            "model_config",
+            "speed",
+            "thought_level",
+            "other"
+        ]
+    );
     assert_eq!(words::<SearchScope>(), ["prompts", "prompts_and_answers"]);
-    assert_eq!(words::<Speaker>(), ["user", "claude"]);
+    assert_eq!(words::<Speaker>(), ["user", "agent"]);
     assert_eq!(
         words::<AgentStatus>(),
         ["working", "needs_you", "idle", "exited"]
@@ -2140,7 +2441,18 @@ fn words_are_pinned() {
             "bypassPermissions"
         ]
     );
-    assert_eq!(words::<Effort>(), ["low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(
+        words::<Effort>(),
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+        ]
+    );
     assert_eq!(
         words::<ImageMediaType>(),
         ["image/png", "image/jpeg", "image/gif", "image/webp"]
@@ -2186,6 +2498,7 @@ fn words_are_pinned() {
     );
     assert_eq!(words::<PromptDelivery>(), ["steer", "queue"]);
     assert_eq!(words::<IgnoredSearch>(), ["quick", "all", "longer"]);
+    assert_eq!(words::<PathOrigin>(), ["text", "changed"]);
     assert_eq!(words::<WaitingState>(), ["queued", "sent"]);
     assert_eq!(words::<SendTrigger>(), ["time", "limit_reset"]);
     assert_eq!(
@@ -2210,25 +2523,29 @@ fn words_are_pinned() {
             "agent_exited",
             "agent_running",
             "file_unreadable",
-            "claude_failed",
+            "harness_failed",
             "timeout",
             "unsupported",
-            "account_in_use",
+            "profile_in_use",
             "internal",
         ]
     );
     assert_eq!(words::<SignIn>(), ["signed_in", "not_signed_in", "unknown"]);
+    assert_eq!(words::<LoginKind>(), ["subscription", "console"]);
     assert_eq!(
         words::<ClaudeRoute>(),
         ["anthropic", "bedrock", "vertex", "foundry", "custom_server"]
     );
     assert_eq!(words::<CredentialSource>(), ["sign_in", "environment"]);
     assert_eq!(words::<EnvironmentCredentials>(), ["set", "unset"]);
-    assert_eq!(words::<EffortSource>(), ["chosen", "claude_code_default"]);
+    assert_eq!(words::<EffortSource>(), ["chosen", "harness_default"]);
     assert_eq!(words::<SignInWait>(), ["not_waiting", "waiting"]);
     assert_eq!(words::<Mark>(), ["unmarked", "to_handle", "to_handle_kept"]);
     assert_eq!(words::<SessionUse>(), ["own", "fork"]);
     assert_eq!(words::<Selection>(), ["single", "multiple"]);
+    assert_eq!(words::<Requirement>(), ["required", "optional"]);
+    assert_eq!(words::<FreeText>(), ["accepted", "refused"]);
+    assert_eq!(words::<Decline>(), ["unavailable", "offered", "declined"]);
     assert_eq!(
         words::<TurnOutcome>(),
         ["completed", "stopped", "failed", "not_signed_in"]
@@ -2284,13 +2601,14 @@ fn hello_is_one_exact_line() {
         protocol_version: 1,
         last_seq: Some(Seq::new(41)),
         heartbeat: true,
+        attached_output_only: true,
     };
 
     let json = serde_json::to_string(&hello).unwrap();
 
     assert_eq!(
         json,
-        r#"{"type":"hello","protocol_version":1,"last_seq":41,"heartbeat":true}"#
+        r#"{"type":"hello","protocol_version":1,"last_seq":41,"heartbeat":true,"attached_output_only":true}"#
     );
 }
 
@@ -2303,9 +2621,10 @@ fn a_ping_and_its_pong_are_one_exact_line_each() {
     assert_eq!(pong, r#"{"type":"pong"}"#);
 }
 
-/// A client that predates the heartbeat leaves the field out, so the daemon never pings it.
+/// A client that predates the heartbeat leaves the field out, so the daemon never pings it. One
+/// that predates `attached_output_only` gets every terminal's output.
 #[test]
-fn a_hello_without_heartbeat_reads_as_a_client_that_does_not_answer_pings() {
+fn a_hello_of_an_older_client_asks_for_no_ping_and_for_every_terminals_output() {
     let older = r#"{"type":"hello","protocol_version":19,"last_seq":41}"#;
 
     let read: ClientMessage = serde_json::from_str(older).unwrap();
@@ -2316,6 +2635,7 @@ fn a_hello_without_heartbeat_reads_as_a_client_that_does_not_answer_pings() {
             protocol_version: 19,
             last_seq: Some(Seq::new(41)),
             heartbeat: false,
+            attached_output_only: false,
         }
     );
 }
@@ -2551,6 +2871,7 @@ fn the_search_of_the_ignored_files_on_the_wire() {
         agent: AgentId::new(7),
         path: PathBuf::from("report.csv"),
         ignored: IgnoredSearch::Longer,
+        origin: PathOrigin::Text,
     });
 
     assert_wire(
@@ -2586,6 +2907,34 @@ fn the_search_of_the_ignored_files_on_the_wire() {
         serde_json::to_value(&asked).unwrap()["params"]["ignored"],
         json!("longer")
     );
+}
+
+#[test]
+fn a_read_file_of_a_changed_path_on_the_wire() {
+    let asked = Request::AgentReadFile(ReadFileParams {
+        agent: AgentId::new(7),
+        path: PathBuf::from("flake.nix"),
+        ignored: IgnoredSearch::Quick,
+        origin: PathOrigin::Changed,
+    });
+
+    assert_wire(
+        &asked,
+        json!({
+            "method": "agent.read_file",
+            "params": {"agent": 7, "path": "flake.nix", "ignored": "quick", "origin": "changed"},
+        }),
+    );
+}
+
+/// An app that predates the field sends no `origin`: its path is looked up by name.
+#[test]
+fn a_read_file_without_its_origin_comes_from_the_text() {
+    let params: ReadFileParams =
+        serde_json::from_value(json!({"agent": 7, "path": "flake.nix"})).unwrap();
+
+    assert_eq!(params.origin, PathOrigin::Text);
+    assert_eq!(params.ignored, IgnoredSearch::Quick);
 }
 
 #[test]
@@ -2885,7 +3234,7 @@ fn a_change_of_working_folder_on_the_wire() {
         request: Box::new(Request::AgentChangeFolder(PlaceParams {
             agent: agent(),
             folder: PathBuf::from("/work/app_moved"),
-            account: Some(AccountId::new(2)),
+            profile: Some(ProfileId::new(2)),
             memory: MemoryCopy::Copy,
         })),
     };
@@ -2900,7 +3249,7 @@ fn a_change_of_working_folder_on_the_wire() {
                 "params": {
                     "agent": 3,
                     "folder": "/work/app_moved",
-                    "account": 2,
+                    "profile": 2,
                     "memory": "copy",
                 },
             },
@@ -3386,9 +3735,9 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
             plan_usage: plan_usage(),
             settings: settings(),
             last_seq: None,
-            accounts: vec![work_account()],
-            other_plan_usage: vec![AccountPlanUsage {
-                account: work_account().id,
+            profiles: vec![work_profile()],
+            other_plan_usage: vec![ProfilePlanUsage {
+                profile: work_profile().id,
                 usage: PlanUsage::default(),
             }],
         }),
@@ -3396,7 +3745,9 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
         agent_tools: false,
         agent_session: None,
         claude_command: None,
+        home: Some(PathBuf::from("/home/sam")),
         daemon_id: daemon_id(),
+        harnesses: Vec::new(),
     };
 
     assert_wire(
@@ -3426,16 +3777,19 @@ fn a_welcome_with_a_snapshot_on_the_wire() {
                 },
                 "settings": {"hidden_mcp_servers": ["events"]},
                 "last_seq": null,
-                "accounts": [{
+                "profiles": [{
                     "id": 2,
                     "name": "Work",
                     "folder": "/home/sam/.claude-work",
                     "credentials": "environment",
+                    "harness": "claude_code",
                 }],
-                "other_plan_usage": [{"account": 2, "usage": {"windows": {}}}],
+                "other_plan_usage": [{"profile": 2, "usage": {"windows": {}}}],
             },
             "agent_tools": false,
+            "home": "/home/sam",
             "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "harnesses": [],
         }),
     );
 }
@@ -3451,7 +3805,12 @@ fn a_welcome_with_a_replay_on_the_wire() {
         agent_tools: true,
         agent_session: Some(AgentId::new(3)),
         claude_command: None,
+        home: None,
         daemon_id: daemon_id(),
+        harnesses: vec![HarnessInfo {
+            kind: HarnessKind::ClaudeCode,
+            capabilities: vec![Capability::Fork, Capability::Cost],
+        }],
     };
 
     assert_wire(
@@ -3466,15 +3825,16 @@ fn a_welcome_with_a_replay_on_the_wire() {
             "agent_tools": true,
             "agent_session": 3,
             "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "harnesses": [{"kind": "claude_code", "capabilities": ["fork", "cost"]}],
         }),
     );
 }
 
-/// A daemon that predates `replayed_through` does not say where its replay ends, nor whether its
-/// agents get the terminal tools.
+/// A daemon that predates `replayed_through` does not say where its replay ends, whether its agents
+/// get the terminal tools, or its home folder.
 #[test]
 fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
-    let older = r#"{"type":"welcome","protocol_version":1,"daemon_version":"0.1.0","daemon_commit":null,"catchup":{"type":"replay"},"daemon_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0"}"#;
+    let older = r#"{"type":"welcome","protocol_version":1,"daemon_version":"0.1.0","daemon_commit":null,"catchup":{"type":"replay"},"daemon_id":"0f1e2d3c4b5a69788796a5b4c3d2e1f0","harnesses":[]}"#;
 
     let read: ServerMessage = serde_json::from_str(older).unwrap();
 
@@ -3489,7 +3849,9 @@ fn a_welcome_without_the_end_of_its_replay_reads_as_none() {
             agent_tools: false,
             agent_session: None,
             claude_command: None,
+            home: None,
             daemon_id: daemon_id(),
+            harnesses: Vec::new(),
         }
     );
 }
@@ -3646,10 +4008,21 @@ fn a_machine_terminal_names_no_agent_on_the_wire() {
         agent: None,
         terminal: TerminalId::new(5),
     });
+    let detach = Request::TerminalDetach(TerminalParams {
+        agent: None,
+        terminal: TerminalId::new(5),
+    });
     let input = Request::TerminalInput(TerminalInputParams {
         agent: None,
         terminal: TerminalId::new(5),
         data: "ls\r".to_owned(),
+        answer: false,
+    });
+    let answer = Request::TerminalInput(TerminalInputParams {
+        agent: None,
+        terminal: TerminalId::new(5),
+        data: "\u{1b}[1;1R".to_owned(),
+        answer: true,
     });
     let update = TerminalUpdate {
         agent: None,
@@ -3662,8 +4035,19 @@ fn a_machine_terminal_names_no_agent_on_the_wire() {
         json!({"method": "terminal.attach", "params": {"terminal": 5}}),
     );
     assert_wire(
+        &detach,
+        json!({"method": "terminal.detach", "params": {"terminal": 5}}),
+    );
+    assert_wire(
         &input,
         json!({"method": "terminal.input", "params": {"terminal": 5, "data": "ls\r"}}),
+    );
+    assert_wire(
+        &answer,
+        json!({
+            "method": "terminal.input",
+            "params": {"terminal": 5, "data": "\u{1b}[1;1R", "answer": true},
+        }),
     );
     assert_wire(
         &update,
@@ -3721,6 +4105,64 @@ fn machine_load_requests_on_the_wire() {
 }
 
 #[test]
+fn harnesses_on_the_wire() {
+    let update = Request::MachineUpdateHarness(HarnessParams {
+        harness: HarnessKind::ClaudeCode,
+    });
+    let answer = ResponseBody::Harnesses {
+        harnesses: harnesses(),
+    };
+
+    assert_wire(
+        &update,
+        json!({"method": "machine.update_harness", "params": {"harness": "claude_code"}}),
+    );
+    let installed = json!({"state": "installed", "version": "9.9.9"});
+    assert_wire(
+        &answer,
+        json!({
+            "type": "harnesses",
+            "harnesses": [
+                {"kind": "claude_code", "install": installed, "update": {"state": "not_run"}},
+                {"kind": "claude_code", "install": installed, "update": {"state": "running"}},
+                {"kind": "claude_code", "install": installed, "update": {"state": "updated"}},
+                {
+                    "kind": "claude_code",
+                    "install": installed,
+                    "update": {"state": "unchanged", "output": "Claude Code is up to date (9.9.9)"},
+                },
+                {
+                    "kind": "claude_code",
+                    "install": installed,
+                    "update": {"state": "failed", "error": "claude update failed: no network"},
+                },
+                {
+                    "kind": "claude_code",
+                    "install": {"state": "unknown", "error": "cannot run claude: program not found"},
+                    "update": {"state": "not_run"},
+                },
+            ],
+        }),
+    );
+}
+
+#[test]
+fn only_an_idle_agent_without_background_tasks_can_restart() {
+    let mut agent = idle_summary();
+    agent.background_running = 0;
+    assert!(agent.can_restart());
+
+    agent.background_running = 1;
+    assert!(!agent.can_restart());
+
+    agent.background_running = 0;
+    for status in AgentStatus::VARIANTS {
+        agent.status = *status;
+        assert_eq!(agent.can_restart(), *status == AgentStatus::Idle);
+    }
+}
+
+#[test]
 fn a_machine_load_answer_on_the_wire() {
     let answer = ResponseBody::MachineLoad(machine_load());
 
@@ -3748,7 +4190,7 @@ fn a_machine_load_answer_on_the_wire() {
                         "cpu": 7.75,
                         "memory_bytes": 6_000_000_000_u64,
                     }],
-                    "claude": {"cpu": 1.25, "memory_bytes": 9_000_000_000_u64, "running_seconds": 19_200, "cpu_seconds": 2_340},
+                    "harness": {"cpu": 1.25, "memory_bytes": 9_000_000_000_u64, "running_seconds": 19_200, "cpu_seconds": 2_340},
                 },
                 {"agent": 4, "cpu": 0.0, "memory_bytes": 400_000_000, "processes": 1, "heaviest": []},
             ],
@@ -3821,7 +4263,7 @@ fn an_agent_update_on_the_wire() {
                 "pending_count": 1,
                 "model": "opus",
                 "effort": "high",
-                "effort_source": "claude_code_default",
+                "effort_source": "harness_default",
                 "mode": "acceptEdits",
                 "task_progress": {"done": 3, "total": 5},
                 "context_percent": 42,
@@ -3835,11 +4277,13 @@ fn an_agent_update_on_the_wire() {
                 "session": "0b7e1c2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d",
                 "session_use": "fork",
                 "position": 2048,
-                "account": 2,
+                "profile": 2,
+                "harness": "claude_code",
                 "sign_in_wait": "waiting",
                 "background_running": 2,
                 "mark": "to_handle",
-                "claude_code_version": "9.9.9",
+                "harness_version": "9.9.9",
+                "fork_support": "unsupported",
                 "next_scheduled_at": 1_700_010_060_000_u64,
                 "task": 2,
             },
@@ -3961,7 +4405,7 @@ fn a_subagents_update_on_the_wire() {
 #[test]
 fn the_details_answer_says_the_last_event_they_hold() {
     let body = ResponseBody::Details {
-        details: AgentDetails::default(),
+        details: Box::default(),
         last_seq: Some(Seq::new(41)),
     };
 
@@ -4005,13 +4449,13 @@ fn a_summary_logged_before_positions_reads_position_zero() {
 }
 
 #[test]
-fn a_summary_logged_before_accounts_reads_the_default_account() {
+fn a_summary_logged_before_profiles_reads_the_default_profile() {
     let mut logged = serde_json::to_value(summary()).unwrap();
-    logged.as_object_mut().unwrap().remove("account");
+    logged.as_object_mut().unwrap().remove("profile");
 
     let read: AgentSummary = serde_json::from_value(logged).unwrap();
 
-    assert_eq!(read.account, AccountId::DEFAULT);
+    assert_eq!(read.profile, ProfileId::DEFAULT);
 }
 
 /// An event log of an older daemon holds `waits_for_sign_in`, a `bool`, or nothing.
@@ -4034,6 +4478,22 @@ fn a_summary_logged_with_its_sign_in_wait_as_a_bool_keeps_it() {
     assert_eq!(read(None), SignInWait::NotWaiting);
 }
 
+/// The event logs, `agents.json` and `settings.json` of a daemon that predates harnesses hold no
+/// harness: their agents and profiles are Claude Code's.
+#[test]
+fn a_summary_and_a_profile_without_a_harness_are_claude_codes() {
+    let mut logged = serde_json::to_value(summary()).unwrap();
+    logged.as_object_mut().unwrap().remove("harness");
+    let profile =
+        r#"{"id":2,"name":"Work","folder":"/home/sam/.claude-work","credentials":"sign_in"}"#;
+
+    let summary: AgentSummary = serde_json::from_value(logged).unwrap();
+    let profile: Profile = serde_json::from_str(profile).unwrap();
+
+    assert_eq!(summary.harness, HarnessKind::ClaudeCode);
+    assert_eq!(profile.harness, HarnessKind::ClaudeCode);
+}
+
 /// An event log of an older daemon holds `effort_is_default`, a `bool`, or nothing.
 #[test]
 fn a_summary_saved_with_its_effort_source_as_a_bool_keeps_it() {
@@ -4049,7 +4509,7 @@ fn a_summary_saved_with_its_effort_source_as_a_bool_keeps_it() {
     };
 
     let high = Some(Effort::High);
-    assert_eq!(loaded(Some(true)), (high, EffortSource::ClaudeCodeDefault));
+    assert_eq!(loaded(Some(true)), (high, EffortSource::HarnessDefault));
     assert_eq!(loaded(Some(false)), (high, EffortSource::Chosen));
     assert_eq!(loaded(None), (high, EffortSource::Chosen));
 }
@@ -4067,18 +4527,43 @@ fn a_summary_from_a_daemon_without_activity_times_reads_none() {
     assert_eq!(read.turn_started_at, None);
 }
 
-/// Until its `claude` reports its version, an agent's summary leaves the field out, and a summary
+/// Until its harness reports its version, an agent's summary leaves the field out, and a summary
 /// from a daemon that predates it reads none.
 #[test]
-fn a_summary_without_a_claude_code_version_leaves_it_out() {
+fn a_summary_without_a_harness_version_leaves_it_out() {
     let sent = serde_json::to_value(idle_summary()).unwrap();
     let mut older = serde_json::to_value(summary()).unwrap();
-    older.as_object_mut().unwrap().remove("claude_code_version");
+    older.as_object_mut().unwrap().remove("harness_version");
 
     let read: AgentSummary = serde_json::from_value(older).unwrap();
 
-    assert!(sent.get("claude_code_version").is_none());
-    assert_eq!(read.claude_code_version, None);
+    assert!(sent.get("harness_version").is_none());
+    assert_eq!(read.harness_version, None);
+}
+
+/// Not known is no field, as from a daemon that predates it: a client then offers the fork.
+#[test]
+fn a_summary_says_whether_its_program_forks_only_once_known() {
+    let unknown = serde_json::to_value(idle_summary()).unwrap();
+    let read: AgentSummary = serde_json::from_value(unknown.clone()).unwrap();
+
+    assert_eq!(words::<ForkSupport>(), ["supported", "unsupported"]);
+    assert_eq!(unknown.get("fork_support"), None);
+    assert_eq!(read.fork_support, None);
+}
+
+/// An event log of an older daemon names the version and the default effort after Claude Code.
+#[test]
+fn a_summary_logged_under_claude_codes_names_reads_the_same() {
+    let mut logged = serde_json::to_value(summary()).unwrap();
+    let fields = logged.as_object_mut().unwrap();
+    let version = fields.remove("harness_version").unwrap();
+    fields.insert("claude_code_version".to_owned(), version);
+    fields.insert("effort_source".to_owned(), json!("claude_code_default"));
+
+    let read: AgentSummary = serde_json::from_value(logged).unwrap();
+
+    assert_eq!(read, summary());
 }
 
 #[test]
@@ -4154,6 +4639,7 @@ fn a_tool_call_on_the_wire() {
                         "type": "tool_call",
                         "tool": "Bash",
                         "summary": "cargo test",
+                        "kind": {"type": "command"},
                         "input": {"command": "cargo test", "description": "Run the tests"},
                         "status": "failed",
                         "output": "test result: FAILED. 3 passed; 1 failed",
@@ -4167,6 +4653,52 @@ fn a_tool_call_on_the_wire() {
 }
 
 #[test]
+fn what_a_tool_call_does_on_the_wire() {
+    let path = || PathBuf::from("/srv/work/app/src/login.rs");
+    let kinds = vec![
+        ToolKind::Command,
+        ToolKind::FileRead { path: path() },
+        ToolKind::FileEdit { path: path() },
+        ToolKind::Search,
+        ToolKind::Web,
+        ToolKind::Mcp(McpToolId {
+            server: "tracker".to_owned(),
+            tool: "list_issues".to_owned(),
+        }),
+        ToolKind::Subagent,
+        ToolKind::Skill,
+        ToolKind::Other,
+    ];
+
+    assert_wire(
+        &kinds,
+        json!([
+            {"type": "command"},
+            {"type": "file_read", "path": "/srv/work/app/src/login.rs"},
+            {"type": "file_edit", "path": "/srv/work/app/src/login.rs"},
+            {"type": "search"},
+            {"type": "web"},
+            {"type": "mcp", "server": "tracker", "tool": "list_issues"},
+            {"type": "subagent"},
+            {"type": "skill"},
+            {"type": "other"},
+        ]),
+    );
+}
+
+/// An event log saved before kinds existed holds calls without one.
+#[test]
+fn a_tool_call_logged_before_kinds_reads_without_one() {
+    let mut logged = serde_json::to_value(tool_call(ToolCallStatus::Done)).unwrap();
+    logged.as_object_mut().unwrap().remove("kind");
+
+    let read: ToolCall = serde_json::from_value(logged.clone()).unwrap();
+
+    assert_eq!(read.kind, None);
+    assert_eq!(serde_json::to_value(&read).unwrap(), logged);
+}
+
+#[test]
 fn an_approval_and_a_turn_end_on_the_wire() {
     let approval = ItemBody::Approval(Approval {
         pending: pending(),
@@ -4177,13 +4709,15 @@ fn an_approval_and_a_turn_end_on_the_wire() {
         reason: None,
         answer: AnswerState::Answered(approval_answer()),
         tool_call: Some(ItemId::new(16)),
+        always: Vec::new(),
+        allow_once: AllowOnce::Offered,
     });
     let turn_end = ItemBody::TurnEnd(TurnEnd {
         duration: Duration::from_millis(83_250),
         cost: CostUsd::new(0.42),
         usage: TokenUsage::default(),
         outcome: TurnOutcome::NotSignedIn,
-        error: Some("The account is not signed in".to_owned()),
+        error: Some("The profile is not signed in".to_owned()),
         ended_at: Some(at(1_700_000_090_000)),
     });
 
@@ -4216,7 +4750,7 @@ fn an_approval_and_a_turn_end_on_the_wire() {
             "cost": 0.42,
             "usage": {"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0},
             "outcome": "not_signed_in",
-            "error": "The account is not signed in",
+            "error": "The profile is not signed in",
             "ended_at": 1_700_000_090_000_u64,
         }),
     );
@@ -4286,6 +4820,59 @@ fn an_approval_saved_without_its_tool_call_still_loads() {
 
     assert_eq!(approval.tool_call, None);
     assert_eq!(approval.answer, AnswerState::Waiting);
+}
+
+/// Without the fields, as an older daemon wrote them: "once" is offered, and nothing proposed.
+#[test]
+fn an_approval_without_a_once_and_a_question_with_a_default() {
+    let approval = |allow_once| Approval {
+        pending: pending(),
+        tool: "Bash".to_owned(),
+        summary: "ls".to_owned(),
+        input: json!({"command": "ls"}),
+        edit: None,
+        reason: None,
+        answer: AnswerState::Waiting,
+        tool_call: None,
+        always: vec![always_choice()],
+        allow_once,
+    };
+    let offered = serde_json::to_value(approval(AllowOnce::Offered)).unwrap();
+    let unavailable = serde_json::to_value(approval(AllowOnce::Unavailable)).unwrap();
+    let plain = serde_json::to_value(asked_question()).unwrap();
+    let proposed = AskedQuestion {
+        default_answer: Some(QuestionAnswer {
+            selected: vec!["Postgres".to_owned()],
+            other: None,
+        }),
+        ..asked_question()
+    };
+    let written = serde_json::to_value(&proposed).unwrap();
+
+    assert_eq!(words::<AllowOnce>(), ["offered", "unavailable"]);
+    assert_eq!(offered.get("allow_once"), None);
+    assert_eq!(unavailable["allow_once"], json!("unavailable"));
+    assert_eq!(
+        serde_json::from_value::<Approval>(offered).unwrap(),
+        approval(AllowOnce::Offered)
+    );
+    assert_eq!(
+        serde_json::from_value::<Approval>(unavailable).unwrap(),
+        approval(AllowOnce::Unavailable)
+    );
+    assert_eq!(plain.get("default_answer"), None);
+    assert_eq!(
+        serde_json::from_value::<AskedQuestion>(plain).unwrap(),
+        asked_question()
+    );
+    assert_eq!(
+        written["default_answer"],
+        json!({"selected": ["Postgres"], "other": null})
+    );
+    assert_eq!(
+        serde_json::from_value::<AskedQuestion>(written).unwrap(),
+        proposed
+    );
 }
 
 #[test]
@@ -4441,10 +5028,10 @@ fn turn_ends_saved_without_their_outcome_still_load() {
         (TurnOutcome::Stopped, None)
     );
     assert_eq!(
-        saved(r#""error":"The account is not signed in","stopped":false,"not_signed_in":true"#),
+        saved(r#""error":"The profile is not signed in","stopped":false,"not_signed_in":true"#),
         (
             TurnOutcome::NotSignedIn,
-            error("The account is not signed in")
+            error("The profile is not signed in")
         )
     );
 }
@@ -4473,39 +5060,39 @@ fn fields_saved_as_bools_still_load() {
             .selection
     };
     let credentials = |uses: bool| {
-        let account = format!(
+        let profile = format!(
             r#"{{"id":2,"name":"Work","folder":"/home/sam/.claude-work","use_environment_api_key":{uses}}}"#
         );
-        serde_json::from_str::<Account>(&account).unwrap()
+        serde_json::from_str::<Profile>(&profile).unwrap()
     };
 
     assert_eq!(message(r#""queued":true"#), hello);
     assert_eq!(message(r#""delivery":"delivered""#), hello);
     assert_eq!(selection(true), Selection::Multiple);
     assert_eq!(selection(false), Selection::Single);
-    assert_eq!(credentials(true), work_account());
+    assert_eq!(credentials(true), work_profile());
     assert_eq!(credentials(false).credentials, CredentialSource::SignIn);
 }
 
-/// Older daemons write `environment_api_key` for an account that takes its credentials from the
+/// Older daemons write `environment_api_key` for a profile that takes its credentials from the
 /// daemon's environment, and for whether that environment holds them.
 #[test]
 fn the_older_words_for_the_environments_credentials_still_read() {
-    let account = r#"{"id":2,"name":"Work","folder":"/home/sam/.claude-work","credentials":"environment_api_key"}"#;
+    let profile = r#"{"id":2,"name":"Work","folder":"/home/sam/.claude-work","credentials":"environment_api_key"}"#;
     let answer = json!({
-        "type": "accounts",
-        "accounts": [],
+        "type": "profiles",
+        "profiles": [],
         "environment_api_key": "set",
     });
 
-    let account: Account = serde_json::from_str(account).unwrap();
+    let profile: Profile = serde_json::from_str(profile).unwrap();
     let answer: ResponseBody = serde_json::from_value(answer).unwrap();
 
-    assert_eq!(account, work_account());
+    assert_eq!(profile, work_profile());
     assert_eq!(
         answer,
-        ResponseBody::Accounts {
-            accounts: Vec::new(),
+        ResponseBody::Profiles {
+            profiles: Vec::new(),
             environment_credentials: EnvironmentCredentials::Set,
         }
     );
@@ -4623,6 +5210,7 @@ fn a_missing_optional_field_reads_as_none() {
             protocol_version: 1,
             last_seq: None,
             heartbeat: false,
+            attached_output_only: false,
         }
     );
 }
@@ -4639,6 +5227,7 @@ fn unknown_fields_are_ignored() {
             protocol_version: 1,
             last_seq: Some(Seq::new(2)),
             heartbeat: false,
+            attached_output_only: false,
         }
     );
 }
@@ -4689,81 +5278,105 @@ fn a_response_result_converts_to_a_result() {
 }
 
 #[test]
-fn account_requests_on_the_wire() {
-    let list = Request::AccountsList;
-    let add = Request::AccountsAdd(AccountAddParams {
+fn profile_requests_on_the_wire() {
+    let list = Request::ProfilesList;
+    let add = Request::ProfilesAdd(ProfileAddParams {
         name: "Work".to_owned(),
         folder: Some(PathBuf::from("/home/sam/.claude-work")),
         credentials: CredentialSource::Environment,
+        harness: HarnessKind::ClaudeCode,
+        program: None,
     });
-    let change = Request::AccountsChange(AccountChangeParams {
-        account: AccountId::new(2),
+    let change = Request::ProfilesChange(ProfileChangeParams {
+        profile: ProfileId::new(2),
         name: None,
         credentials: Some(CredentialSource::SignIn),
+        program: None,
     });
-    let remove = Request::AccountsRemove(AccountParams {
-        account: AccountId::new(2),
+    let remove = Request::ProfilesRemove(ProfileParams {
+        profile: ProfileId::new(2),
+    });
+    let refresh = Request::ProfilesRefreshUsage(ProfileParams {
+        profile: ProfileId::new(2),
+    });
+    let reset = Request::ProfilesResetSpend(ProfileParams {
+        profile: ProfileId::new(2),
     });
 
-    assert_wire(&list, json!({"method": "accounts.list"}));
+    assert_wire(&list, json!({"method": "profiles.list"}));
     assert_wire(
         &add,
-        json!({"method": "accounts.add", "params": {
+        json!({"method": "profiles.add", "params": {
             "name": "Work",
             "folder": "/home/sam/.claude-work",
             "credentials": "environment",
+            "harness": "claude_code",
         }}),
     );
     assert_wire(
         &change,
-        json!({"method": "accounts.change", "params": {
-            "account": 2,
+        json!({"method": "profiles.change", "params": {
+            "profile": 2,
             "name": null,
             "credentials": "sign_in",
         }}),
     );
     assert_wire(
         &remove,
-        json!({"method": "accounts.remove", "params": {"account": 2}}),
+        json!({"method": "profiles.remove", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &refresh,
+        json!({"method": "profiles.refresh_usage", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &reset,
+        json!({"method": "profiles.reset_spend", "params": {"profile": 2}}),
     );
 }
 
 #[test]
-fn an_account_added_with_only_a_name_takes_the_proposed_folder_and_no_api_key() {
+fn a_profile_added_with_only_a_name_takes_the_proposed_folder_and_no_api_key() {
     let added: Request =
-        serde_json::from_value(json!({"method": "accounts.add", "params": {"name": "Work"}}))
+        serde_json::from_value(json!({"method": "profiles.add", "params": {"name": "Work"}}))
             .unwrap();
 
     assert_eq!(
         added,
-        Request::AccountsAdd(AccountAddParams {
+        Request::ProfilesAdd(ProfileAddParams {
             name: "Work".to_owned(),
             folder: None,
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         })
     );
 }
 
 #[test]
-fn the_accounts_answer_on_the_wire() {
-    let body = ResponseBody::Accounts {
-        accounts: vec![work_account_state()],
+fn the_profiles_answer_on_the_wire() {
+    let body = ResponseBody::Profiles {
+        profiles: vec![work_profile_state()],
         environment_credentials: EnvironmentCredentials::Unset,
     };
 
     assert_wire(
         &body,
         json!({
-            "type": "accounts",
-            "accounts": [{
-                "account": {
+            "type": "profiles",
+            "profiles": [{
+                "profile": {
                     "id": 2,
                     "name": "Work",
                     "folder": "/home/sam/.claude-work",
                     "credentials": "environment",
+                    "harness": "claude_code",
                 },
                 "sign_in": "not_signed_in",
                 "sign_in_command": "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude",
+                "console_sign_in_command": "CLAUDE_CONFIG_DIR='/home/sam/.claude-work' claude --console",
+                "login": "console",
+                "spend": {"spent": 12.5, "since": 1_700_000_000_000_u64},
                 "route": "bedrock",
             }],
             "environment_credentials": "unset",
@@ -4771,56 +5384,184 @@ fn the_accounts_answer_on_the_wire() {
     );
 }
 
-/// An older daemon sends no route: its accounts read as on Anthropic's service.
+/// An older daemon sends no route and no Console command: its profiles read as on Anthropic's
+/// service, with the subscription's command alone.
 #[test]
-fn an_account_without_a_route_reads_as_anthropic() {
-    let state: AccountState = serde_json::from_value(json!({
-        "account": {"id": 0, "name": "Personal", "folder": "/home/sam/.claude", "credentials": "sign_in"},
+fn a_profile_without_a_route_reads_as_anthropic() {
+    let state: ProfileState = serde_json::from_value(json!({
+        "profile": {"id": 0, "name": "Personal", "folder": "/home/sam/.claude", "credentials": "sign_in"},
         "sign_in": "signed_in",
         "sign_in_command": "claude",
     }))
     .unwrap();
 
     assert_eq!(state.route, ClaudeRoute::Anthropic);
+    assert_eq!(state.console_sign_in_command, None);
+    assert_eq!(state.login, None);
+    assert_eq!(state.spend, None);
 }
 
 #[test]
-fn account_events_on_the_wire() {
-    let usage = Event::AccountPlanUsageChanged(AccountPlanUsage {
-        account: AccountId::new(2),
+fn profile_events_on_the_wire() {
+    let usage = Event::ProfilePlanUsageChanged(ProfilePlanUsage {
+        profile: ProfileId::new(2),
         usage: PlanUsage::default(),
     });
-    let accounts = Event::AccountsChanged {
-        accounts: vec![default_account()],
+    let profiles = Event::ProfilesChanged {
+        profiles: vec![default_profile()],
+    };
+    let spend = Event::ProfileSpendChanged {
+        profile: ProfileId::new(2),
+        spend: work_spend(),
     };
 
     assert_wire(
         &usage,
-        json!({"type": "account_plan_usage_changed", "account": 2, "usage": {"windows": {}}}),
+        json!({"type": "profile_plan_usage_changed", "profile": 2, "usage": {"windows": {}}}),
     );
     assert_wire(
-        &accounts,
-        json!({"type": "accounts_changed", "accounts": [{
+        &spend,
+        json!({"type": "profile_spend_changed", "profile": 2,
+               "spend": {"spent": 12.5, "since": 1_700_000_000_000_u64}}),
+    );
+    assert_wire(
+        &profiles,
+        json!({"type": "profiles_changed", "profiles": [{
             "id": 0,
             "name": "Personal",
             "folder": "/home/sam/.claude",
             "credentials": "sign_in",
+            "harness": "claude_code",
         }]}),
     );
 }
 
-/// An app that predates accounts reads the default account's usage from `plan_usage_changed`,
+#[test]
+fn a_sign_in_by_a_code_and_the_models_on_the_wire() {
+    let profile = work_profile().id;
+
+    assert_wire(
+        &Request::ProfilesSignIn(ProfileParams { profile }),
+        json!({"method": "profiles.sign_in", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &Request::ProfilesSignInCancel(ProfileParams { profile }),
+        json!({"method": "profiles.sign_in_cancel", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &Request::ProfilesModels(ProfileParams { profile }),
+        json!({"method": "profiles.models", "params": {"profile": 2}}),
+    );
+    assert_wire(
+        &ResponseBody::Models(HarnessModels {
+            models: vec![HarnessModel {
+                model: "model-small".to_owned(),
+                name: "Model Small".to_owned(),
+                efforts: Vec::new(),
+                default_effort: None,
+            }],
+            default_model: None,
+            default_effort: Some(Effort::High),
+        }),
+        json!({"type": "models", "default_effort": "high",
+            "models": [{"model": "model-small", "name": "Model Small", "efforts": []}]}),
+    );
+    assert_wire(
+        &ResponseBody::CodeSignIn {
+            url: "https://example.com/device".to_owned(),
+            code: "ABCD-1234".to_owned(),
+        },
+        json!({"type": "code_sign_in", "url": "https://example.com/device", "code": "ABCD-1234"}),
+    );
+    assert_wire(
+        &Event::ProfileSignInEnded {
+            profile,
+            error: None,
+        },
+        json!({"type": "profile_sign_in_ended", "profile": 2}),
+    );
+    assert_wire(
+        &Event::ProfileSignInEnded {
+            profile,
+            error: Some("The code expired".to_owned()),
+        },
+        json!({"type": "profile_sign_in_ended", "profile": 2, "error": "The code expired"}),
+    );
+}
+
+/// An app that predates harnesses adds Claude Code profiles.
+#[test]
+fn a_profile_added_without_a_harness_is_claude_codes() {
+    let params: ProfileAddParams =
+        serde_json::from_value(json!({"name": "Work", "folder": null})).unwrap();
+
+    assert_eq!(params.harness, HarnessKind::ClaudeCode);
+}
+
+/// A profile of another harness says nothing of a program.
+#[test]
+fn an_acp_profile_carries_its_program() {
+    let saved = json!({"id": 3, "name": "Local", "folder": "/home/sam/.acp-local",
+        "credentials": "sign_in", "harness": "acp",
+        "program": {"command": "qwen --acp", "folder_variables": ["QWEN_HOME"]}});
+
+    let profile: Profile = serde_json::from_value(saved.clone()).unwrap();
+
+    assert_eq!(profile.program.as_ref().unwrap().command.program(), "qwen");
+    assert_eq!(serde_json::to_value(profile).unwrap(), saved);
+    let work = serde_json::to_value(work_profile()).unwrap();
+    assert!(work.get("program").is_none());
+    let read: Profile = serde_json::from_value(work).unwrap();
+    assert_eq!(read, work_profile());
+}
+
+/// The event logs and `tasks.json` of a daemon from before profiles call them accounts.
+#[test]
+fn what_an_older_daemon_saved_of_accounts_reads_as_profiles() {
+    fn read<T: DeserializeOwned>(saved: Value) -> T {
+        serde_json::from_value(saved).unwrap()
+    }
+    let mut logged = serde_json::to_value(summary()).unwrap();
+    let fields = logged.as_object_mut().unwrap();
+    let profile = fields.remove("profile").unwrap();
+    fields.insert("account".to_owned(), profile);
+    let personal = json!({"id": 0, "name": "Personal", "folder": "/home/sam/.claude", "credentials": "sign_in"});
+
+    let usage: Event = read(json!({"type": "account_plan_usage_changed", "account": 2,
+                            "usage": {"windows": {}}}));
+    let spend: Event = read(json!({"type": "account_spend_changed", "account": 2,
+                            "spend": {"spent": 12.5, "since": 1_700_000_000_000_u64}}));
+    let list: Event = read(json!({"type": "accounts_changed", "accounts": [personal]}));
+    let runs_in: RunsIn = read(json!({"kind": "new_agent", "account": 2, "folder": "/work/app"}));
+
+    assert_eq!(read::<AgentSummary>(logged), summary());
+    assert!(
+        matches!(usage, Event::ProfilePlanUsageChanged(usage) if usage.profile == work_profile().id)
+    );
+    assert!(
+        matches!(spend, Event::ProfileSpendChanged { profile, .. } if profile == work_profile().id)
+    );
+    assert_eq!(
+        list,
+        Event::ProfilesChanged {
+            profiles: vec![default_profile()]
+        }
+    );
+    assert!(matches!(runs_in, RunsIn::NewAgent { profile, .. } if profile == work_profile().id));
+}
+
+/// An app that predates profiles reads the default profile's usage from `plan_usage_changed`,
 /// whose shape stays the same.
 #[test]
-fn the_default_accounts_plan_usage_keeps_its_event() {
+fn the_default_profiles_plan_usage_keeps_its_event() {
     let event = Event::PlanUsageChanged(PlanUsage::default());
 
     assert_wire(&event, json!({"type": "plan_usage_changed", "windows": {}}));
 }
 
-/// What a client or a daemon that predates accounts sends still reads, as the default account.
+/// What a client or a daemon that predates profiles sends still reads, as the default profile.
 #[test]
-fn messages_without_accounts_read_as_the_default_account() {
+fn messages_without_profiles_read_as_the_default_profile() {
     let start: Request = serde_json::from_value(json!({
         "method": "agent.start",
         "params": {"folder": "/srv/projects/shop", "title": null, "model": null,
@@ -4851,13 +5592,13 @@ fn messages_without_accounts_read_as_the_default_account() {
     let Request::AgentStart(start) = start else {
         panic!("not a start: {start:?}");
     };
-    assert_eq!(start.account, AccountId::DEFAULT);
+    assert_eq!(start.profile, ProfileId::DEFAULT);
     let Request::SessionsResume(resume) = resume else {
         panic!("not a resume: {resume:?}");
     };
-    assert_eq!(resume.account, AccountId::DEFAULT);
-    assert_eq!(session.account, AccountId::DEFAULT);
-    assert!(snapshot.accounts.is_empty());
+    assert_eq!(resume.profile, ProfileId::DEFAULT);
+    assert_eq!(session.profile, ProfileId::DEFAULT);
+    assert!(snapshot.profiles.is_empty());
     assert!(snapshot.other_plan_usage.is_empty());
 }
 
@@ -5078,7 +5819,7 @@ fn a_page_with_the_subagent_calls_its_items_run_under() {
 
 fn conversation() -> Conversation {
     Conversation {
-        session: ClaudeSessionId::new("11111111-2222-3333-4444-555555555555".to_owned()),
+        session: SessionId::new("11111111-2222-3333-4444-555555555555".to_owned()),
         title: "Login form".to_owned(),
         model: Some("opus".to_owned()),
         effort: None,
@@ -5097,6 +5838,7 @@ fn conversation() -> Conversation {
                 bytes: 12,
             },
         ],
+        harness: HarnessKind::ClaudeCode,
     }
 }
 
@@ -5114,6 +5856,7 @@ fn an_export_on_the_wire() {
             "transfer": 7,
             "conversation": {
                 "session": "11111111-2222-3333-4444-555555555555",
+                "harness": "claude_code",
                 "title": "Login form",
                 "model": "opus",
                 "effort": null,
@@ -5129,6 +5872,27 @@ fn an_export_on_the_wire() {
     );
 }
 
+/// An older daemon names no program: it moves the conversations of Claude Code alone.
+#[test]
+fn a_conversation_names_its_program() {
+    let codex = Conversation {
+        harness: HarnessKind::Codex,
+        ..conversation()
+    };
+    let mut written = serde_json::to_value(&codex).unwrap();
+
+    assert_eq!(written["harness"], json!("codex"));
+    assert_eq!(
+        serde_json::from_value::<Conversation>(written.clone()).unwrap(),
+        codex
+    );
+    written.as_object_mut().unwrap().remove("harness");
+    assert_eq!(
+        serde_json::from_value::<Conversation>(written).unwrap(),
+        conversation()
+    );
+}
+
 #[test]
 fn the_requests_of_a_transfer_on_the_wire() {
     let written = |request: Request| serde_json::to_value(request).unwrap();
@@ -5137,7 +5901,7 @@ fn the_requests_of_a_transfer_on_the_wire() {
         written(Request::AgentFork(PlaceParams {
             agent: agent(),
             folder: PathBuf::from("/work/app_fork"),
-            account: None,
+            profile: None,
             memory: MemoryCopy::Leave,
         })),
         json!({
@@ -5150,12 +5914,12 @@ fn the_requests_of_a_transfer_on_the_wire() {
             agent: agent(),
             to: Some(ConversationPlace {
                 folder: PathBuf::from("/work/app_moved"),
-                account: AccountId::new(2),
+                profile: ProfileId::new(2),
             }),
         })),
         json!({
             "method": "agent.conversation",
-            "params": {"agent": 3, "to": {"folder": "/work/app_moved", "account": 2}},
+            "params": {"agent": 3, "to": {"folder": "/work/app_moved", "profile": 2}},
         }),
     );
     assert_eq!(
@@ -5194,7 +5958,7 @@ fn the_requests_of_a_transfer_on_the_wire() {
         written(Request::SessionsImportStart(ImportStartParams {
             conversation: conversation(),
             action: TransferAction::Fork,
-            account: AccountId::new(2),
+            profile: ProfileId::new(2),
             folder: PathBuf::from("/srv/work/app"),
             memory: MemoryCopy::Copy,
         })),
@@ -5203,6 +5967,7 @@ fn the_requests_of_a_transfer_on_the_wire() {
             "params": {
                 "conversation": {
                     "session": "11111111-2222-3333-4444-555555555555",
+                    "harness": "claude_code",
                     "title": "Login form",
                     "model": "opus",
                     "effort": null,
@@ -5215,7 +5980,7 @@ fn the_requests_of_a_transfer_on_the_wire() {
                     ],
                 },
                 "action": "fork",
-                "account": 2,
+                "profile": 2,
                 "folder": "/srv/work/app",
                 "memory": "copy",
             },
@@ -5282,7 +6047,9 @@ fn the_claude_command_on_the_wire() {
         agent_tools: false,
         agent_session: None,
         claude_command: Some("direnv exec . claude".to_owned()),
+        home: None,
         daemon_id: daemon_id(),
+        harnesses: Vec::new(),
     };
 
     assert_wire(
@@ -5308,6 +6075,7 @@ fn the_claude_command_on_the_wire() {
             "agent_tools": false,
             "claude_command": "direnv exec . claude",
             "daemon_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+            "harnesses": [],
         }),
     );
 }
@@ -5358,7 +6126,7 @@ fn a_move_progress_on_the_wire() {
 #[test]
 fn the_claude_defaults_request_and_its_answer_on_the_wire() {
     let asked = Request::ClaudeDefaults(ClaudeDefaultsParams {
-        account: AccountId::new(2),
+        profile: ProfileId::new(2),
         folder: PathBuf::from("/srv/projects/shop"),
         model: None,
     });
@@ -5374,7 +6142,7 @@ fn the_claude_defaults_request_and_its_answer_on_the_wire() {
     assert_wire(
         &asked,
         json!({"method": "claude.defaults", "params": {
-            "account": 2,
+            "profile": 2,
             "folder": "/srv/projects/shop",
             "model": null,
         }}),
@@ -5414,7 +6182,7 @@ fn a_task_and_its_requests_on_the_wire() {
                 "mode": "acceptEdits",
                 "runs_in": {
                     "kind": "new_agent",
-                    "account": 2,
+                    "profile": 2,
                     "folder": "/srv/projects/shop",
                     "if_last_run_works": "skip",
                     "keep": "last_five",
@@ -5550,14 +6318,14 @@ fn a_tasks_images_travel_apart_from_the_task_list() {
 #[test]
 fn a_page_of_older_sessions_without_a_cursor_leaves_it_out() {
     let after = Request::SessionsOlder(SessionsOlderParams {
-        account: work_account().id,
+        profile: work_profile().id,
         after: Some(SessionCursor {
             last_activity: at(1_700_000_500_000),
             id: session_id(),
         }),
     });
     let from_newest = Request::SessionsOlder(SessionsOlderParams {
-        account: work_account().id,
+        profile: work_profile().id,
         after: None,
     });
 
@@ -5566,7 +6334,7 @@ fn a_page_of_older_sessions_without_a_cursor_leaves_it_out() {
         json!({
             "method": "sessions.older",
             "params": {
-                "account": 2,
+                "profile": 2,
                 "after": {
                     "last_activity": 1_700_000_500_000_u64,
                     "id": "0b7e1c2a-3d4f-4a5b-8c6d-7e8f9a0b1c2d",
@@ -5576,6 +6344,119 @@ fn a_page_of_older_sessions_without_a_cursor_leaves_it_out() {
     );
     assert_wire(
         &from_newest,
-        json!({"method": "sessions.older", "params": {"account": 2}}),
+        json!({"method": "sessions.older", "params": {"profile": 2}}),
     );
+}
+
+#[test]
+fn file_locations_on_the_wire() {
+    let asked = Request::AgentLocateFiles(LocateFilesParams {
+        agent: AgentId::new(7),
+        paths: vec![PathBuf::from("/srv/projects/shop/flake.nix")],
+    });
+    let answer = ResponseBody::FileLocations {
+        locations: vec![
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/flake.nix"),
+                now: FileNow::Moved {
+                    to: PathBuf::from("/srv/projects/shop/nix/flake.nix"),
+                },
+            },
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/src/login.rs"),
+                now: FileNow::Here,
+            },
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/mod.rs"),
+                now: FileNow::Several,
+            },
+            FileLocation {
+                path: PathBuf::from("/srv/projects/shop/old.rs"),
+                now: FileNow::Gone,
+            },
+        ],
+    };
+
+    assert_eq!(
+        serde_json::to_value(&asked).unwrap(),
+        json!({
+            "method": "agent.locate_files",
+            "params": {"agent": 7, "paths": ["/srv/projects/shop/flake.nix"]},
+        })
+    );
+    assert_wire(
+        &answer,
+        json!({
+            "type": "file_locations",
+            "locations": [
+                {
+                    "path": "/srv/projects/shop/flake.nix",
+                    "now": {"state": "moved", "to": "/srv/projects/shop/nix/flake.nix"},
+                },
+                {"path": "/srv/projects/shop/src/login.rs", "now": {"state": "here"}},
+                {"path": "/srv/projects/shop/mod.rs", "now": {"state": "several"}},
+                {"path": "/srv/projects/shop/old.rs", "now": {"state": "gone"}},
+            ],
+        }),
+    );
+}
+
+/// An app without them asks for every answer, and shows a refusal as a withdrawal.
+#[test]
+fn a_question_says_what_it_does_not_need_only_when_it_has_some() {
+    let question = |requirement, free_text, decline| Question {
+        pending: pending(),
+        questions: vec![AskedQuestion {
+            header: "City".to_owned(),
+            text: "Which city?".to_owned(),
+            options: Vec::new(),
+            selection: Selection::Single,
+            requirement,
+            free_text,
+            default_answer: None,
+        }],
+        answer: AnswerState::Cancelled,
+        decline,
+    };
+
+    assert_wire(
+        &question(
+            Requirement::Required,
+            FreeText::Accepted,
+            Decline::Unavailable,
+        ),
+        json!({
+            "pending": "toolu_01",
+            "questions": [{"header": "City", "text": "Which city?", "options": [],
+                "selection": "single"}],
+            "answer": {"state": "cancelled"},
+        }),
+    );
+    assert_wire(
+        &question(Requirement::Optional, FreeText::Refused, Decline::Declined),
+        json!({
+            "pending": "toolu_01",
+            "questions": [{"header": "City", "text": "Which city?", "options": [],
+                "selection": "single", "requirement": "optional", "free_text": "refused"}],
+            "answer": {"state": "cancelled"},
+            "decline": "declined",
+        }),
+    );
+    assert_wire(&Answer::Decline, json!({"type": "decline"}));
+}
+
+#[test]
+fn an_approval_names_its_ways_to_always_allow_only_when_it_has_some() {
+    let answer = |always| ApprovalAnswer {
+        decision: ApprovalDecision::Allow,
+        message: None,
+        always,
+    };
+
+    assert_wire(&answer(None), json!({"decision": "allow", "message": null}));
+    assert_wire(
+        &answer(Some(always_choice().id)),
+        json!({"decision": "allow", "message": null, "always": "0"}),
+    );
+    assert_wire(&always_choice(), json!({"id": "0", "name": "Always allow"}));
 }

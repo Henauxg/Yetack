@@ -210,6 +210,7 @@ mod tests {
 
     fn answer_details(state: &mut AppState, details: AgentDetails, last_seq: u64) {
         let last_seq = Some(Seq::new(last_seq));
+        let details = Box::new(details);
         answer(state, Ok(ResponseBody::Details { details, last_seq }));
     }
 
@@ -333,7 +334,7 @@ mod tests {
             plan_usage: PlanUsage::default(),
             settings: Settings::default(),
             last_seq: Some(Seq::new(40)),
-            accounts: Vec::new(),
+            profiles: Vec::new(),
             other_plan_usage: Vec::new(),
         };
 

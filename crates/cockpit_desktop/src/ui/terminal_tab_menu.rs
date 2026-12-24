@@ -1,7 +1,8 @@
 //! The menu a right-click on a terminal's tab opens at the pointer, under the terminal's id: let
 //! the agent read the terminal or stop it, rename the tab, copy the id, pin or unpin the tab, move
-//! the terminal to the other dock, or close it.
+//! the terminal to the other dock, or close it or a group of tabs around it.
 
+use cockpit_app::state::tab_groups::TabGroup;
 use cockpit_app::state::terminal_tab_menu::{self, TerminalTabItem, TerminalTabTarget};
 use dioxus::prelude::*;
 
@@ -27,17 +28,22 @@ pub fn TerminalTabMenu() -> Element {
         menu.y
     );
     let rows: Vec<FlatRow> = menu
-        .items
+        .rows
         .iter()
         .enumerate()
-        .map(|(index, item)| FlatRow {
-            label: item.label().into(),
-            key: item.key(),
-            enabled: true,
-            title: item.title().to_owned(),
-            // The sharing row stands apart from the tab's own rows, and Close from them all.
-            divided: index > 0 && matches!(item, TerminalTabItem::Rename | TerminalTabItem::Close),
-            danger: *item == TerminalTabItem::Close,
+        .map(|(index, row)| FlatRow {
+            label: row.item.label().into(),
+            key: row.item.key(),
+            enabled: row.enabled,
+            title: row.title().to_owned(),
+            // The sharing row stands apart from the tab's own rows, and the closing ones from them
+            // all.
+            divided: index > 0
+                && matches!(
+                    row.item,
+                    TerminalTabItem::Rename | TerminalTabItem::Close(TabGroup::This)
+                ),
+            danger: row.ends_shells,
         })
         .collect();
     rsx! {
@@ -56,8 +62,8 @@ pub fn TerminalTabMenu() -> Element {
                     on_pick: {
                         let menu = menu.clone();
                         move |index: usize| {
-                            if let Some(item) = menu.items.get(index) {
-                                run(cockpit, &menu, *item);
+                            if let Some(row) = menu.rows.get(index) {
+                                run(cockpit, &menu, row.item);
                             }
                         }
                     },

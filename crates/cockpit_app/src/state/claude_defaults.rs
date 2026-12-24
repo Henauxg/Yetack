@@ -2,8 +2,8 @@
 //! to: "Default is High for Opus". The daemon asks a short-lived `claude` (`claude.defaults`), and
 //! the app keeps each answer until it may have changed.
 //!
-//! The answer depends on the account, the folder (its project settings) and the model. The page
-//! asks when it opens, when its machine, account or model changes, when a folder or a project is
+//! The answer depends on the profile, the folder (its project settings) and the model. The page
+//! asks when it opens, when its machine, profile or model changes, when a folder or a project is
 //! picked, and when the model menu opens, each time for the folder its field names then. Typing in
 //! the field asks nothing.
 
@@ -11,13 +11,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AccountId, AccountState, ClaudeDefaults, ClaudeDefaultsParams, Effort, Request,
+    ClaudeDefaults, ClaudeDefaultsParams, Effort, HarnessKind, ProfileId, ProfileState, Request,
 };
 
-use super::accounts;
 use super::app_state::{AppState, MachineState};
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
+use super::model_menu::{Listing, ModelMenu};
+use super::product::Product;
+use super::profiles;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::{FormMenu, NewAgentForm};
 use crate::format;
@@ -26,7 +28,7 @@ use crate::machine::MachineId;
 /// What one `claude.defaults` asks about, on one machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DefaultsKey {
-    pub account: AccountId,
+    pub profile: ProfileId,
     pub folder: PathBuf,
     /// `None` for Claude Code's default model.
     pub model: Option<String>,
@@ -46,7 +48,7 @@ enum Kept {
 }
 
 /// A machine's answers to `claude.defaults`, kept until they may have changed: a new connection,
-/// another Claude command, or an account that signs in or out.
+/// another Claude command, or a profile that signs in or out.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct KnownDefaults {
     answers: HashMap<DefaultsKey, Kept>,
@@ -60,11 +62,11 @@ impl KnownDefaults {
         self.answers.clear();
     }
 
-    /// The daemon says `now` of an account it said `before` of. An account that signed in or out
+    /// The daemon says `now` of a profile it said `before` of. A profile that signed in or out
     /// may have another default model.
-    pub(super) fn account_seen(&mut self, before: Option<&AccountState>, now: &AccountState) {
+    pub(super) fn profile_seen(&mut self, before: Option<&ProfileState>, now: &ProfileState) {
         if before.is_some_and(|before| before.sign_in != now.sign_in) {
-            self.answers.retain(|key, _| key.account != now.account.id);
+            self.answers.retain(|key, _| key.profile != now.profile.id);
         }
     }
 }
@@ -105,6 +107,66 @@ pub struct PageDefaults {
     pub model: Option<String>,
 }
 
+/// "Default is High for Opus", in the parts that the desktop draws apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffortNote {
+    pub before: &'static str,
+    pub level: &'static str,
+    pub after: String,
+}
+
+impl PageDefaults {
+    /// What the menu says beside its effort levels, once the page asked.
+    pub fn effort_note(&self) -> Option<EffortNote> {
+        let (level, after) = match &self.effort {
+            Lookup::Known(known) => {
+                let model = known.model.as_ref();
+                let after = model.map_or_else(String::new, |model| format!(" for {model}"));
+                (format::effort_label(known.effort), after)
+            }
+            Lookup::Asking => ("…", String::new()),
+            Lookup::Nothing => return None,
+        };
+        Some(EffortNote {
+            before: "Default is ",
+            level,
+            after,
+        })
+    }
+
+    /// Where `program`'s default model comes from, after the word "Default".
+    pub fn model_source(&self, program: Product) -> String {
+        match &self.model {
+            Some(name) => format!("{name}, from your settings"),
+            None => format!("from your {} settings", program.name()),
+        }
+    }
+
+    /// The effort the page shows for a form that chose `effort` or left it to the program.
+    pub fn shown_effort(&self, effort: Option<Effort>) -> Option<Effort> {
+        effort.or(match &self.effort {
+            Lookup::Known(known) => Some(known.effort),
+            Lookup::Asking | Lookup::Nothing => None,
+        })
+    }
+
+    /// Those a program tells with its models, for an agent on `model`.
+    pub fn of_menu(menu: &ModelMenu, model: Option<&str>) -> Self {
+        let effort = match (&menu.listing, menu.effort_without_choice(model)) {
+            (Listing::Asking, _) => Lookup::Asking,
+            (_, Some((effort, model))) => Lookup::Known(DefaultEffort {
+                effort,
+                model: Some(model),
+            }),
+            (_, None) => Lookup::Nothing,
+        };
+        Self {
+            effort,
+            model: menu.default_label(),
+        }
+    }
+}
+
 /// The page asks for the defaults of the folder its field names now.
 pub(super) fn take_folder(state: &mut AppState, drafts: &Drafts) {
     if let Some(form) = state.ui.pages.new_agent_mut() {
@@ -132,6 +194,9 @@ pub(super) fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         return Vec::new();
     };
     let machine = form.machine;
+    if form_harness(state, form) != HarnessKind::ClaudeCode {
+        return Vec::new();
+    }
     let mut keys = vec![key(state, form, form.model.clone())];
     if form.menu == Some(FormMenu::Model) && form.model.is_some() {
         keys.push(key(state, form, None));
@@ -153,7 +218,7 @@ pub(super) fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
         defaults.answers.insert(key.clone(), Kept::Asking(ask));
         requests.push(Outgoing {
             request: Request::ClaudeDefaults(ClaudeDefaultsParams {
-                account: key.account,
+                profile: key.profile,
                 folder: key.folder.clone(),
                 model: key.model.clone(),
             }),
@@ -192,8 +257,18 @@ pub(super) fn answered(
     }
 }
 
-/// What the page shows for `form`.
+fn form_harness(state: &AppState, form: &NewAgentForm) -> HarnessKind {
+    let profile = profiles::new_agent_profile(state, form);
+    profiles::harness(state, form.machine, profile)
+}
+
+/// What the page shows for `form`. Another program tells its defaults with its models.
 pub fn shown(state: &AppState, form: &NewAgentForm) -> PageDefaults {
+    if form_harness(state, form) != HarnessKind::ClaudeCode {
+        let profile = profiles::new_agent_profile(state, form);
+        let menu = ModelMenu::of(state, form.machine, profile);
+        return PageDefaults::of_menu(&menu, form.model.as_deref());
+    }
     let answers = state
         .machines
         .get(form.machine)
@@ -220,7 +295,7 @@ pub fn shown(state: &AppState, form: &NewAgentForm) -> PageDefaults {
 
 fn key(state: &AppState, form: &NewAgentForm, model: Option<String>) -> DefaultsKey {
     DefaultsKey {
-        account: accounts::new_agent_account(state, form),
+        profile: profiles::new_agent_profile(state, form),
         folder: form.defaults_folder.clone(),
         model,
     }
@@ -232,8 +307,8 @@ mod tests {
 
     use cockpit_client::RequestError;
     use cockpit_protocol::{
-        Account, AgentId, AgentStatus, Catchup, ClaudeRoute, CredentialSource,
-        EnvironmentCredentials, ErrorBody, ErrorCode, ResponseBody, SignIn,
+        AgentId, AgentStatus, Catchup, ClaudeRoute, CredentialSource, EnvironmentCredentials,
+        ErrorBody, ErrorCode, HarnessKind, Profile, ResponseBody, SignIn,
     };
 
     use super::*;
@@ -247,6 +322,64 @@ mod tests {
         ConnectionState, actions, apply_response, apply_update, claude_command, folder_field,
         needed_requests as all_needed,
     };
+
+    /// The daemon tells Claude Code's defaults apart from its models: a task's page asks for none.
+    #[test]
+    fn claude_codes_models_tell_no_defaults() {
+        let menu = ModelMenu::of(&state_with(Vec::new()), MACHINE, ProfileId::DEFAULT);
+
+        for model in [None, Some("opus")] {
+            let defaults = PageDefaults::of_menu(&menu, model);
+
+            assert_eq!(defaults.effort, Lookup::Nothing);
+            assert_eq!(defaults.model, None);
+        }
+    }
+
+    #[test]
+    fn the_menu_says_what_the_default_effort_and_model_are() {
+        let note = |effort: Lookup<DefaultEffort>| {
+            let defaults = PageDefaults {
+                effort,
+                model: None,
+            };
+            let note = defaults.effort_note()?;
+            Some(format!("{}{}{}", note.before, note.level, note.after))
+        };
+        let known = |model: Option<&str>| {
+            Lookup::Known(DefaultEffort {
+                effort: Effort::High,
+                model: model.map(str::to_owned),
+            })
+        };
+        let named = PageDefaults {
+            effort: known(None),
+            model: Some("Opus".to_owned()),
+        };
+        let unnamed = PageDefaults {
+            effort: Lookup::Asking,
+            model: None,
+        };
+
+        assert_eq!(
+            note(known(Some("Opus"))).as_deref(),
+            Some("Default is High for Opus")
+        );
+        assert_eq!(note(known(None)).as_deref(), Some("Default is High"));
+        assert_eq!(note(Lookup::Asking).as_deref(), Some("Default is …"));
+        assert_eq!(note(Lookup::Nothing), None);
+        assert_eq!(
+            named.model_source(Product::Codex),
+            "Opus, from your settings"
+        );
+        assert_eq!(
+            unnamed.model_source(Product::ClaudeCode),
+            "from your Claude Code settings"
+        );
+        assert_eq!(named.shown_effort(None), Some(Effort::High));
+        assert_eq!(named.shown_effort(Some(Effort::Low)), Some(Effort::Low));
+        assert_eq!(unnamed.shown_effort(None), None);
+    }
 
     fn connect(state: &mut AppState) {
         let update = connected_update(Catchup::Replay);
@@ -474,14 +607,16 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_account_is_asked_for_and_shows_no_answer_of_another() {
+    fn a_picked_profile_is_asked_for_and_shows_no_answer_of_another() {
         let (mut state, mut drafts) = opened();
-        let lab = AccountId::new(2);
-        the_machine_mut(&mut state).accounts = vec![Account {
+        let lab = ProfileId::new(2);
+        the_machine_mut(&mut state).profiles = vec![Profile {
             id: lab,
             name: "Lab".to_owned(),
             folder: PathBuf::from("/home/dev/.claude-lab"),
             credentials: CredentialSource::SignIn,
+            harness: HarnessKind::ClaudeCode,
+            program: None,
         }];
         let mut first = needed(&mut state);
         answer(
@@ -496,17 +631,17 @@ mod tests {
             FieldOwner::NewAgent,
             "/work/typed".to_owned(),
         );
-        accounts::pick_new_agent_account(&mut state, &mut drafts, lab);
+        profiles::pick_new_agent_profile(&mut state, &mut drafts, lab);
         let picked = needed(&mut state);
 
-        let accounts: Vec<AccountId> = picked
+        let profiles: Vec<ProfileId> = picked
             .iter()
             .filter_map(|outgoing| match &outgoing.request {
-                Request::ClaudeDefaults(params) => Some(params.account),
+                Request::ClaudeDefaults(params) => Some(params.profile),
                 _ => None,
             })
             .collect();
-        assert_eq!(accounts, [lab]);
+        assert_eq!(profiles, [lab]);
         assert_eq!(
             asked(&picked),
             [("/work/typed".to_owned(), Some("opus".to_owned()))]
@@ -572,30 +707,35 @@ mod tests {
         state
     }
 
-    fn account_state(id: AccountId, sign_in: SignIn) -> AccountState {
-        AccountState {
-            account: Account {
+    fn profile_state(id: ProfileId, sign_in: SignIn) -> ProfileState {
+        ProfileState {
+            profile: Profile {
                 id,
-                name: format!("Account {}", id.get()),
+                name: format!("Profile {}", id.get()),
                 folder: PathBuf::from(format!("/home/dev/.claude-{}", id.get())),
                 credentials: CredentialSource::SignIn,
+                harness: HarnessKind::ClaudeCode,
+                program: None,
             },
             sign_in,
             sign_in_command: String::new(),
+            console_sign_in_command: None,
+            login: None,
+            spend: None,
             route: ClaudeRoute::Anthropic,
         }
     }
 
-    fn list_accounts(state: &mut AppState, sign_ins: &[(AccountId, SignIn)]) {
-        let accounts = sign_ins
+    fn list_profiles(state: &mut AppState, sign_ins: &[(ProfileId, SignIn)]) {
+        let profiles = sign_ins
             .iter()
-            .map(|&(id, sign_in)| account_state(id, sign_in))
+            .map(|&(id, sign_in)| profile_state(id, sign_in))
             .collect();
-        accounts::listed(
+        profiles::listed(
             state,
             MACHINE,
-            Ok(ResponseBody::Accounts {
-                accounts,
+            Ok(ResponseBody::Profiles {
+                profiles,
                 environment_credentials: EnvironmentCredentials::Unset,
             }),
         );
@@ -656,13 +796,13 @@ mod tests {
     }
 
     #[test]
-    fn an_account_that_signs_in_is_asked_again_and_another_account_keeps_its_answers() {
-        let lab = AccountId::new(2);
+    fn a_profile_that_signs_in_is_asked_again_and_another_profile_keeps_its_answers() {
+        let lab = ProfileId::new(2);
         let (mut state, _drafts) = opened();
-        list_accounts(
+        list_profiles(
             &mut state,
             &[
-                (AccountId::DEFAULT, SignIn::NotSignedIn),
+                (ProfileId::DEFAULT, SignIn::NotSignedIn),
                 (lab, SignIn::NotSignedIn),
             ],
         );
@@ -673,18 +813,18 @@ mod tests {
             known("claude-sonnet-4-6", Some(Effort::Medium)),
         );
 
-        list_accounts(
+        list_profiles(
             &mut state,
             &[
-                (AccountId::DEFAULT, SignIn::NotSignedIn),
+                (ProfileId::DEFAULT, SignIn::NotSignedIn),
                 (lab, SignIn::SignedIn),
             ],
         );
         let lab_signed_in = needed(&mut state);
-        list_accounts(
+        list_profiles(
             &mut state,
             &[
-                (AccountId::DEFAULT, SignIn::SignedIn),
+                (ProfileId::DEFAULT, SignIn::SignedIn),
                 (lab, SignIn::SignedIn),
             ],
         );
@@ -695,9 +835,9 @@ mod tests {
     }
 
     #[test]
-    fn an_account_the_daemon_answers_for_signed_out_is_asked_again() {
+    fn a_profile_the_daemon_answers_for_signed_out_is_asked_again() {
         let (mut state, _drafts) = opened();
-        list_accounts(&mut state, &[(AccountId::DEFAULT, SignIn::SignedIn)]);
+        list_profiles(&mut state, &[(ProfileId::DEFAULT, SignIn::SignedIn)]);
         let mut first = needed(&mut state);
         answer(
             &mut state,
@@ -705,11 +845,11 @@ mod tests {
             known("claude-opus-5-5", Some(Effort::High)),
         );
 
-        let signed_in = account_state(AccountId::DEFAULT, SignIn::SignedIn);
-        accounts::keep_state(&mut state, MACHINE, signed_in);
+        let signed_in = profile_state(ProfileId::DEFAULT, SignIn::SignedIn);
+        profiles::keep_state(&mut state, MACHINE, signed_in);
         let unchanged = needed(&mut state);
-        let signed_out = account_state(AccountId::DEFAULT, SignIn::NotSignedIn);
-        accounts::keep_state(&mut state, MACHINE, signed_out);
+        let signed_out = profile_state(ProfileId::DEFAULT, SignIn::NotSignedIn);
+        profiles::keep_state(&mut state, MACHINE, signed_out);
         let changed = needed(&mut state);
 
         assert!(unchanged.is_empty());
@@ -738,7 +878,7 @@ mod tests {
             &mut state,
             again.remove(0),
             Err(RequestError::Failed(ErrorBody::new(
-                ErrorCode::ClaudeFailed,
+                ErrorCode::HarnessFailed,
                 "claude exited before it said its settings".to_owned(),
             ))),
         );

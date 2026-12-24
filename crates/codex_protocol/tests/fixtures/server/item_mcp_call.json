@@ -1,0 +1,23 @@
+{
+  "method": "item/completed",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "completedAtMs": 1700000001500,
+    "item": {
+      "type": "mcpToolCall",
+      "id": "item-6",
+      "server": "tracker",
+      "tool": "list_issues",
+      "arguments": {
+        "open": true
+      },
+      "status": "failed",
+      "error": {
+        "message": "The tracker is down"
+      },
+      "result": null,
+      "durationMs": 900
+    }
+  }
+}

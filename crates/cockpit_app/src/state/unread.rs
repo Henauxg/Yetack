@@ -7,6 +7,15 @@ use cockpit_protocol::AgentId;
 use super::app_state::AppState;
 use super::ui_state::Popover;
 
+/// What the menu's row does to an agent that is `unread`, or not.
+pub fn action_label(unread: bool) -> &'static str {
+    if unread {
+        "Mark as read"
+    } else {
+        "Mark as unread"
+    }
+}
+
 pub fn mark_unread(state: &mut AppState, agent: AgentId) {
     close_menu(state);
     if state.agents.contains_key(&agent) {

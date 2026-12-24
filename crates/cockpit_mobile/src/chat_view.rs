@@ -2,24 +2,27 @@
 //! line of a turn that works.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::render::{DiffRow, Language};
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
-use cockpit_app::state::chat_rows::{self, CardLeaves, Row};
+use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems};
 use cockpit_app::state::machines::MachineName;
+use cockpit_app::state::product::Product;
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    AgentEntry, AppState, HistoryState, Revision, accounts, actions, cards, file_edits,
+    AgentEntry, AppState, HistoryState, Revision, SentAnswer, actions, awaiting_approval, cards,
+    file_edits, profiles, turn_end,
 };
 use cockpit_app::{format, path_style, render};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, Approval, EditTexts, ItemBody, ItemId, NoticeKind,
-    PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem, TurnOutcome,
+    AgentId, AgentStatus, AgentSummary, AllowOnce, AlwaysChoice, Approval, EditTexts, ItemBody,
+    ItemId, NoticeKind, PendingId, Question, SignInWait, ToolCall, ToolCallStatus, TranscriptItem,
+    TurnOutcome,
 };
 
 /// The most lines of a call's output its open line shows.
@@ -38,6 +41,9 @@ pub struct ChatView {
     pub steps: Vec<Step>,
     /// A turn runs: the working line ends the chat.
     pub working: bool,
+    /// How many new entries came while the chat is scrolled up, a run counting once. `None` at
+    /// its end.
+    pub new: Option<usize>,
 }
 
 /// What the chat of an agent shows from: a change of it builds the chat again.
@@ -47,8 +53,12 @@ pub struct ChatSource {
     summary: AgentSummary,
     history: HistoryState,
     divider: Option<ItemId>,
+    /// The last entry seen before the chat scrolled up, while it is. `Some(None)`: it was empty.
+    scrolled_up: Option<Option<ItemId>>,
     /// The cards whose answer is on its way, whose buttons take no second tap.
-    answers_sent: BTreeSet<PendingId>,
+    answers_sent: BTreeMap<PendingId, SentAnswer>,
+    /// Why the last answer to a question was refused.
+    answers_refused: BTreeMap<PendingId, String>,
     /// Today, which the messages' times name or leave out.
     day: String,
 }
@@ -61,7 +71,9 @@ pub fn source(state: &AppState, agent: AgentId, now: SystemTime) -> Option<ChatS
         summary: entry.summary.clone(),
         history: entry.transcript.history().clone(),
         divider: actions::new_divider(state, agent),
+        scrolled_up: state.ui.chat_scrolled_up.get(&agent).copied(),
         answers_sent: entry.answers_sent.clone(),
+        answers_refused: entry.answers_refused.clone(),
         day: format::local_day(now).to_string(),
     })
 }
@@ -104,17 +116,21 @@ pub struct Step {
     pub shape: StepShape,
     /// The line that links a turn's steps goes on below this one.
     pub linked_below: bool,
+    /// The "New" divider goes above the step: it holds the first new entry.
+    pub new_above: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepShape {
+    /// Your message, whose Markdown's paths are relative to `folder`.
     User {
         text: String,
-        /// "1 image" when the message holds some.
-        images: Option<String>,
+        /// How many images the message holds, which its bubble shows from the state.
+        images: usize,
+        folder: PathBuf,
         time: Option<String>,
     },
-    /// Claude's Markdown, whose paths are relative to `folder`.
+    /// The agent's Markdown, whose paths are relative to `folder`.
     Says {
         markdown: String,
         folder: PathBuf,
@@ -140,8 +156,10 @@ pub enum StepShape {
     /// A question, whose picks the card reads from the drafts.
     Question {
         question: Question,
-        /// Its answers are on their way.
-        sent: bool,
+        /// Its answers are on their way, or its refusal.
+        sent: Option<SentAnswer>,
+        /// Why the last ones were refused.
+        refusal: Option<String>,
     },
     /// The line under a turn: "Turn done at 15:12, in 6 min 12 s, $0.62 at API prices".
     TurnEnd {
@@ -149,7 +167,7 @@ pub enum StepShape {
         failed: bool,
     },
     /// The end of the last turn, which found no login: the sign-in card, which reads the
-    /// account's state itself. `waits`: the agent waits for the sign-in.
+    /// profile's state itself. `waits`: the agent waits for the sign-in.
     SignIn {
         waits: bool,
     },
@@ -164,7 +182,7 @@ const APPROVAL_ROWS: usize = 40;
 pub enum CardState {
     /// `sent`: the answer is on its way, and the card takes no second tap.
     Waiting { sent: bool },
-    /// What the answer was, or that Claude Code withdrew the card.
+    /// What the answer was, or that the agent withdrew the card.
     Ended { outcome: String },
 }
 
@@ -185,8 +203,11 @@ pub struct ApprovalView {
     /// The whole input of another tool, as indented JSON.
     pub input: Option<String>,
     pub edit: Option<EditShown>,
-    /// Why Claude Code asks, when it says.
+    /// Why the agent asks, when it says.
     pub reason: Option<String>,
+    pub allow_once: AllowOnce,
+    /// The answers of the agent's program that allow more than this once.
+    pub always: Vec<AlwaysChoice>,
     /// The answer is on its way: the buttons take no second tap.
     pub sent: bool,
 }
@@ -194,9 +215,27 @@ pub struct ApprovalView {
 /// The change an edit's approval asks to make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditShown {
-    /// The file's name.
-    pub name: String,
+    pub file: NamedFile,
     pub diff: EditDiff,
+}
+
+/// A file that shows by its name and opens on a tap, at `line` when a call names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedFile {
+    pub name: String,
+    pub path: PathBuf,
+    pub line: Option<u32>,
+}
+
+impl NamedFile {
+    /// `folder` is the agent's.
+    fn new(folder: &Path, path: &Path, line: Option<u32>) -> Self {
+        Self {
+            name: file_edits::call_path(folder, path).name,
+            path: path.to_owned(),
+            line,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +246,7 @@ pub enum EditDiff {
     TooLarge,
 }
 
-/// A request Claude Code no longer waits on: one line, which opens on what it asked.
+/// A request the agent no longer waits on: one line, which opens on what it asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RequestLine {
     pub tool: String,
@@ -252,11 +291,11 @@ pub struct CallLine {
     pub name: String,
     /// The call's description, summary or pattern.
     pub meta: Option<String>,
-    /// The file the call names, by its name.
-    pub file: Option<String>,
+    /// The file the call names.
+    pub file: Option<NamedFile>,
     pub changes: Option<LineChanges>,
     pub stage: CallStage,
-    /// You allowed it when Claude Code asked: its line says so.
+    /// You allowed it when asked: its line says so.
     pub allowed: bool,
     pub input: Option<String>,
     pub output: Option<String>,
@@ -287,11 +326,13 @@ pub fn view(
     let working = summary.status == AgentStatus::Working;
     let mut chat = Chat {
         entry,
-        sign_in_end: accounts::sign_in_turn(entry).map(|turn| turn.turn_end),
+        program: Product::of_summary(state, summary),
+        sign_in_end: profiles::sign_in_turn(entry).map(|turn| turn.turn_end),
         awaiting: &units.awaiting,
         allowed: &units.allowed,
         leaving: &units.leaving,
         now,
+        shows_cost: turn_end::shows_cost(state, agent),
         counted,
     };
     let last = units.units.len().saturating_sub(1);
@@ -299,7 +340,13 @@ pub fn view(
         .units
         .iter()
         .enumerate()
-        .filter_map(|(at, unit)| chat.unit_step(&units.rows, unit, working && at == last))
+        .filter_map(|(at, unit)| {
+            let step = chat.unit_step(&units.rows, unit, working && at == last)?;
+            let new_above = units
+                .divider
+                .is_some_and(|first_new| holds(&units.rows, unit, first_new));
+            Some(Step { new_above, ..step })
+        })
         .collect();
     let mut steps = linked(steps);
     // The steps' line goes down to the working line's spinner.
@@ -314,10 +361,49 @@ pub fn view(
         history: history_line(entry.transcript.history()),
         steps,
         working,
+        new: state
+            .ui
+            .chat_scrolled_up
+            .contains_key(&agent)
+            .then(|| work_runs::waiting_units(state, entry, &units.rows, &units.units)),
     })
 }
 
-fn history_line(history: &HistoryState) -> HistoryLine {
+/// The steps of `items`, which a subagent of `entry`'s agent did, drawn as the chat draws its own.
+/// None of them folds into a run.
+pub fn steps_of(
+    state: &AppState,
+    entry: &AgentEntry,
+    items: &[&TranscriptItem],
+    now: SystemTime,
+    counted: &mut CountedEdits,
+) -> Vec<Step> {
+    let held: Vec<&TranscriptItem> = entry.transcript.items().collect();
+    let nothing = BTreeSet::new();
+    // No parent is said to be loaded, so that each item counts as one of the top level.
+    let top = TopItems::of(items, &nothing, None, &nothing);
+    let mut chat = Chat {
+        entry,
+        program: Product::of_summary(state, &entry.summary),
+        sign_in_end: None,
+        awaiting: &awaiting_approval(&held),
+        allowed: &top.allowed,
+        leaving: &top.leaving,
+        now,
+        shows_cost: false,
+        counted,
+    };
+    let steps = top.items.iter().filter_map(|item| chat.item_step(item));
+    linked(steps.collect())
+}
+
+/// Whether `item` shows in `unit`.
+fn holds(rows: &[Row<'_>], unit: &Unit, item: ItemId) -> bool {
+    let mut items = unit.rows(rows).iter().flat_map(Row::items);
+    items.any(|held| held.id == item)
+}
+
+pub fn history_line(history: &HistoryState) -> HistoryLine {
     match history {
         HistoryState::NotLoaded | HistoryState::Loading | HistoryState::LoadingOlder => {
             HistoryLine::Loading
@@ -332,12 +418,15 @@ fn history_line(history: &HistoryState) -> HistoryLine {
 /// What each step of one chat reads.
 struct Chat<'chat> {
     entry: &'chat AgentEntry,
+    program: Product,
     /// The end of the turn that found no login, which the sign-in card takes the place of.
     sign_in_end: Option<ItemId>,
     awaiting: &'chat BTreeSet<ItemId>,
     allowed: &'chat BTreeSet<ItemId>,
     leaving: &'chat BTreeMap<ItemId, CardLeaves>,
     now: SystemTime,
+    /// The agent's program says what a turn cost.
+    shows_cost: bool,
     counted: &'chat mut CountedEdits,
 }
 
@@ -369,6 +458,7 @@ impl Chat<'_> {
                 steps: linked(steps),
             },
             linked_below: false,
+            new_above: false,
         })
     }
 
@@ -393,6 +483,7 @@ impl Chat<'_> {
                         steps: linked(steps),
                     },
                     linked_below: false,
+                    new_above: false,
                 })
             }
         }
@@ -403,8 +494,8 @@ impl Chat<'_> {
         let shape = match &item.body {
             ItemBody::UserMessage(message) => StepShape::User {
                 text: message.text.clone(),
-                images: (!message.images.is_empty())
-                    .then(|| format::count(message.images.len(), "image", "images")),
+                images: message.images.len(),
+                folder: self.entry.summary.folder.clone(),
                 time: message
                     .sent_at
                     .and_then(|sent_at| format::message_time(sent_at, today)),
@@ -446,11 +537,15 @@ impl Chat<'_> {
                 pending: plan.pending.clone(),
                 markdown: plan.markdown.clone(),
                 folder: self.entry.summary.folder.clone(),
-                state: self.card_state(&plan.pending, cards::plan_outcome(&plan.answer)),
+                state: self.card_state(
+                    &plan.pending,
+                    cards::plan_outcome(self.program, &plan.answer),
+                ),
             }),
             ItemBody::Question(question) => StepShape::Question {
                 question: question.clone(),
-                sent: self.entry.answers_sent.contains(&question.pending),
+                sent: self.entry.answers_sent.get(&question.pending).copied(),
+                refusal: self.entry.answers_refused.get(&question.pending).cloned(),
             },
             ItemBody::TurnEnd(_) if self.sign_in_end == Some(item.id) => StepShape::SignIn {
                 waits: self.entry.summary.sign_in_wait == SignInWait::Waiting,
@@ -460,7 +555,7 @@ impl Chat<'_> {
                     .ended_at
                     .and_then(|ended_at| format::moment_in_sentence(ended_at, today));
                 StepShape::TurnEnd {
-                    text: format::turn_end_text(end, ended.as_deref()),
+                    text: turn_end::text(end, ended.as_deref(), self.shows_cost),
                     failed: matches!(end.outcome, TurnOutcome::Failed | TurnOutcome::NotSignedIn),
                 }
             }
@@ -469,13 +564,14 @@ impl Chat<'_> {
             id: item.id,
             shape,
             linked_below: false,
+            new_above: false,
         })
     }
 
     fn approval(&self, approval: &Approval) -> ApprovalView {
         let folder = &self.entry.summary.folder;
         let edit = approval.edit.as_ref().map(|edit| EditShown {
-            name: file_edits::call_path(folder, &edit.path).name,
+            file: NamedFile::new(folder, &edit.path, None),
             diff: if edit.texts == EditTexts::Kept {
                 let diff = render::diff_lines(
                     &edit.old_text,
@@ -495,7 +591,7 @@ impl Chat<'_> {
         });
         ApprovalView {
             pending: approval.pending.clone(),
-            heading: cards::approval_heading(approval, folder),
+            heading: cards::approval_heading(self.program, approval, folder),
             asked: if edit.is_some() {
                 String::new()
             } else {
@@ -504,7 +600,9 @@ impl Chat<'_> {
             input: cards::approval_input(approval),
             edit,
             reason: approval.reason.clone(),
-            sent: self.entry.answers_sent.contains(&approval.pending),
+            allow_once: approval.allow_once,
+            always: approval.always.clone(),
+            sent: self.entry.answers_sent.contains_key(&approval.pending),
         }
     }
 
@@ -513,7 +611,7 @@ impl Chat<'_> {
         match outcome {
             Some(outcome) => CardState::Ended { outcome },
             None => CardState::Waiting {
-                sent: self.entry.answers_sent.contains(pending),
+                sent: self.entry.answers_sent.contains_key(pending),
             },
         }
     }
@@ -530,14 +628,14 @@ impl Chat<'_> {
                 None,
             ),
             ToolShape::Mcp { tool, .. } => (Some(tool.clone()), None),
-            ToolShape::File { path, .. } => (None, Some(file_edits::call_path(folder, path).name)),
+            ToolShape::File { path, line } => (None, Some(NamedFile::new(folder, path, *line))),
             ToolShape::Other => (
                 (!call.summary.is_empty()).then(|| call.summary.clone()),
                 None,
             ),
         };
         let edit = call.edit.as_ref();
-        let file = file.or_else(|| edit.map(|edit| file_edits::call_path(folder, &edit.path).name));
+        let file = file.or_else(|| edit.map(|edit| NamedFile::new(folder, &edit.path, None)));
         // The file's name says what the summary would.
         let meta = meta.filter(|_| file.is_none());
         // An edit too large to keep holds no texts, so it has no counts to show.
@@ -559,7 +657,7 @@ impl Chat<'_> {
                 counted
             });
         CallLine {
-            name: tool_shape::call_name(&call.tool),
+            name: tool_shape::call_name(call),
             meta,
             file,
             changes,
@@ -595,10 +693,12 @@ fn is_step(step: &Step) -> bool {
     )
 }
 
-/// Links each step to the next one of the same turn.
+/// Links each step to the next one of the same turn. The "New" divider breaks the line.
 fn linked(mut steps: Vec<Step>) -> Vec<Step> {
     for at in 0..steps.len() {
-        let next_is_step = steps.get(at + 1).is_some_and(is_step);
+        let next_is_step = steps
+            .get(at + 1)
+            .is_some_and(|next| is_step(next) && !next.new_above);
         if let Some(step) = steps.get_mut(at) {
             step.linked_below = is_step(step) && next_is_step;
         }
@@ -613,7 +713,8 @@ mod tests {
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
     use cockpit_protocol::{
-        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, ItemBody, TokenUsage, TurnEnd,
+        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, TokenUsage,
+        TurnEnd,
     };
 
     use super::*;
@@ -650,7 +751,7 @@ mod tests {
 
     fn read(id: u32) -> TranscriptItem {
         let mut call = sample::bash("", "", ToolCallStatus::Done, Some("1 line"));
-        call.tool = file_edits::READ_TOOL.to_owned();
+        call.tool = "Read".to_owned();
         call.summary = "src/tz.rs".to_owned();
         call.input = serde_json::json!({"file_path": "/home/dev/tides/src/tz.rs"});
         item(id, None, ItemBody::ToolCall(call))
@@ -874,7 +975,9 @@ mod tests {
         let StepShape::Call(line) = &shown.steps[0].shape else {
             panic!("{:?}", shown.steps);
         };
-        assert_eq!(line.file.as_deref(), Some("tz.rs"));
+        let file = line.file.as_ref().unwrap();
+        assert_eq!((file.name.as_str(), file.line), ("tz.rs", None));
+        assert_eq!(file.path, Path::new("/home/dev/tides/src/tz.rs"));
         assert_eq!(line.meta, None, "the name says what the summary would");
         let changes = LineChanges {
             added: 2,
@@ -889,7 +992,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_with_images_says_how_many() {
+    fn a_message_counts_its_images() {
         use cockpit_protocol::{Base64, Image, ImageMediaType};
 
         let mut message = sample::user("The test says:");
@@ -902,9 +1005,10 @@ mod tests {
 
         let shown = chat(AgentStatus::Idle, vec![item(1, None, message)]);
 
-        assert!(
-            matches!(&shown.steps[0].shape, StepShape::User { images: Some(images), .. } if images == "1 image")
-        );
+        assert!(matches!(
+            &shown.steps[0].shape,
+            StepShape::User { images: 1, .. }
+        ));
     }
 
     #[test]
@@ -944,6 +1048,8 @@ mod tests {
             reason: Some("Push the branch.".to_owned()),
             answer,
             tool_call: None,
+            always: Vec::new(),
+            allow_once: AllowOnce::Offered,
         }
     }
 
@@ -970,7 +1076,7 @@ mod tests {
 
         let before = shown(&state);
         let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
-        entry.answers_sent.insert(pending);
+        entry.answers_sent.insert(pending, SentAnswer::Answer);
         let after = shown(&state);
 
         assert_eq!(before.heading, "Claude asks to run a command");
@@ -981,10 +1087,38 @@ mod tests {
     }
 
     #[test]
+    fn a_question_says_why_its_answer_was_refused() {
+        let pending = PendingId::new("request-2".to_owned());
+        let question = Question {
+            pending: pending.clone(),
+            questions: Vec::new(),
+            answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
+        };
+        let asked = item(1, None, ItemBody::Question(question));
+        let mut state = state(AgentStatus::NeedsYou, vec![asked]);
+        let agent = AgentId::new(AGENT);
+        let before = source(&state, agent, SystemTime::now());
+        let why = "Hours takes a whole number".to_owned();
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.answers_refused.insert(pending, why.clone());
+
+        assert!(
+            source(&state, agent, SystemTime::now()) != before,
+            "the page builds the chat again"
+        );
+        let StepShape::Question { refusal, .. } = first_shape(&state) else {
+            panic!("a question card");
+        };
+        assert_eq!(refusal, Some(why));
+    }
+
+    #[test]
     fn an_answered_approval_is_one_line_with_what_became_of_it() {
         let denied = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: Some("Not yet.".to_owned()),
+            always: None,
         });
         let state = state(
             AgentStatus::Idle,
@@ -1008,6 +1142,7 @@ mod tests {
         let allowed = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Allow,
             message: None,
+            always: None,
         });
         let mut on_its_call = approval(allowed.clone());
         let call = bash(1, ToolCallStatus::Running);
@@ -1067,6 +1202,7 @@ mod tests {
         let mut asked = approval(AnswerState::Waiting);
         asked.tool = "Edit".to_owned();
         asked.edit = Some(too_large.clone());
+        asked.allow_once = AllowOnce::Unavailable;
         let mut call = sample::bash("", "", ToolCallStatus::Done, None);
         call.tool = "Edit".to_owned();
         call.edit = Some(too_large);
@@ -1099,8 +1235,9 @@ mod tests {
         };
         assert_eq!(line.changes, None, "no counts to show");
         let edit = approval.edit.as_ref().unwrap();
-        assert_eq!(edit.name, "tz.rs");
+        assert_eq!(edit.file.name, "tz.rs");
         assert_eq!(edit.diff, EditDiff::TooLarge);
+        assert_eq!(approval.allow_once, AllowOnce::Unavailable);
     }
 
     #[test]
@@ -1146,7 +1283,7 @@ mod tests {
             )
         };
         let notice = ItemBody::Notice {
-            text: "The account Work is not signed in.".to_owned(),
+            text: "The profile Work is not signed in.".to_owned(),
             detail: None,
             kind: NoticeKind::Plain,
         };
@@ -1193,6 +1330,40 @@ mod tests {
             ),
             "only the last turn's end is a card: {earlier:?}"
         );
+    }
+
+    #[test]
+    fn the_new_divider_stands_above_the_first_entry_that_came_while_scrolled_up() {
+        let mut state = state(
+            AgentStatus::Idle,
+            vec![item(1, None, sample::text("Found it."))],
+        );
+        let agent = AgentId::new(AGENT);
+        let built = |state: &AppState| {
+            view(state, agent, SystemTime::now(), &mut CountedEdits::new()).unwrap()
+        };
+        let at_its_end = built(&state).new;
+
+        actions::chat_at_bottom(&mut state, agent, false);
+        let transcript = &mut state.agents.get_mut(&agent).unwrap().transcript;
+        transcript.append(item(2, None, sample::text("Fixed it.")));
+        transcript.append(bash(3, ToolCallStatus::Done));
+        transcript.append(bash(4, ToolCallStatus::Done));
+        let scrolled_up = built(&state);
+        let before = source(&state, agent, SystemTime::now());
+        actions::chat_at_bottom(&mut state, agent, true);
+        let back = built(&state);
+
+        assert_eq!(at_its_end, None);
+        assert_eq!(scrolled_up.new, Some(2), "a run counts once");
+        let new_above = |view: &ChatView| -> Vec<bool> {
+            view.steps.iter().map(|step| step.new_above).collect()
+        };
+        assert_eq!(new_above(&scrolled_up), [false, true, false]);
+        assert_eq!(links(&scrolled_up.steps), [false, true, false]);
+        assert_eq!(back.new, None);
+        assert_eq!(new_above(&back), [false, true, false], "it stays once read");
+        assert_ne!(before, source(&state, agent, SystemTime::now()));
     }
 
     #[test]

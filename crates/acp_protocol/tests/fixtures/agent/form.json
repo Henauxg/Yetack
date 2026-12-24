@@ -1,0 +1,84 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "elicitation/create",
+  "params": {
+    "mode": "form",
+    "sessionId": "session-1",
+    "toolCallId": "call-1",
+    "message": "Questions",
+    "requestedSchema": {
+      "type": "object",
+      "properties": {
+        "store": {
+          "type": "string",
+          "title": "Store",
+          "description": "Where do the rates go?",
+          "oneOf": [
+            {
+              "const": "sqlite",
+              "title": "SQLite",
+              "description": "One file"
+            },
+            {
+              "const": "redis",
+              "title": "Redis"
+            }
+          ]
+        },
+        "store_custom": {
+          "type": "string",
+          "title": "Store (other)"
+        },
+        "days": {
+          "type": "array",
+          "title": "Days",
+          "items": {
+            "anyOf": [
+              {
+                "const": "sat",
+                "title": "Saturday"
+              },
+              {
+                "const": "sun",
+                "title": "Sunday"
+              }
+            ]
+          }
+        },
+        "colors": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "red",
+              "blue"
+            ]
+          }
+        },
+        "size": {
+          "type": "string",
+          "enum": [
+            "small",
+            "large"
+          ],
+          "default": "small"
+        },
+        "hours": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ratio": {
+          "type": "number"
+        },
+        "again": {
+          "type": "boolean",
+          "title": "Try again"
+        }
+      },
+      "required": [
+        "store"
+      ]
+    }
+  }
+}

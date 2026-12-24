@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use cockpit_client::{Connection, InAppLink, Transport};
 use cockpit_daemon::{ClaudeConfigSource, DaemonConfig, InAppDaemon, ServeError, StoreError};
 use cockpit_protocol::{
-    AccountId, AgentStatus, AgentSummary, Catchup, Event, Prompt, Request, ResponseBody,
+    AgentStatus, AgentSummary, Catchup, Event, ProfileId, Prompt, Request, ResponseBody,
     StartParams,
 };
 use tempfile::TempDir;
@@ -29,7 +29,8 @@ const WAIT: Duration = Duration::from_secs(15);
 /// that was cut off.
 const RESUME_INTERRUPTED_TURN: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=1";
 
-/// A state folder, an agent folder and a Claude folder, and a `claude` that runs the fake.
+/// A state folder, an agent folder and a Claude folder, and a `claude` that runs the fake. It
+/// records the pid of each `claude` but those of `claude auth status`, which checks a login.
 struct Setup {
     temp: TempDir,
 }
@@ -46,7 +47,7 @@ impl Setup {
         // The daemon runs in the test's process, whose environment the test leaves alone: the
         // fake's settings go through a script.
         let script = format!(
-            "#!/bin/sh\necho $$ >> '{pids}'\nFAKE_CLAUDE_ARGS_FILE='{args}' exec '{fake}' \"$@\"\n",
+            "#!/bin/sh\n[ \"$1\" = auth ] || echo $$ >> '{pids}'\nFAKE_CLAUDE_ARGS_FILE='{args}' exec '{fake}' \"$@\"\n",
             pids = setup.pids_file().display(),
             args = setup.args_file().display(),
             fake = env!("CARGO_BIN_EXE_fake-claude"),
@@ -76,6 +77,7 @@ impl Setup {
         DaemonConfig {
             state_dir: self.state(),
             claude_program: self.claude(),
+            codex_program: self.temp.path().join("no-codex"),
             claude_config_dir: self.temp.path().join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         }
@@ -207,7 +209,7 @@ async fn an_app_that_closes_mid_turn_resumes_the_turn_when_it_runs_agents_again(
             text: "slow".to_owned(),
             images: Vec::new(),
         }),
-        account: AccountId::DEFAULT,
+        profile: ProfileId::DEFAULT,
     };
     let ResponseBody::AgentStarted { agent } = connection
         .request(Request::AgentStart(start))

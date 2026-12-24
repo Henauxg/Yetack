@@ -289,6 +289,34 @@ and stopping a child process, may read through the poison when two things hold:
 
 A comment at each such read says why both hold there.
 
+## Databases
+
+### Check queries as the code compiles
+
+A query reaches the database through a library that checks it as the code
+compiles: its SQL against the database's schema, and the types of its
+parameters and of the rows it returns. sqlx's `query!`, `query_as!` and
+`query_file!` macros check it against a database, or against the query data
+that `cargo sqlx prepare` saves for builds without one. Diesel's query builder
+checks it through Rust's types, from the schema it generates.
+
+```rust
+// Good: a misspelled column, or an `id` of the wrong type, stops the build.
+let user = sqlx::query_as!(User, "SELECT id, name FROM users WHERE id = $1", id)
+    .fetch_one(&pool)
+    .await?;
+
+// Bad: the same mistakes show only when the query runs.
+let user = sqlx::query_as::<_, User>("SELECT id, name FROM users WHERE id = $1")
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+```
+
+A query is code in a language the Rust compiler does not read. Checked as the
+code compiles, a typo or a change to the schema stops the build, rather than a
+request in production.
+
 ## Macros
 
 ### Prefer plain Rust to macros
@@ -310,6 +338,10 @@ When choosing a macro or generated code, weigh its costs:
 
 A `macro_rules!` macro works on the syntax tree, so it is less fragile than
 textual code generation, which makes it the choice for simple generation.
+
+A procedural macro that checks what the compiler cannot is worth these costs,
+such as sqlx's query macros, which check SQL against the database's schema
+([Check queries as the code compiles](#check-queries-as-the-code-compiles)).
 
 ## Unsafe code
 

@@ -1,0 +1,812 @@
+/* Split between the chat and the file view. The file view takes its share of the window, set
+   in `--file-view-share` on the app. The chat's basis is 0, so when space runs short the file
+   view alone shrinks, down to its own minimum, and the chat keeps its minimum width. */
+
+.center.narrow-chat {
+  flex-basis: 0;
+  min-width: min(360px, 30%);
+}
+
+.splitter {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  width: 1px;
+  background: var(--line);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* A wider grip than the line it draws, on its right side alone: the chat and the file view end with
+   their scrollbar, which a grip over it would take. */
+.splitter::before {
+  content: "";
+  position: absolute;
+  inset: 0 -8px 0 0;
+}
+
+/* The sidebar's list scrolls inside the sidebar's padding, so this grip also reaches left. Its
+   right side lies under the chat's header, which sits above the splitter. */
+.sidebar-splitter::before {
+  inset: 0 -4px;
+}
+
+.splitter:hover,
+.splitter:focus-visible,
+.splitter.dragging {
+  outline: none;
+  background: var(--teal);
+  box-shadow: 0 0 0 1px var(--teal);
+}
+
+/* While the splitter moves, the pointer keeps its shape over every pane and selects no text. */
+html.splitting,
+html.splitting * {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* File view. */
+
+.file-view {
+  flex: 0 1 calc(var(--file-view-share) * 100%);
+  min-width: min(320px, 28%);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--well);
+}
+
+/* The bottom dock's file view fills the dock under its tabs. */
+.file-view.in-bottom {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.file-tabs {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 6px 6px 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.tab-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 2px;
+  scrollbar-width: none;
+}
+
+.file-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 0 4px 0 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.file-tab.selected {
+  border-bottom-color: var(--text);
+  color: var(--text);
+}
+
+/* A thin line between two tabs of a row. */
+.file-tab + .file-tab {
+  position: relative;
+}
+
+.file-tab + .file-tab::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--line-control);
+  pointer-events: none;
+}
+
+.file-tab-name {
+  align-self: stretch;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+/* A file's name is cut at its end. The tab's title gives the whole path. */
+.file-tab:not(.terminal-tab) > .file-tab-name {
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Shown on the active tab, and on the others while the pointer is over them. */
+.file-tab-close {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dim);
+  visibility: hidden;
+}
+
+.file-tab:hover .file-tab-close,
+.file-tab.selected .file-tab-close,
+.file-tab-close:focus-visible {
+  visibility: visible;
+}
+
+.file-tab-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* A pinned tab's pin, which unpins it, shows at all times. */
+.file-tab-pin {
+  visibility: visible;
+}
+
+.file-tab[data-dragged] {
+  opacity: 0.35;
+}
+
+.file-tab.tab-ghost {
+  position: fixed;
+  z-index: 50;
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  pointer-events: none;
+  transition: none;
+  animation: lift var(--motion-in) var(--ease-out);
+}
+
+/* Where a dragged tab lands opens: the tab after it moves aside, or the row grows after its last
+   tab. The drag script sets the widths, and draws the slot in the space. */
+@property --slot-before {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --slot-after {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+[data-slot] {
+  margin-left: var(--slot-before);
+  margin-right: var(--slot-after);
+  transition: --slot-before var(--motion-in) var(--ease-out), --slot-after var(--motion-in)
+    var(--ease-out);
+}
+
+.tab-slot {
+  position: fixed;
+  z-index: 48;
+  box-sizing: border-box;
+  border: 1.5px dashed color-mix(in srgb, var(--teal) 65%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--teal) 8%, transparent);
+  pointer-events: none;
+}
+
+/* In a window without the dragged tab's agent: a new group, its chip and the slot. */
+.tab-slot-group {
+  position: fixed;
+  z-index: 48;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tab-slot-group .tab-slot {
+  position: static;
+  flex: none;
+  align-self: stretch;
+  margin: 3px 0;
+}
+
+.agent-chip.arriving {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
+/* Beside a tab dragged into a window that has no group of its agent: the agent. */
+.agent-chip.tab-ghost-tag {
+  position: fixed;
+  z-index: 51;
+  margin: 0;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+
+/* What a release does, under the dragged tab. */
+.tab-drag-hint {
+  position: fixed;
+  z-index: 51;
+  max-width: 420px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-control);
+  border-radius: 6px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12.5px;
+  pointer-events: none;
+  animation: fade-in var(--motion-in) var(--ease-out);
+}
+
+/* The window's edge the tab left by, where a release opens a window of its own. */
+.tab-drag-edge {
+  position: fixed;
+  z-index: 49;
+  background: var(--teal);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--teal) 60%, transparent);
+  pointer-events: none;
+  animation: fade-in var(--motion-in) var(--ease-out);
+}
+
+.tab-drag-edge.left,
+.tab-drag-edge.right {
+  top: 0;
+  bottom: 0;
+  width: 3px;
+}
+
+.tab-drag-edge.top,
+.tab-drag-edge.bottom {
+  left: 0;
+  right: 0;
+  height: 3px;
+}
+
+.tab-drag-edge.left {
+  left: 0;
+}
+
+.tab-drag-edge.right {
+  right: 0;
+}
+
+.tab-drag-edge.top {
+  top: 0;
+}
+
+.tab-drag-edge.bottom {
+  bottom: 0;
+}
+
+/* A terminal's tab: a teal prompt before its title, and its exit once the shell ended. */
+.terminal-tab .file-tab-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.terminal-tab-icon {
+  display: inline-flex;
+  color: var(--teal);
+}
+
+/* The machine of a terminal that runs on another machine than its agent's, as the sidebar's rows
+   show a machine. */
+.tab-machine {
+  flex: none;
+  max-width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 4px 0 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  color: var(--dim);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.terminal-tab .terminal-exited {
+  color: var(--red);
+  font-size: 11px;
+}
+
+/* The eye of a terminal the agent may read. It is always in the tab, so that it can grow in and
+   shrink out. When it is hidden, its -6px margin cancels the 6px gap of the tab's name. */
+.terminal-shared {
+  flex: none;
+  display: inline-flex;
+  width: 0;
+  margin-left: -6px;
+  overflow: hidden;
+  opacity: 0;
+  color: var(--teal);
+  transition:
+    width var(--motion-out) var(--ease-in),
+    margin-left var(--motion-out) var(--ease-in),
+    opacity var(--motion-out) var(--ease-in);
+}
+
+.terminal-shared.on {
+  width: 12px;
+  margin-left: 0;
+  opacity: 1;
+  transition:
+    width var(--motion-in) var(--ease-out),
+    margin-left var(--motion-in) var(--ease-out),
+    opacity var(--motion-in) var(--ease-out);
+}
+
+/* The field that takes a tab's title while it is renamed: as wide as its text in the tab's
+   monospace font, with its frame drawn outside that width, so the tab keeps its size, and capped as
+   the title is. */
+.terminal-name-field {
+  width: max(1ch, calc(var(--chars) * 1ch));
+  max-width: 40ch;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--bg);
+  outline: 1px solid rgba(45, 212, 191, 0.55);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.12);
+  color: var(--text);
+  font: inherit;
+}
+
+.file-tabs > .terminal-new {
+  align-self: center;
+}
+
+/* The area a closed dock shows while a tab is dragged, which opens the dock. */
+.dock-zone {
+  display: none;
+}
+
+.dragging-tab .dock-zone {
+  position: absolute;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1.5px dashed color-mix(in srgb, var(--teal) 60%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--teal) 7%, var(--bg));
+  color: var(--text-soft);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+  transition: background var(--motion-hover) var(--ease), border-color var(--motion-hover)
+    var(--ease);
+}
+
+.dock-zone.bottom {
+  left: 18px;
+  right: 18px;
+  bottom: 12px;
+  height: 110px;
+}
+
+.dock-zone.side {
+  top: 12px;
+  right: 12px;
+  bottom: 140px;
+  width: 150px;
+}
+
+.dock-zone.drop-target {
+  border-style: solid;
+  background: color-mix(in srgb, var(--teal) 16%, var(--bg));
+}
+
+/* The count of open files at the end of the tabs, which opens their list. */
+.file-list-anchor {
+  position: relative;
+  flex: none;
+  align-self: center;
+  margin-left: 0;
+  transition: margin-left var(--motion-in) var(--ease-out);
+}
+
+/* Folds the button away while its dock has one file, with the row's gap before it. */
+.file-list-anchor.folded {
+  margin-left: -4px;
+  transition: margin-left var(--motion-out) var(--ease-in);
+}
+
+.file-list-fold {
+  display: grid;
+  grid-template-columns: 1fr;
+  transition: grid-template-columns var(--motion-in) var(--ease-out);
+}
+
+.file-list-anchor.folded .file-list-fold {
+  grid-template-columns: 0fr;
+  transition: grid-template-columns var(--motion-out) var(--ease-in);
+}
+
+/* Its padding leaves room for the focus ring, which the hidden overflow would cut. */
+.file-list-clip {
+  min-width: 0;
+  margin: -4px;
+  padding: 4px;
+  overflow: hidden;
+  opacity: 1;
+  transition-property: margin, padding, opacity;
+  transition-duration: var(--motion-in);
+  transition-timing-function: var(--ease-out);
+}
+
+.file-list-anchor.folded .file-list-clip {
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  transition-duration: var(--motion-out);
+  transition-timing-function: var(--ease-in);
+}
+
+.file-list-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-list-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.file-list-button.open {
+  border-color: #525252;
+  background: var(--line-divider);
+  color: var(--text);
+}
+
+/* The pointer moves the keyboard's highlight, as in the palette: no hover of its own. */
+.file-list {
+  right: 0;
+  top: calc(100% + 6px);
+  width: 420px;
+  display: flex;
+  flex-direction: column;
+  border-color: var(--line-control);
+}
+
+/* While a row's menu is open, a click on the list closes the menu and goes back to the list. */
+.file-list.covered {
+  pointer-events: none;
+}
+
+.file-list-rows {
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+}
+
+.file-list-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding-right: 6px;
+  border-radius: 6px;
+}
+
+.file-list-row.highlighted {
+  background: var(--selected);
+}
+
+.file-list-pick {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-soft);
+  text-align: left;
+}
+
+.file-list-check {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  color: var(--teal);
+}
+
+/* A name too long for the row ends with an ellipsis, once its folders have given up their space. */
+.file-list-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+}
+
+.file-list-row.shown .file-list-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Cut at its start, as the file's path is: the folders nearest the file tell it apart. */
+.file-list-folders {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+/* Shown on the highlighted row, which the pointer's row is. It takes the row's height and reaches
+   its right edge, so a click near the cross closes the file instead of showing it. */
+.file-list-close {
+  flex: none;
+  align-self: stretch;
+  width: 32px;
+  margin-right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  visibility: hidden;
+}
+
+/* The square that lights up around the cross stays small. */
+.file-list-close .icon {
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  transition: background-color var(--motion-hover) var(--ease);
+}
+
+.file-list-row.highlighted .file-list-close,
+.file-list-close:focus-visible {
+  visibility: visible;
+}
+
+.file-list-close:hover {
+  color: var(--text);
+}
+
+.file-list-close:hover .icon {
+  background: var(--line-strong);
+}
+
+/* Focused by a click, for Ctrl+W and the scrolling keys, without a ring around the view. */
+.file-view:focus,
+.file-body:focus {
+  outline: none;
+}
+
+.file-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.file-label {
+  flex: 1 1 100px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* One line cut at its start: the end of a path tells files apart. */
+.file-path {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+/* Keeps the path's characters in order inside the right-to-left box. */
+.file-path-text {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+.file-path-root {
+  color: var(--dim);
+}
+
+.file-line {
+  flex: none;
+  white-space: pre;
+}
+
+.file-label .spinner {
+  margin-left: 8px;
+}
+
+.read-only-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-control);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.file-bar .copy-button {
+  position: static;
+}
+
+/* As large as the copy button beside it. */
+.file-bar .icon-button.framed {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+}
+
+.icon-button.framed:disabled,
+.icon-button.framed:disabled:hover {
+  border-color: #3e3e3e;
+  background: var(--raised);
+  color: var(--text-soft);
+  opacity: 0.5;
+}
+
+.copy-button:disabled {
+  opacity: 0.5;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+}
+
+.segment {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.segment.chosen {
+  background: var(--line-divider);
+  color: var(--text);
+}
+
+/* Holds the file's body and, over it, what quotes it. */
+.file-stage {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.file-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.file-body .line-number {
+  width: 44px;
+  padding-right: 10px;
+}
+
+/* Placeholder lines where the text will be, past the line numbers. */
+.file-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 14px 0 58px;
+}
+
+/* Wrapped lines keep their number on their first row. */
+.file-body.wrap .diff-rows {
+  width: auto;
+}
+
+.file-body.wrap .diff-row {
+  min-width: 0;
+}
+
+.file-body.wrap .line-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A rendered markdown file, as a document: larger headings, and lines that follow the pane up to
+   about 120 characters of its 14 px text. In rem, so a larger heading gets the same edge as the
+   text under it, where ch would grow with its font. */
+.file-preview {
+  --prose-width: 63rem;
+  padding: 18px 28px 28px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.file-preview .md-heading {
+  margin-top: 14px;
+}
+
+.file-preview .md-heading:first-child {
+  margin-top: 0;
+}
+
+.file-preview .md-heading.level-1 {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-divider);
+  font-size: 20px;
+  line-height: 1.3;
+}
+
+.file-preview .md-heading.level-2 {
+  font-size: 16px;
+}
+
+.file-preview .md-heading:is(.level-3, .level-4, .level-5, .level-6) {
+  font-size: 14px;
+  color: var(--text-soft);
+}
+
+.file-preview .lines-not-shown {
+  padding: 12px 0 0;
+}

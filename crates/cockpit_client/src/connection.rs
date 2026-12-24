@@ -1,12 +1,14 @@
 //! One connection to a daemon, from `Hello` until it closes.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use cockpit_protocol::{
     AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
-    FrameReader, FrameWriter, MoveProgress, PROTOCOL_VERSION, ReleaseVersion, Request, RequestId,
-    ResponseBody, Seq, ServerMessage, SessionSearchProgress, Task, TerminalUpdate,
+    FrameReader, FrameWriter, HarnessInfo, MachineHarness, MoveProgress, PROTOCOL_VERSION,
+    ReleaseVersion, Request, RequestId, ResponseBody, Seq, ServerMessage, SessionSearchProgress,
+    Task, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -28,7 +30,8 @@ pub(crate) const EVENT_QUEUE: usize = 4096;
 
 /// The unnumbered messages that wait for `next_unnumbered`. One that finds the queue full is
 /// dropped: a client asks `terminal.attach` for the output it missed, the next progress of a move
-/// replaces the one lost, and the next change of the tasks brings them all.
+/// replaces the one lost, the next change of the tasks brings them all, and a client asks
+/// `machine.harnesses` again as it shows them.
 const UNNUMBERED_QUEUE: usize = 4096;
 
 /// What the daemon sends outside its numbered events.
@@ -37,6 +40,7 @@ pub(crate) enum Unnumbered {
     Terminal(TerminalUpdate),
     MoveProgress(MoveProgress),
     TasksChanged(Vec<Task>),
+    HarnessesChanged(Vec<MachineHarness>),
     SessionSearch(SessionSearchProgress),
 }
 
@@ -51,6 +55,15 @@ pub struct Connection {
     unnumbered: Option<LossyReceiver<Unnumbered>>,
     /// Why the connection closed; taken by the first `next_event` that returns it.
     close: Option<oneshot::Receiver<CloseError>>,
+}
+
+/// The terminals whose output the daemon sends a client as it comes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveOutput {
+    EveryTerminal,
+    /// Each terminal from its `terminal.attach` to its `terminal.detach`. An older daemon sends
+    /// every terminal's output all the same, and refuses the detach as an unknown method.
+    AttachedTerminals,
 }
 
 /// What the daemon said when it accepted the connection.
@@ -73,14 +86,20 @@ pub struct Welcome {
     /// The Claude command the daemon runs `claude` with. `None` when unset, and from a daemon
     /// that does not say.
     pub claude_command: Option<String>,
+    /// The daemon user's home folder, from which the app expands a typed `~`. `None` when the
+    /// daemon does not say.
+    pub home: Option<PathBuf>,
     /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
     pub daemon_id: DaemonId,
+    /// The harnesses the daemon runs agents in, with what the app may offer for each.
+    pub harnesses: Vec<HarnessInfo>,
 }
 
 type Reply = oneshot::Sender<Result<ResponseBody, RequestError>>;
 
 impl Connection {
     /// Opens the transport, sends `Hello` with `last_seq`, and waits for the daemon's `Welcome`.
+    /// The daemon sends the output of every terminal.
     ///
     /// # Panics
     ///
@@ -89,11 +108,30 @@ impl Connection {
         transport: &Transport,
         last_seq: Option<Seq>,
     ) -> Result<(Self, Welcome), ConnectError> {
+        Self::connect_with_output(transport, last_seq, LiveOutput::EveryTerminal).await
+    }
+
+    /// Connects as [`Connection::connect`] does, and gets the output that `live_output` says.
+    ///
+    /// # Panics
+    ///
+    /// Outside a Tokio runtime, since it spawns the connection's task.
+    pub async fn connect_with_output(
+        transport: &Transport,
+        last_seq: Option<Seq>,
+        live_output: LiveOutput,
+    ) -> Result<(Self, Welcome), ConnectError> {
+        let hello = ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            last_seq,
+            heartbeat: true,
+            attached_output_only: live_output == LiveOutput::AttachedTerminals,
+        };
         match transport {
             #[cfg(unix)]
             Transport::Local { socket } => {
                 let (read, write) = transport::connect_socket(socket).await?.into_split();
-                establish(read, write, None, last_seq).await
+                establish(read, write, None, &hello).await
             }
             #[cfg(windows)]
             Transport::Local { socket } => Err(transport::socket_unsupported(socket)),
@@ -102,16 +140,16 @@ impl Connection {
                 remote_command,
             } => {
                 let ssh = transport::spawn_ssh(host, remote_command)?;
-                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), last_seq).await
+                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), &hello).await
             }
             #[cfg(feature = "russh")]
             Transport::InProcessSsh(target) => {
                 let ssh = in_process_ssh::connect(target).await?;
-                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), last_seq).await
+                establish(ssh.stdout, ssh.stdin, Some(ssh.guard), &hello).await
             }
             Transport::InApp(link) => {
                 let (read, write) = tokio::io::split(transport::connect_in_app(link)?);
-                establish(read, write, None, last_seq).await
+                establish(read, write, None, &hello).await
             }
         }
     }
@@ -170,7 +208,7 @@ async fn establish<R, W>(
     read: R,
     write: W,
     ssh: Option<SshGuard>,
-    last_seq: Option<Seq>,
+    hello: &ClientMessage,
 ) -> Result<(Connection, Welcome), ConnectError>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -178,7 +216,7 @@ where
 {
     let mut reader = FrameReader::new(BufReader::new(read));
     let mut writer = FrameWriter::new(write);
-    let handshake = handshake(&mut reader, &mut writer, last_seq);
+    let handshake = handshake(&mut reader, &mut writer, hello);
     let welcome = match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await {
         Ok(Ok(welcome)) => welcome,
         Ok(Err(error)) => return Err(explain_with_ssh(error, ssh).await),
@@ -206,18 +244,13 @@ where
 async fn handshake<R, W>(
     reader: &mut FrameReader<R>,
     writer: &mut FrameWriter<W>,
-    last_seq: Option<Seq>,
+    hello: &ClientMessage,
 ) -> Result<Welcome, ConnectError>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let hello = ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        last_seq,
-        heartbeat: true,
-    };
-    writer.send(&hello).await?;
+    writer.send(hello).await?;
     match reader.next_message().await? {
         Some(ServerMessage::Welcome {
             protocol_version,
@@ -228,7 +261,9 @@ where
             agent_tools,
             agent_session,
             claude_command,
+            home,
             daemon_id,
+            harnesses,
         }) => {
             if protocol_version == PROTOCOL_VERSION {
                 Ok(Welcome {
@@ -239,7 +274,9 @@ where
                     agent_tools,
                     agent_session,
                     claude_command,
+                    home,
                     daemon_id,
+                    harnesses,
                 })
             } else {
                 Err(ConnectError::VersionMismatch {
@@ -262,6 +299,7 @@ where
             | ServerMessage::Terminal(_)
             | ServerMessage::MoveProgress(_)
             | ServerMessage::TasksChanged { .. }
+            | ServerMessage::HarnessesChanged { .. }
             | ServerMessage::SessionSearch(_)
             | ServerMessage::Ping,
         ) => Err(ConnectError::Unexpected),
@@ -404,6 +442,11 @@ fn dispatch(
                 .send_or_drop(Unnumbered::TasksChanged(tasks))
                 != Sent::Closed
         }
+        ServerMessage::HarnessesChanged { harnesses } => {
+            ends.unnumbered
+                .send_or_drop(Unnumbered::HarnessesChanged(harnesses))
+                != Sent::Closed
+        }
         ServerMessage::SessionSearch(progress) => {
             let progress = Unnumbered::SessionSearch(progress);
             ends.unnumbered.send_or_drop(progress) != Sent::Closed
@@ -516,7 +559,9 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: test_daemon::daemon_id(),
+                harnesses: Vec::new(),
             }
         );
     }
@@ -537,7 +582,9 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: test_daemon::daemon_id(),
+                harnesses: Vec::new(),
             })
             .await;
             peer
@@ -603,7 +650,9 @@ mod tests {
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: test_daemon::daemon_id(),
+                harnesses: Vec::new(),
             })
             .await;
             peer

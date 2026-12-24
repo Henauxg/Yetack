@@ -5,26 +5,30 @@
 //! 3. The client sends `Request`s; the daemon sends `Response`s and `Event`s, in any order.
 //! 4. When the hello says `heartbeat`, the daemon pings the client, which answers each `Ping`
 //!    with a `Pong`. The daemon drops such a client once it has sent nothing for a while.
+//! 5. When the hello says `attached_output_only`, the client gets the output of the terminals it
+//!    attached to, and of no other.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::account::Account;
 use crate::agent::AgentSummary;
 use crate::event::EventRecord;
+use crate::harness::{HarnessInfo, MachineHarness};
 use crate::ids::{AgentId, RequestId, Seq};
 use crate::move_progress::MoveProgress;
+use crate::profile::Profile;
 use crate::request::Request;
 use crate::response::ResponseResult;
 use crate::session_search::SessionSearchProgress;
 use crate::settings::Settings;
 use crate::task::Task;
 use crate::terminal::{DaemonId, TerminalUpdate};
-use crate::usage::{AccountPlanUsage, PlanUsage};
+use crate::usage::{PlanUsage, ProfilePlanUsage};
 
 /// Changes whenever a message changes shape. Client and daemon speak only the same version.
-pub const PROTOCOL_VERSION: u16 = 21;
+pub const PROTOCOL_VERSION: u16 = 26;
 
 /// How many characters of a commit id git shows in its short form.
 const SHORT_COMMIT_CHARS: usize = 7;
@@ -95,6 +99,11 @@ pub enum ClientMessage {
         /// out, which reads as no.
         #[serde(default)]
         heartbeat: bool,
+        /// Whether the client gets a terminal's output only from its `terminal.attach` to its
+        /// `terminal.detach`. An older client of this protocol leaves it out, which reads as no:
+        /// it gets every terminal's. An older daemon ignores it, and sends every terminal's.
+        #[serde(default)]
+        attached_output_only: bool,
     },
     Request {
         id: RequestId,
@@ -134,8 +143,15 @@ pub enum ServerMessage {
         /// unset, and from an older daemon of this protocol, which runs `claude` alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_command: Option<String>,
+        /// The daemon user's home folder (`HOME`, `USERPROFILE` on Windows), from which the app
+        /// expands a typed `~`. Absent when it is unset or relative, from an agent's session, and
+        /// from an older daemon of this protocol.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<PathBuf>,
         /// The daemon's id. The owner of a terminal on another machine names its daemon by it.
         daemon_id: DaemonId,
+        /// The harnesses the daemon runs agents in, with what the app may offer for each.
+        harnesses: Vec<HarnessInfo>,
     },
     /// The daemon closes the connection after it. Its shape stays the same in every protocol, so
     /// that a client of another protocol reads it.
@@ -163,6 +179,12 @@ pub enum ServerMessage {
     TasksChanged {
         tasks: Vec<Task>,
     },
+    /// The harnesses on the machine, as an update of one starts or ends: not numbered, not
+    /// logged, since a client asks `machine.harnesses` at each connection. An app of this protocol
+    /// that predates it skips it, as any message that does not decode.
+    HarnessesChanged {
+        harnesses: Vec<MachineHarness>,
+    },
     /// How far this client's search of the sessions is: not numbered, not logged, sent to that
     /// client alone. See [`SessionSearchProgress`].
     SessionSearch(SessionSearchProgress),
@@ -186,19 +208,19 @@ pub enum Catchup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub agents: Vec<AgentSummary>,
-    /// The default account's plan usage.
+    /// The default profile's plan usage.
     pub plan_usage: PlanUsage,
     pub settings: Settings,
     /// `None` before the daemon's first event.
     pub last_seq: Option<Seq>,
-    /// Every account, the default one first. Empty from a daemon that predates accounts, which
-    /// has the default account alone.
+    /// Every profile, the default one first. Empty from a daemon that predates profiles, which
+    /// has the default profile alone.
     #[serde(default)]
-    pub accounts: Vec<Account>,
-    /// The plan usage of each account other than the default one, once one of its agents
+    pub profiles: Vec<Profile>,
+    /// The plan usage of each profile other than the default one, once one of its agents
     /// reported it.
     #[serde(default)]
-    pub other_plan_usage: Vec<AccountPlanUsage>,
+    pub other_plan_usage: Vec<ProfilePlanUsage>,
 }
 
 #[cfg(test)]

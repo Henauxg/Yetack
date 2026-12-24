@@ -1,0 +1,16 @@
+{
+  "method": "turn/completed",
+  "params": {
+    "threadId": "thread-1",
+    "turn": {
+      "id": "turn-1",
+      "items": [],
+      "status": "failed",
+      "error": {
+        "message": "You are not signed in",
+        "codexErrorInfo": "unauthorized",
+        "additionalDetails": null
+      }
+    }
+  }
+}

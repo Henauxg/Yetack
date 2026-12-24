@@ -1,7 +1,9 @@
 //! The keyboard shortcuts of R4-parts, resolved against the state. The page's script decides
 //! which key presses reach here (`bridge`), so typing in a field is never taken over.
 
-use cockpit_protocol::{AgentId, ApprovalDecision, PlanDecision, PromptDelivery};
+use cockpit_protocol::{
+    AgentId, AllowOnce, ApprovalDecision, ItemId, PlanDecision, PromptDelivery,
+};
 use serde::Deserialize;
 
 use super::actions::{self, Direction, Step};
@@ -11,12 +13,12 @@ use super::drafts::Drafts;
 use super::find::{self, FindPane};
 use super::pages::PageKey;
 use super::requests::Outgoing;
-use super::transcript::WaitingKind;
+use super::transcript::{Waiting, WaitingKind};
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    accounts, agent_map, blocks_view, file_reread, file_tree, open_file, quotes, terminals,
-    to_handle,
+    agent_map, blocks_view, file_quotes, file_reread, file_tree, open_file, profiles, quotes,
+    reopen_files, terminals, to_handle,
 };
 use crate::keymap::{Chord, Command};
 use crate::prefs::EscStop;
@@ -67,6 +69,9 @@ pub struct KeyPress {
     /// the docks' pages.
     #[serde(default)]
     pub page: Option<String>,
+    /// The approval, question or plan whose waiting card in the chat has the focus.
+    #[serde(default)]
+    pub card: Option<ItemId>,
 }
 
 impl KeyPress {
@@ -140,6 +145,10 @@ fn run(
                 }
             }
         }
+        // It shows the files over a page, so an open page does not hold it back.
+        Command::ReopenFiles if state.ui.dialog.is_none() && !press.covered => {
+            reopen_files::reopen(state);
+        }
         Command::FileBack if no_dialog && target == KeyTarget::Page => {
             actions::travel_selected(state, Travel::Back)
         }
@@ -159,6 +168,7 @@ fn run(
         | Command::Rename
         | Command::MoveUp
         | Command::MoveDown
+        | Command::ReopenFiles
         | Command::FileBack
         | Command::FileForward => {}
     }
@@ -203,7 +213,8 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
             return Vec::new();
         }
         // The comment field closes first, and alone: a dialog behind it stays.
-        if quotes::cancel(drafts, state.ui.selected) {
+        let shown = file_quotes::shown_field(state, drafts);
+        if quotes::cancel(drafts, shown) {
             return Vec::new();
         }
         // In a page, Esc closes what is open there, and never the page nor a turn.
@@ -263,7 +274,7 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
     match press.target {
         KeyTarget::Composer => composer_key(state, drafts, agent, press),
         KeyTarget::Page if state.ui.dialog.is_none() && !press.covered => {
-            page_key(state, drafts, agent, &press.key)
+            page_key(state, drafts, agent, press)
         }
         KeyTarget::Page | KeyTarget::Field => Vec::new(),
     }
@@ -273,7 +284,8 @@ pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -
 /// first, as under one of the shared dialogs: the comment field, then an overlay that closes
 /// alone. Otherwise every overlay closes, and the app's dialog with them: returns whether it does.
 pub fn escape_under_cover(state: &mut AppState, drafts: &mut Drafts) -> bool {
-    if quotes::cancel(drafts, state.ui.selected) {
+    let shown = file_quotes::shown_field(state, drafts);
+    if quotes::cancel(drafts, shown) {
         return false;
     }
     keep_palette_dismissed(state, drafts);
@@ -282,6 +294,15 @@ pub fn escape_under_cover(state: &mut AppState, drafts: &mut Drafts) -> bool {
     }
     state.ui.close_all();
     true
+}
+
+/// Closes the palette of the "/" word being typed, for the rest of that word.
+pub fn dismiss_typed_palette(state: &mut AppState, drafts: &mut Drafts) {
+    keep_palette_dismissed(state, drafts);
+    state
+        .ui
+        .popover
+        .take_if(|open| *open == Popover::Palette(PaletteOrigin::Typed));
 }
 
 /// A palette opened by typing stays closed for the rest of its "/" word.
@@ -295,15 +316,20 @@ fn keep_palette_dismissed(state: &AppState, drafts: &mut Drafts) {
 
 /// A key outside text fields: it answers the waiting card, or with nothing waiting, Enter
 /// presses the sign-in card's "Send the message again".
-fn page_key(state: &mut AppState, drafts: &mut Drafts, agent: AgentId, key: &str) -> Vec<Outgoing> {
+fn page_key(
+    state: &mut AppState,
+    drafts: &mut Drafts,
+    agent: AgentId,
+    press: &KeyPress,
+) -> Vec<Outgoing> {
     let waits = state
         .agents
         .get(&agent)
         .is_some_and(|entry| entry.transcript.waiting().is_some());
-    if !waits && key == KEY_ENTER {
-        return accounts::send_again(state, agent);
+    if !waits && press.key == KEY_ENTER {
+        return profiles::send_again(state, agent);
     }
-    card_key(state, drafts, agent, key).unwrap_or_default()
+    card_key(state, drafts, agent, press).unwrap_or_default()
 }
 
 fn composer_key(
@@ -352,7 +378,7 @@ fn composer_key(
         }
     }
     if press.composer_text.is_empty() {
-        match card_key(state, drafts, agent, &press.key) {
+        match card_key(state, drafts, agent, press) {
             Some(answered) => return answered,
             None if press.key != KEY_ENTER => return Vec::new(),
             None => {}
@@ -381,39 +407,25 @@ fn sync_composer_text(state: &mut AppState, drafts: &mut Drafts, agent: AgentId,
 
 /// Y and N answer an approval or a plan. 1 to 9 pick an option of the question on screen, Left
 /// and Right show another question, and Enter sends the answers or shows the next question.
-/// `None` when the key does nothing to the waiting card.
+/// They answer the card that has the focus, else the last card to wait. `None` when the key does
+/// nothing to that card.
 fn card_key(
     state: &AppState,
     drafts: &mut Drafts,
     agent: AgentId,
-    key: &str,
+    press: &KeyPress,
 ) -> Option<Vec<Outgoing>> {
-    let waiting = state
-        .agents
-        .get(&agent)
-        .and_then(|entry| entry.transcript.waiting())?;
+    let key = press.key.as_str();
     let letter = key.to_lowercase();
+    let transcript = &state.agents.get(&agent)?.transcript;
+    let waiting = match press.card {
+        Some(card) => transcript.waiting_at(card),
+        None => transcript.waiting(),
+    }?;
     match (waiting.kind, letter.as_str()) {
-        (WaitingKind::Approval, KEY_YES) => Some(actions::answer_approval(
-            agent,
-            waiting.pending,
-            ApprovalDecision::Allow,
-        )),
-        (WaitingKind::Approval, KEY_NO) => Some(actions::answer_approval(
-            agent,
-            waiting.pending,
-            ApprovalDecision::Deny,
-        )),
-        (WaitingKind::Plan, KEY_YES) => Some(actions::answer_plan(
-            agent,
-            waiting.pending,
-            PlanDecision::AcceptEdits,
-        )),
-        (WaitingKind::Plan, KEY_NO) => Some(actions::answer_plan(
-            agent,
-            waiting.pending,
-            PlanDecision::KeepPlanning,
-        )),
+        (WaitingKind::Approval | WaitingKind::Plan, letter) => {
+            letter_answer(agent, waiting, letter)
+        }
         (WaitingKind::Question, _) if key == KEY_ENTER => {
             actions::enter_on_question(state, drafts, agent, waiting.item)
         }
@@ -431,16 +443,67 @@ fn card_key(
             actions::pick_by_number(state, drafts, agent, waiting.item, number);
             Some(Vec::new())
         }
-        _ => None,
+    }
+}
+
+/// Of Y and N, those that answer a card that waits.
+pub fn answer_letters(waiting: &Waiting) -> Vec<&'static str> {
+    let mut letters = ANSWER_KEYS.to_vec();
+    letters.retain(|letter| takes_letter(waiting, letter));
+    letters
+}
+
+/// Y never picks for good what the program does not allow just once.
+fn takes_letter(waiting: &Waiting, letter: &str) -> bool {
+    match waiting.kind {
+        WaitingKind::Approval if letter == KEY_YES => waiting.allow_once == AllowOnce::Offered,
+        WaitingKind::Approval | WaitingKind::Plan => ANSWER_KEYS.contains(&letter),
+        WaitingKind::Question => false,
+    }
+}
+
+/// What Y or N answers to a card that waits. `None` when the card takes no such answer.
+pub(super) fn letter_answer(
+    agent: AgentId,
+    waiting: Waiting,
+    letter: &str,
+) -> Option<Vec<Outgoing>> {
+    if !takes_letter(&waiting, letter) {
+        return None;
+    }
+    let Waiting { pending, kind, .. } = waiting;
+    let yes = letter == KEY_YES;
+    match kind {
+        WaitingKind::Approval => {
+            let decision = if yes {
+                ApprovalDecision::Allow
+            } else {
+                ApprovalDecision::Deny
+            };
+            Some(actions::answer_approval(agent, pending, decision))
+        }
+        WaitingKind::Plan => {
+            let decision = if yes {
+                PlanDecision::AcceptEdits
+            } else {
+                PlanDecision::KeepPlanning
+            };
+            Some(actions::answer_plan(agent, pending, decision))
+        }
+        WaitingKind::Question => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::slice;
+
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Answer, AnswerState, Approval, AskedQuestion, Base64,
-        CommandKind, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId, Question,
-        QuestionOption, Request, Selection, SignInWait, SlashCommand, TranscriptItem,
+        CommandKind, Decline, FreeText, Image, ImageMediaType, ItemBody, ItemId, Method, PendingId,
+        Question, QuestionOption, Request, Requirement, Selection, SignInWait, SlashCommand,
+        TranscriptItem,
     };
     use serde_json::Value;
 
@@ -448,6 +511,7 @@ mod tests {
     use crate::state::SettingsView;
     use crate::state::agent_map::MapMenu;
     use crate::state::app_state::{ConnectionState, Loadable};
+    use crate::state::file_quotes::LinePick;
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
     use crate::state::pages::{self, Page};
     use crate::state::projects::RuleKind;
@@ -467,6 +531,7 @@ mod tests {
             covered: false,
             in_find: false,
             page: None,
+            card: None,
         }
     }
 
@@ -500,6 +565,10 @@ mod tests {
     }
 
     fn approval() -> ItemBody {
+        approval_with(AllowOnce::Offered)
+    }
+
+    fn approval_with(allow_once: AllowOnce) -> ItemBody {
         ItemBody::Approval(Approval {
             pending: PendingId::new("request-3".to_owned()),
             tool: "Bash".to_owned(),
@@ -509,6 +578,8 @@ mod tests {
             reason: None,
             answer: AnswerState::Waiting,
             tool_call: None,
+            always: Vec::new(),
+            allow_once,
         })
     }
 
@@ -532,11 +603,15 @@ mod tests {
                 },
             ],
             selection: Selection::Single,
+            requirement: Requirement::Required,
+            free_text: FreeText::Accepted,
+            default_answer: None,
         };
         ItemBody::Question(Question {
             pending: PendingId::new("request-3".to_owned()),
             questions: vec![asked; count],
             answer: AnswerState::Waiting,
+            decline: Decline::Unavailable,
         })
     }
 
@@ -561,6 +636,7 @@ mod tests {
         let call = ToolCall {
             tool: "Agent".to_owned(),
             summary: "Clean up".to_owned(),
+            kind: None,
             input: Value::Null,
             status: ToolCallStatus::Running,
             output: None,
@@ -624,6 +700,15 @@ mod tests {
             "a key outside the map's page leaves it alone"
         );
         assert_eq!(selected(&state), Some(MapRow::Subagent(subagent)));
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.transcript.append(TranscriptItem {
+                id: ItemId::new(4),
+                parent: Some(subagent),
+                body: approval_with(AllowOnce::Unavailable),
+            });
+        }
+        let not_once = handle_key(&mut state, &mut drafts, &in_page(map, "y", KeyTarget::Page));
+        assert!(not_once.is_empty(), "the program takes no such answer");
         assert!(matches!(
             sent_answer(&answered),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Allow
@@ -653,6 +738,29 @@ mod tests {
 
         assert_eq!(from_the_message, Some("b.rs".into()));
         assert_eq!(from_the_page, Some("a.rs".into()));
+    }
+
+    #[test]
+    fn ctrl_shift_t_reopens_a_closed_file_from_the_message_and_not_under_a_dialog() {
+        let mut state = state(AgentStatus::Working, None);
+        let mut drafts = Drafts::default();
+        let agent = AgentId::new(1);
+        actions::open_file(&mut state, agent, PathBuf::from("a.rs"), None);
+        actions::close_tab(&mut state, agent, Path::new("a.rs"));
+        let keys = KeyPress {
+            shift: true,
+            target: KeyTarget::Composer,
+            ..ctrl("T")
+        };
+
+        state.ui.dialog = Some(Dialog::StopAgent(agent));
+        handle_key(&mut state, &mut drafts, &keys);
+        let under_a_dialog = state.ui.file_view(agent).is_some();
+        state.ui.dialog = None;
+        handle_key(&mut state, &mut drafts, &keys);
+
+        assert!(!under_a_dialog);
+        assert!(state.ui.file_view(agent).is_some());
     }
 
     #[test]
@@ -703,7 +811,7 @@ mod tests {
     /// the agent's turn.
     #[test]
     fn escape_closes_the_move_pages_dropdown_and_leaves_the_page_and_the_turn() {
-        use cockpit_protocol::ClaudeSessionId;
+        use cockpit_protocol::SessionId;
 
         use crate::state::{RelocateAction, RelocateMenu};
 
@@ -711,10 +819,10 @@ mod tests {
         let mut state = state(AgentStatus::Working, None);
         let agent = AgentId::new(1);
         if let Some(entry) = state.agents.get_mut(&agent) {
-            entry.summary.session = Some(ClaudeSessionId::new("session-1".to_owned()));
+            entry.summary.session = Some(SessionId::new("session-1".to_owned()));
         }
         crate::state::relocate::open(&mut state, &mut drafts, agent, RelocateAction::Fork);
-        crate::state::relocate::toggle_menu(&mut state, RelocateMenu::Account, agent);
+        crate::state::relocate::toggle_menu(&mut state, RelocateMenu::Profile, agent);
         let page = PageKey::Relocate(agent);
         let mut escape = |state: &mut AppState| {
             handle_key(
@@ -772,11 +880,11 @@ mod tests {
         let mut drafts = Drafts::default();
         let mut state = state(AgentStatus::NeedsYou, Some(approval()));
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(3),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "word".to_owned(),
             text: "word".to_owned(),
             code: false,
@@ -891,11 +999,11 @@ mod tests {
         let mut state = state(AgentStatus::Working, None);
         find::open(&mut state, &mut drafts, FindPane::Chat, "");
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(3),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "word".to_owned(),
             text: "word".to_owned(),
             code: false,
@@ -1277,6 +1385,32 @@ mod tests {
     }
 
     #[test]
+    fn escape_keeps_a_comment_whose_file_does_not_show() {
+        let mut drafts = Drafts::default();
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        the_machine_mut(&mut state).connection = ConnectionState::Connected;
+        let agent = AgentId::new(1);
+        state.ui.selected = Some(agent);
+        let file = Path::new("src/tz.rs");
+        let lines = file_quotes::text_lines("let zone;\n");
+        let passage = file_quotes::lines_passage(file, &lines, LinePick::one(1)).unwrap();
+        quotes::start(&mut drafts, agent, passage);
+        quotes::type_comment(&mut drafts, "Name it".to_owned());
+
+        handle_key(&mut state, &mut drafts, &press(KEY_ESCAPE, KeyTarget::Page));
+        let kept = drafts.quote_editor.is_some();
+        actions::open_file(&mut state, agent, file.to_owned(), Some(1));
+        handle_key(
+            &mut state,
+            &mut drafts,
+            &press(KEY_ESCAPE, KeyTarget::Field),
+        );
+
+        assert!(kept, "the text typed is not lost unseen");
+        assert_eq!(drafts.quote_editor, None);
+    }
+
+    #[test]
     fn escape_closes_the_shown_comment_field_alone_and_leaves_another_agents_field() {
         let mut drafts = Drafts::default();
         let mut state = state_with(vec![
@@ -1286,11 +1420,11 @@ mod tests {
         the_machine_mut(&mut state).connection = ConnectionState::Connected;
         state.ui.selected = Some(AgentId::new(1));
         let passage = quotes::Passage {
-            anchor: quotes::QuoteAnchor {
+            anchor: quotes::QuotePlace::Chat(quotes::QuoteAnchor {
                 item: ItemId::new(3),
                 start: Utf16Offset::new(0),
                 end: Utf16Offset::new(4),
-            },
+            }),
             raw: "word".to_owned(),
             text: "word".to_owned(),
             code: false,
@@ -1415,6 +1549,100 @@ mod tests {
         assert_eq!(state.ui.popover, None);
     }
 
+    /// A subagent asks too: its card is the last to wait, and has its answer picked.
+    #[test]
+    fn enter_on_a_question_card_answers_it_rather_than_the_last_one() {
+        let mut drafts = Drafts::default();
+        let mut state = state(AgentStatus::NeedsYou, Some(question()));
+        let last = PendingId::new("request-4".to_owned());
+        let ItemBody::Question(asked) = question() else {
+            panic!("a question card");
+        };
+        let later = Question {
+            pending: last.clone(),
+            ..asked
+        };
+        actions::pick_option(&mut drafts, &later, 0, 0);
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+            entry.transcript.append(TranscriptItem {
+                id: ItemId::new(4),
+                parent: None,
+                body: ItemBody::Question(later),
+            });
+        }
+        let on_first = |key: &str| KeyPress {
+            card: Some(ItemId::new(3)),
+            ..press(key, KeyTarget::Page)
+        };
+        let answered = |requests: &[Outgoing]| match &requests.first()?.request {
+            Request::AgentAnswer(params) => Some(params.pending.clone()),
+            _ => None,
+        };
+
+        let picked = handle_key(&mut state, &mut drafts, &on_first("2"));
+        let on_the_card = handle_key(&mut state, &mut drafts, &on_first(KEY_ENTER));
+        let elsewhere = handle_key(&mut state, &mut drafts, &press(KEY_ENTER, KeyTarget::Page));
+
+        assert_eq!(picked, []);
+        assert_eq!(
+            answered(&on_the_card),
+            Some(PendingId::new("request-3".to_owned()))
+        );
+        assert_eq!(answered(&elsewhere), Some(last));
+    }
+
+    /// A field under another name would read as no card, and the key would answer the last one.
+    #[test]
+    fn the_page_names_the_card_that_has_the_focus() {
+        let line = r#"{"key":"y","ctrl":false,"shift":false,"alt":false,"meta":false,
+            "target":"page","card":7}"#;
+
+        let press: KeyPress = serde_json::from_str(line).unwrap();
+
+        assert_eq!(press.card, Some(ItemId::new(7)));
+    }
+
+    #[test]
+    fn y_and_n_answer_the_card_with_the_focus_and_nothing_from_a_question() {
+        let ItemBody::Approval(first) = approval() else {
+            panic!("an approval card");
+        };
+        let last = PendingId::new("request-4".to_owned());
+        let later = ItemBody::Approval(Approval {
+            pending: last.clone(),
+            ..first
+        });
+        let pressed = |on: ItemBody, card: Option<ItemId>, key: &str| {
+            let mut state = state(AgentStatus::NeedsYou, Some(on));
+            if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+                entry.transcript.append(TranscriptItem {
+                    id: ItemId::new(4),
+                    parent: None,
+                    body: later.clone(),
+                });
+            }
+            let press = KeyPress {
+                card,
+                ..press(key, KeyTarget::Page)
+            };
+            let sent = handle_key(&mut state, &mut Drafts::default(), &press);
+            sent.into_iter()
+                .filter_map(|outgoing| match outgoing.request {
+                    Request::AgentAnswer(params) => Some(params.pending),
+                    _ => None,
+                })
+                .collect::<Vec<PendingId>>()
+        };
+        let first = PendingId::new("request-3".to_owned());
+        let on_first = Some(ItemId::new(3));
+
+        for key in [KEY_YES, KEY_NO] {
+            assert_eq!(pressed(approval(), on_first, key), slice::from_ref(&first));
+            assert_eq!(pressed(question(), on_first, key), []);
+            assert_eq!(pressed(question(), None, key), slice::from_ref(&last));
+        }
+    }
+
     #[test]
     fn escape_does_not_stop_an_agent_that_waits_for_you() {
         let mut drafts = Drafts::default();
@@ -1483,6 +1711,29 @@ mod tests {
             sent_answer(&allowed),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Allow
         ));
+        assert!(matches!(
+            sent_answer(&denied),
+            Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Deny
+        ));
+    }
+
+    #[test]
+    fn y_leaves_an_approval_the_program_does_not_allow_just_once() {
+        let mut drafts = Drafts::default();
+        let mut state = state(
+            AgentStatus::NeedsYou,
+            Some(approval_with(AllowOnce::Unavailable)),
+        );
+
+        let waiting = state
+            .selected()
+            .and_then(|entry| entry.transcript.waiting());
+        let letters = waiting.as_ref().map(answer_letters);
+        let allowed = handle_key(&mut state, &mut drafts, &press("y", KeyTarget::Page));
+        let denied = handle_key(&mut state, &mut drafts, &press("n", KeyTarget::Page));
+
+        assert_eq!(letters, Some(vec!["n"]), "the page types the y");
+        assert!(allowed.is_empty());
         assert!(matches!(
             sent_answer(&denied),
             Some(Answer::Approval(answer)) if answer.decision == ApprovalDecision::Deny
@@ -1912,7 +2163,7 @@ mod tests {
                 cost: CostUsd::new(0.0),
                 usage: TokenUsage::default(),
                 outcome: TurnOutcome::NotSignedIn,
-                error: Some("The account is not signed in".to_owned()),
+                error: Some("The profile is not signed in".to_owned()),
                 ended_at: None,
             }),
         ];

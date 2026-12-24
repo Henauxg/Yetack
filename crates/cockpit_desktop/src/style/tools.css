@@ -1,0 +1,989 @@
+/* Steps of a turn: a dot per step, on a line that links the turn's steps. */
+
+.step {
+  /* From the step's top to its dot's: the dot sits in the middle of a 13 or 14 px first line. */
+  --dot-top: 7px;
+  /* A card's first line sits below its padding. */
+  --card-dot-top: 21px;
+  --step: var(--dim);
+  position: relative;
+  padding-left: 22px;
+}
+
+.step:has(> .card),
+.step:has(> .card-leaving) {
+  --dot-top: var(--card-dot-top);
+}
+
+.step.step-running {
+  --step: var(--teal);
+}
+
+.step.step-done {
+  --step: var(--green);
+}
+
+.step.step-failed {
+  --step: var(--red);
+}
+
+.step.step-waiting {
+  --step: var(--amber);
+}
+
+.step-dot {
+  position: absolute;
+  top: var(--dot-top);
+  left: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--step);
+}
+
+/* A thinking neither succeeds nor fails: a hollow dot, quieter than a call's. */
+.step.thinking-step > .step-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--faint);
+}
+
+.think-label {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--dim);
+}
+
+.subagent-step .subagent-title {
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+/* The agent's text to you: the room around it tells it from the work. */
+.step.agent-says {
+  --dot-top: 15px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.step.agent-says > .step-dot {
+  background: var(--text-soft);
+  transition: opacity var(--motion-hover) var(--ease);
+}
+
+/* The time the agent wrote its text takes the place of its dot under the pointer, right-aligned
+   in the step's and the chat's left padding, so nothing moves. */
+.step-time {
+  position: absolute;
+  top: calc(var(--dot-top) - 3px);
+  right: calc(100% - 18px);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  transition:
+    opacity var(--motion-hover) var(--ease),
+    visibility var(--motion-hover) var(--ease);
+}
+
+/* Drawn content: a selection, a copy, a quote's offsets and the find leave it out. */
+.step-time::before {
+  content: attr(data-text);
+}
+
+.step.agent-says:hover > .step-time {
+  visibility: visible;
+  opacity: 1;
+}
+
+.step.agent-says:hover:has(> .step-time) > .step-dot {
+  opacity: 0;
+}
+
+.notice-line-icon.message + .notice-line-label {
+  color: var(--violet);
+}
+
+/* A run of work folded into one line: a ring in place of the dot, in the run's color. */
+.step.step-call.work-run > .step-dot {
+  top: var(--dot-top);
+  left: 0;
+  width: 7px;
+  height: 7px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--step);
+}
+
+.work-words {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.step-call .tool-meta.work-failed {
+  color: var(--red);
+}
+
+/* The rows of an open run, under its line, 6 px apart as calls in a row are. */
+.work-rows {
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: -8px;
+}
+
+.work-rows-clip {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.work-rows.arriving {
+  animation: work-rows-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.work-rows.leaving {
+  animation: work-rows-out var(--motion-out) var(--ease-in) forwards;
+}
+
+/* The rows are cut at the run's top and bottom only while they unfold or fold. Past that, the
+   steps' line runs out of the last row, and the focus rings past the rows' sides. */
+@keyframes work-rows-in {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    clip-path: inset(0 -24px);
+  }
+
+  to {
+    clip-path: inset(0 -24px);
+  }
+}
+
+@keyframes work-rows-out {
+  from {
+    clip-path: inset(0 -24px);
+  }
+
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    clip-path: inset(0 -24px);
+  }
+}
+
+/* The line crosses only the 6 px gap to the run's first row. */
+.transcript-entry:has(+ .work-rows) > .step.linked-below::after {
+  bottom: -6px;
+}
+
+/* A call-sized row after an open run sits as close as after a call. */
+.work-rows + .transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block):first-child) {
+  margin-top: -14px;
+}
+
+.work-rows:has(+ .transcript-entry > .step-call:first-child) > .work-rows-clip > .transcript-entry:last-child > .step-call.linked-below::after {
+  bottom: -6px;
+}
+
+/* The line runs through the dots' centers and across the column's 14 px gap, 2 px clear of each
+   dot. */
+.step.linked-above::before,
+.step.linked-below::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  width: 1px;
+  background: var(--line-control);
+}
+
+.step.linked-above::before {
+  top: 0;
+  height: calc(var(--dot-top) - 2px);
+}
+
+.step.linked-below::after {
+  top: calc(var(--dot-top) + 9px);
+  bottom: -14px;
+  transition: top var(--motion-hover) var(--ease);
+}
+
+/* The time in place of the dot reaches lower than the dot: the line starts below it. */
+.step.agent-says.linked-below:hover:has(> .step-time)::after {
+  top: calc(var(--dot-top) + 15px);
+}
+
+/* A tool call's row: smaller and dimmer than the agent's text, on a smaller dot. Calls in a row
+   sit closer together, so that the space around the agent's text tells the messages apart. */
+.step.step-call {
+  --dot-top: 6px;
+}
+
+.step.step-call > .step-dot {
+  top: calc(var(--dot-top) + 1px);
+  left: 1px;
+  width: 5px;
+  height: 5px;
+}
+
+/* A running step: in place of the dot, a 2 x 2 square of the spinner's pixels whose lit diagonal
+   swaps. Its colors step through registered properties, not its opacity: an opacity that steps
+   back to 1 makes the dot a layer of its own and back, and each change paints the whole window.
+   The square is centred where the dot is, so the done dot that follows takes its place. A card's
+   leaving and rising animations, later in this file, take the place of its own. */
+@property --step-pixel-lit {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --step-pixel-dim {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+
+.step.step-running > .step-dot,
+.step.step-call.work-run.step-running > .step-dot {
+  --pixel: max(var(--device-px), round(2px, var(--device-px)));
+  --pixel-gap: max(var(--device-px), round(1px, var(--device-px)));
+  --step-pixel-lit: var(--step);
+  --step-pixel-dim: color-mix(in srgb, var(--step) 18%, transparent);
+  top: round(calc(var(--dot-top) + 3.5px - var(--pixel) - var(--pixel-gap) / 2), var(--device-px));
+  left: round(calc(3.5px - var(--pixel) - var(--pixel-gap) / 2), var(--device-px));
+  width: calc(2 * var(--pixel) + var(--pixel-gap));
+  height: calc(2 * var(--pixel) + var(--pixel-gap));
+  border-radius: 0;
+  box-shadow: none;
+  background:
+    linear-gradient(var(--step-pixel-lit), var(--step-pixel-lit)) 0 0,
+    linear-gradient(var(--step-pixel-dim), var(--step-pixel-dim)) 100% 0,
+    linear-gradient(var(--step-pixel-dim), var(--step-pixel-dim)) 0 100%,
+    linear-gradient(var(--step-pixel-lit), var(--step-pixel-lit)) 100% 100%;
+  background-size: var(--pixel) var(--pixel);
+  background-repeat: no-repeat;
+  animation: step-checker calc(4 * var(--motion-step-frame)) step-end infinite;
+}
+
+@keyframes step-checker {
+  50% {
+    --step-pixel-lit: color-mix(in srgb, var(--step) 18%, transparent);
+    --step-pixel-dim: var(--step);
+  }
+}
+
+/* The first frame still says that the step runs. */
+@media (prefers-reduced-motion: reduce) {
+  .step.step-running > .step-dot,
+  .step.step-call.work-run.step-running > .step-dot {
+    animation: none;
+  }
+}
+
+.step-call .tool-name {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.step-call .call-description,
+.step-call .tool-meta {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.step-call .tool-summary {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.step-call .path-link {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* A request answered a moment ago: its card shrinks away. Alone, it takes its row and the column's
+   gap above it, and its dot fades. With the request's line, which unfolds above it in the same
+   time and easing, the row's height changes in one move, and the dot rises to the line. */
+.card-leaving {
+  --fold-gap: 0px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+  pointer-events: none;
+}
+
+/* The row's top margin goes from the entry's -6px to -20px, closing the column's 14px gap. */
+.transcript-entry.row-leaving {
+  animation: row-gap-out var(--motion-out) var(--ease-in) forwards;
+}
+
+@keyframes row-gap-out {
+  to {
+    margin-top: -20px;
+  }
+}
+
+.line-arriving {
+  --fold-gap: 0px;
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-out) var(--ease-in) backwards;
+}
+
+.card-leaving-body,
+.line-arriving-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.step:has(> .card-leaving) > .step-dot {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.step:has(> .card-to-line) > .step-dot {
+  animation: dot-rise var(--motion-out) var(--ease-in) backwards;
+}
+
+@keyframes dot-rise {
+  from {
+    top: var(--card-dot-top);
+  }
+}
+
+/* What you answered when Claude Code asked, on the call's line. */
+.answer-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.answer-tag.allowed > .icon {
+  color: var(--green);
+}
+
+.answer-tag.denied > .icon {
+  color: var(--red);
+}
+
+/* What an answered request asked about: its first line, cut to the line. */
+.approval-asked {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What you said when you denied a request, under what it asked, inside the same box. */
+.approval-denial {
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.io-row + .approval-denial {
+  border-top: 1px solid var(--line);
+}
+
+/* Where a call's file is, after its name: dim, and cut at its end when the line is narrow. */
+.call-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 6 px between calls and notice lines in a row, in place of the column's 14 px gap: the entry's
+   top margin is already -6 px. A "New" divider or an older-step note above the call keeps the
+   full gap. */
+.transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block)) + .transcript-entry:has(> :is(.step-call, .notice-line, .notice-line-block):first-child) {
+  margin-top: -14px;
+}
+
+/* The line then crosses only the 6 px gap: past it, it would run into the next call's dot. */
+.transcript-entry:has(+ .transcript-entry > .step-call:first-child) > .step-call.linked-below::after {
+  bottom: -6px;
+}
+
+/* The working line ends a running turn's line with the spinner in place of a dot. */
+.step.working {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.step-marker {
+  position: absolute;
+  top: calc(var(--dot-top) - 4px);
+  left: -4px;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+}
+
+.step.working.linked-above::before {
+  height: calc(var(--dot-top) - 6px);
+}
+
+/* A heading's top margin would lower it below its dot. */
+.step > .markdown > .md-heading:first-child {
+  margin-top: 0;
+}
+
+/* Tool calls. */
+
+.tool {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  --tool: var(--green);
+}
+
+.tool.running {
+  --tool: var(--teal);
+}
+
+.tool.waiting {
+  --tool: var(--amber);
+}
+
+.tool.failed {
+  --tool: var(--red);
+}
+
+.tool-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* A call whose input and output a click on its line shows or hides. */
+.tool-head.foldable {
+  margin: -2px -6px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color var(--motion-hover) var(--ease);
+}
+
+.tool-head.foldable:hover {
+  background: var(--hover);
+}
+
+.tool-head.foldable:active {
+  background: var(--pressed);
+}
+
+.call-fold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dim);
+}
+
+/* The chevron sets its own color. */
+.tool-head.foldable:hover .chevron {
+  color: var(--text);
+}
+
+.tool-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tool);
+}
+
+.tool-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.tool-name.mcp-server {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.call-description {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.tool-summary {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* A call's summary, such as a command, stays on the call's line and ends with an ellipsis. The
+   other parts of the line keep their width. */
+:is(.tool-head, .compact-tool):has(> .tool-summary) {
+  flex-wrap: nowrap;
+}
+
+:is(.tool-head, .compact-tool):has(> .tool-summary) > :not(.tool-summary) {
+  flex: none;
+}
+
+:is(.tool-head, .compact-tool) > .tool-summary {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tool-meta {
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.tool.running .tool-meta,
+.tool.waiting .tool-meta,
+.tool.failed .tool-meta {
+  color: var(--tool);
+}
+
+/* What a command or an MCP tool got (IN), over what it answered (OUT). */
+.tool-io {
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  overflow: hidden;
+}
+
+.tool.failed .tool-io {
+  border-color: #52302e;
+}
+
+.io-row {
+  --io-line-height: 1.55;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: var(--io-line-height);
+}
+
+.io-row + .io-row {
+  border-top: 1px solid var(--line);
+}
+
+.io-label {
+  padding-left: 10px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--dim);
+  user-select: none;
+}
+
+.io-text {
+  min-width: 0;
+  padding: 7px 10px 7px 0;
+}
+
+.io-text pre {
+  margin: 0;
+  font: inherit;
+  color: var(--text-soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.io-out pre {
+  color: var(--muted);
+}
+
+/* The fold script marks a row `data-tall` when its text takes more screen lines than the row's
+   `--fold-lines`. Only such a row folds, fades at the cut and shows its button. The script sets
+   `--fold-height` and `--full-height` on the clip, and the clip's height moves between them: the
+   state a clip enters sets the timing of the way there. */
+.io-clip,
+.message-clip {
+  position: relative;
+}
+
+.io-row[data-tall] .io-clip,
+.message-fold[data-tall] .message-clip {
+  max-height: var(--full-height);
+  overflow: hidden;
+  transition: max-height var(--motion-in) var(--ease-out);
+}
+
+.io-row[data-tall]:not(.unfolded) .io-clip,
+.message-fold[data-tall]:not(.unfolded) .message-clip {
+  max-height: var(--fold-height);
+  transition: max-height var(--motion-out) var(--ease-in);
+}
+
+.io-row[data-tall] .io-clip::after,
+.message-fold[data-tall] .message-clip::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 1.2em;
+  background: linear-gradient(to bottom, transparent, var(--well));
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--motion-out) var(--ease-in);
+}
+
+.io-row[data-tall]:not(.unfolded) .io-clip::after,
+.message-fold[data-tall]:not(.unfolded) .message-clip::after {
+  opacity: 1;
+  transition: opacity var(--motion-in) var(--ease-out);
+}
+
+.fold-lines {
+  display: none;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  /* WebKitGTK reads only the prefixed property. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.io-row[data-tall] .fold-lines {
+  display: block;
+}
+
+.io-row.unfolded .fold-more,
+.io-row:not(.unfolded) .fold-less {
+  display: none;
+}
+
+/* A row that keeps its last lines: the clip shows the end of its text, fades at its top, and its
+   button stands above it. */
+.io-row.fold-last[data-tall] .io-clip {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.io-row.fold-last[data-tall] .io-clip::after {
+  inset: 0 0 auto;
+  background: linear-gradient(to top, transparent, var(--well));
+}
+
+.io-row.fold-last .fold-lines {
+  margin: 0 0 4px;
+}
+
+/* A run of output lines that say the same thing, shown once: its count shows each line. */
+.repeat-count {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--line-strong);
+  color: var(--text-soft);
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.repeat-count.open {
+  background: var(--selected);
+  color: var(--muted);
+}
+
+/* A search in a list of calls, over what it found once opened. */
+.compact-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* A long message you sent folds as an IN or OUT row does. Its `--fold-height` is where its last
+   kept line ends. */
+.message-fold[data-tall] .message-clip::after {
+  background: linear-gradient(to bottom, transparent, var(--hover));
+  /* Sticks to the bottom of what shows, while the folded message scrolls under it. */
+  position: sticky;
+  display: block;
+  inset: auto 0 0;
+  margin-top: -1.2em;
+}
+
+/* A folded message scrolls with the wheel, without "Show more". The wheel goes on to the chat once
+   the message reaches its end. Unfolded, its height grows to its text's, so the scroll goes back
+   to 0. */
+.message-fold[data-tall]:not(.unfolded) .message-clip {
+  overflow-y: auto;
+}
+
+/* The fold script marks `data-end` a folded message scrolled to its end: no line is cut there. */
+.message-fold[data-tall]:not(.unfolded) .message-clip[data-end]::after {
+  opacity: 0;
+  transition: opacity var(--motion-out) var(--ease-in);
+}
+
+/* The clip cuts what goes past its edge, a focus ring drawn outside included. */
+.io-clip :focus-visible,
+.message-clip :focus-visible {
+  outline-offset: -2px;
+}
+
+.message-fold[data-tall] .fold-lines {
+  display: block;
+  margin-left: auto;
+}
+
+.message-fold.unfolded .fold-more,
+.message-fold:not(.unfolded) .fold-less {
+  display: none;
+}
+
+.path-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-decoration: underline;
+  text-decoration-color: #525252;
+  text-underline-offset: 3px;
+}
+
+/* The step's indent replaces the inline diff's own. */
+.tool > .inline-diff {
+  margin-left: 0;
+}
+
+.subagent-title {
+  font-size: 13px;
+}
+
+.subagent-body {
+  margin-left: 3px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compact-tool {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.compact-tool .tool-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.compact-tool .tool-summary {
+  font-size: 12px;
+}
+
+.subagent-result {
+  max-width: var(--prose-width);
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+/* Diffs. */
+
+.diff-box {
+  padding: 4px 0;
+  border-radius: 8px;
+  border: 1px solid var(--line-soft);
+  background: var(--well);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+/* Its height fits its rows: only a long line scrolls it, sideways. */
+.inline-diff {
+  margin-left: 15px;
+  overflow-y: hidden;
+}
+
+.approval-diff {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+/* A box that scrolls both ways shows a vertical scrollbar as soon as the horizontal one appears,
+   so the lines scroll sideways in a box of their own. */
+.approval-diff-lines {
+  overflow-y: hidden;
+}
+
+/* Every row as wide as the longest, so that a row's color spans the scrolled width and its gutter
+   can stick to the left edge all the way. */
+.diff-rows {
+  width: max-content;
+  min-width: 100%;
+}
+
+.diff-row {
+  --row-tint: transparent;
+  display: flex;
+  min-width: max-content;
+  min-height: 1.65em;
+  background: var(--row-tint);
+}
+
+.diff-row.added {
+  --row-tint: rgba(46, 160, 67, 0.14);
+}
+
+.diff-row.removed {
+  --row-tint: rgba(248, 81, 73, 0.12);
+}
+
+.diff-row.marked {
+  --row-tint: rgba(246, 193, 119, 0.14);
+}
+
+/* The line number and sign stay in place while the text scrolls sideways under them, so the
+   gutter repeats the row's tint over an opaque color. */
+.line-gutter {
+  position: sticky;
+  left: 0;
+  flex: none;
+  display: flex;
+  background: linear-gradient(var(--row-tint), var(--row-tint)), var(--well);
+  user-select: none;
+}
+
+/* Drawn content, which a selection skips and a copy leaves out: dragging over the rows copies the
+   code alone. */
+.line-number::before,
+.line-sign::before {
+  content: attr(data-text);
+}
+
+.diff-row.marked .line-gutter {
+  box-shadow: inset 3px 0 0 #f6c177;
+}
+
+/* The lines a read again of the file changed glow for a moment, the gutter with them. Two names
+   for one animation: a new update switches the class, which plays it again. */
+.diff-row.updated-even,
+.diff-row.updated-even .line-gutter {
+  animation: line-updated-even var(--motion-highlight) var(--ease) both;
+}
+
+.diff-row.updated-odd,
+.diff-row.updated-odd .line-gutter {
+  animation: line-updated-odd var(--motion-highlight) var(--ease) both;
+}
+
+@keyframes line-updated-even {
+  0%,
+  30% {
+    box-shadow: inset 0 0 0 100vmax rgba(45, 212, 191, 0.16);
+  }
+
+  100% {
+    box-shadow: inset 0 0 0 100vmax transparent;
+  }
+}
+
+@keyframes line-updated-odd {
+  0%,
+  30% {
+    box-shadow: inset 0 0 0 100vmax rgba(45, 212, 191, 0.16);
+  }
+
+  100% {
+    box-shadow: inset 0 0 0 100vmax transparent;
+  }
+}
+
+.line-number {
+  width: 40px;
+  flex: none;
+  padding-right: 8px;
+  text-align: right;
+  color: var(--dim);
+}
+
+.line-sign {
+  width: 14px;
+  flex: none;
+}
+
+.diff-row.added .line-sign {
+  color: var(--green);
+}
+
+.diff-row.removed .line-sign {
+  color: var(--red);
+}
+
+.line-text {
+  padding-right: 14px;
+  white-space: pre;
+}
+
+.line-text > span {
+  border-radius: 3px;
+}
+
+.word-added {
+  background: rgba(46, 160, 67, 0.45);
+}
+
+.word-removed {
+  background: rgba(248, 81, 73, 0.45);
+}
+
+.diff-row.folded .line-text {
+  color: var(--dim);
+}
+
+.more-lines {
+  display: block;
+  margin: 2px 0 0 54px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* The last row of a code block, a diff or a file cut at the line cap, and the one row of a diff
+   too large to show. */
+.lines-not-shown {
+  padding: 4px 12px;
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--dim);
+}

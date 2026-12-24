@@ -8,8 +8,8 @@ use std::mem;
 use std::path::PathBuf;
 
 use cockpit_protocol::{
-    AccountId, AgentId, AgentParams, Base64, Conversation, ExportEndParams, ExportOutcome,
-    ExportReadParams, ExportStartParams, ImportStartParams, ImportWriteParams, MemoryCopy, Prompt,
+    AgentId, AgentParams, Base64, Conversation, ExportEndParams, ExportOutcome, ExportReadParams,
+    ExportStartParams, ImportStartParams, ImportWriteParams, MemoryCopy, ProfileId, Prompt,
     Request, ResponseBody, ScheduleParams, ScheduledPrompt, ScheduledPromptId,
     ScheduledPromptParams, SendTrigger, Timestamp, TransferAction, TransferId, TransferParams,
 };
@@ -21,7 +21,7 @@ use super::projects::ProjectKey;
 use super::relocate::FormId;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::RelocateAction;
-use super::{actions, notification_levels, projects, quotes, relocate, sending};
+use super::{notification_levels, projects, quotes, relocate, sending};
 use crate::format;
 use crate::machine::MachineId;
 use crate::prefs::NotificationLevel;
@@ -38,7 +38,7 @@ pub struct TransferRun {
     pub agent: AgentId,
     pub action: RelocateAction,
     pub(super) to: MachineId,
-    pub(super) account: AccountId,
+    pub(super) profile: ProfileId,
     pub(super) folder: PathBuf,
     pub(super) memory: MemoryCopy,
     step: Step,
@@ -178,7 +178,7 @@ impl TransferRun {
         agent: AgentId,
         action: RelocateAction,
         to: MachineId,
-        account: AccountId,
+        profile: ProfileId,
         folder: PathBuf,
         memory: MemoryCopy,
     ) -> Self {
@@ -188,7 +188,7 @@ impl TransferRun {
             agent,
             action,
             to,
-            account,
+            profile,
             folder,
             memory,
             step: Step::Export,
@@ -214,7 +214,7 @@ impl TransferRun {
             agent: self.agent,
             action: self.action,
             machine: self.to,
-            account: self.account,
+            profile: self.profile,
             folder: self.folder.clone(),
             memory: self.memory,
         }
@@ -350,7 +350,7 @@ impl TransferRun {
             Step::Import => Request::SessionsImportStart(ImportStartParams {
                 conversation: self.conversation.clone()?,
                 action: self.transfer_action(),
-                account: self.account,
+                profile: self.profile,
                 folder: self.folder.clone(),
                 memory: self.memory,
             }),
@@ -687,7 +687,7 @@ fn hand_over(state: &mut AppState, drafts: &mut Drafts, to: AgentId) {
         RelocateAction::Move => state.ui.selected == Some(from),
     };
     if opens {
-        actions::select_agent(state, to);
+        move_progress::go_on(state, from, to);
     }
 }
 
@@ -736,8 +736,8 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentDetails, AgentStatus, ClaudeSessionId, Event, EventRecord, Image, ImageMediaType,
-        Mark, Method, Seq, TransferFile, TransferPart,
+        AgentDetails, AgentStatus, Event, EventRecord, HarnessKind, Image, ImageMediaType, Mark,
+        Method, Seq, SessionId, TransferFile, TransferPart,
     };
 
     use super::*;
@@ -745,7 +745,8 @@ mod tests {
     use crate::state::app_state::{AgentEntry, MachineState};
     use crate::state::drafts::Draft;
     use crate::state::fixtures::{state_with, summary, the_machine_mut};
-    use crate::state::{ConnectionState, NoteKind, apply};
+    use crate::state::move_progress::WentOn;
+    use crate::state::{ConnectionState, NoteKind, actions, apply};
 
     const SERVER: MachineId = MachineId::new(1);
 
@@ -764,7 +765,7 @@ mod tests {
             bytes,
         };
         Conversation {
-            session: ClaudeSessionId::new("session-1".to_owned()),
+            session: SessionId::new("session-1".to_owned()),
             title: "Agent 1".to_owned(),
             model: None,
             effort: None,
@@ -776,6 +777,7 @@ mod tests {
                 file(TransferPart::Side, "empty", 0),
                 file(TransferPart::Side, "a", 2),
             ],
+            harness: HarnessKind::ClaudeCode,
         }
     }
 
@@ -792,7 +794,7 @@ mod tests {
             agent(),
             action,
             SERVER,
-            AccountId::DEFAULT,
+            ProfileId::DEFAULT,
             PathBuf::from("/srv/work"),
             MemoryCopy::Leave,
         ));
@@ -940,10 +942,10 @@ mod tests {
             let (request, _, run) = next(&mut state);
             let result = match &request {
                 Request::AgentDetails(_) => Ok(ResponseBody::Details {
-                    details: AgentDetails {
+                    details: Box::new(AgentDetails {
                         scheduled_prompts: listed.clone(),
                         ..AgentDetails::default()
-                    },
+                    }),
                     last_seq: None,
                 }),
                 Request::AgentCancelScheduled(_) => Ok(ResponseBody::CancelledPrompt {
@@ -1390,7 +1392,7 @@ mod tests {
         for fails in [false, true] {
             let mut state = state(RelocateAction::Move);
             let mut other = summary(3, AgentStatus::Idle);
-            other.session = Some(ClaudeSessionId::new("session-3".to_owned()));
+            other.session = Some(SessionId::new("session-3".to_owned()));
             let other_id = other.id;
             state.agents.insert(other_id, AgentEntry::new(other));
             let mut drafts = Drafts::default();
@@ -1425,6 +1427,13 @@ mod tests {
         play(&mut state, &mut drafts, None);
 
         assert_eq!(state.ui.selected, Some(there()));
+        assert_eq!(
+            state.went_on,
+            Some(WentOn {
+                from: agent(),
+                to: there()
+            })
+        );
         assert_eq!(drafts.draft(agent()).unwrap().text, "Then the checkout");
         assert!(drafts.draft(there()).is_none());
     }
@@ -1438,6 +1447,7 @@ mod tests {
         play(&mut state, &mut drafts, None);
 
         assert_eq!(state.ui.selected, Some(agent()));
+        assert_eq!(state.went_on, None);
         let notes: Vec<&str> = state
             .ui
             .errors

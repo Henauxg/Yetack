@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use cockpit_client::ssh_key::PublicKey;
 use cockpit_client::{SignError, SignFuture, SshSigner};
-use jni::JNIEnv;
-use jni::objects::{JByteArray, JObject, JValue};
+use jni::objects::{JByteArray, JObject, JObjectArray, JString, JValue};
+use jni::strings::JNIStr;
+use jni::{Env, jni_sig, jni_str};
 
 use super::der::{self, DerError};
 use super::phone_key::{KeyPlace, KeyStore, PhoneKey};
@@ -16,13 +17,13 @@ use crate::platform::{Android, JavaError};
 const ALIAS: &str = "yetack-ssh";
 const PROVIDER: &str = "AndroidKeyStore";
 
-const KEY_STORE_CLASS: &str = "java/security/KeyStore";
-const GENERATOR_CLASS: &str = "java/security/KeyPairGenerator";
-const BUILDER_CLASS: &str = "android/security/keystore/KeyGenParameterSpec$Builder";
-const CURVE_CLASS: &str = "java/security/spec/ECGenParameterSpec";
-const FACTORY_CLASS: &str = "java/security/KeyFactory";
-const KEY_INFO_CLASS: &str = "android/security/keystore/KeyInfo";
-const SIGNATURE_CLASS: &str = "java/security/Signature";
+const KEY_STORE_CLASS: &JNIStr = jni_str!("java/security/KeyStore");
+const GENERATOR_CLASS: &JNIStr = jni_str!("java/security/KeyPairGenerator");
+const BUILDER_CLASS: &JNIStr = jni_str!("android/security/keystore/KeyGenParameterSpec$Builder");
+const CURVE_CLASS: &JNIStr = jni_str!("java/security/spec/ECGenParameterSpec");
+const FACTORY_CLASS: &JNIStr = jni_str!("java/security/KeyFactory");
+const KEY_INFO_CLASS: &JNIStr = jni_str!("android/security/keystore/KeyInfo");
+const SIGNATURE_CLASS: &JNIStr = jni_str!("java/security/Signature");
 
 const KEY_ALGORITHM: &str = "EC";
 const CURVE: &str = "secp256r1";
@@ -106,38 +107,38 @@ impl SshSigner for KeystoreSigner {
 }
 
 /// The Keystore, opened.
-fn key_store<'local>(env: &mut JNIEnv<'local>) -> Result<JObject<'local>, JavaError> {
+fn key_store<'local>(env: &mut Env<'local>) -> Result<JObject<'local>, JavaError> {
     let provider = env.new_string(PROVIDER)?;
     let store = env
         .call_static_method(
             KEY_STORE_CLASS,
-            "getInstance",
-            "(Ljava/lang/String;)Ljava/security/KeyStore;",
+            jni_str!("getInstance"),
+            jni_sig!("(Ljava/lang/String;)Ljava/security/KeyStore;"),
             &[JValue::Object(&provider)],
         )?
         .l()?;
     env.call_method(
         &store,
-        "load",
-        "(Ljava/security/KeyStore$LoadStoreParameter;)V",
+        jni_str!("load"),
+        jni_sig!("(Ljava/security/KeyStore$LoadStoreParameter;)V"),
         &[JValue::Object(&JObject::null())],
     )?;
     Ok(store)
 }
 
-fn contains_key(env: &mut JNIEnv<'_>, store: &JObject<'_>) -> Result<bool, JavaError> {
+fn contains_key(env: &mut Env<'_>, store: &JObject<'_>) -> Result<bool, JavaError> {
     let alias = env.new_string(ALIAS)?;
     let contains = env.call_method(
         store,
-        "containsAlias",
-        "(Ljava/lang/String;)Z",
+        jni_str!("containsAlias"),
+        jni_sig!("(Ljava/lang/String;)Z"),
         &[JValue::Object(&alias)],
     )?;
     Ok(contains.z()?)
 }
 
 /// Makes the key in the phone's secure chip when it has one, else where Android keeps its keys.
-fn make_key(env: &mut JNIEnv<'_>, context: &JObject<'_>) -> Result<(), JavaError> {
+fn make_key(env: &mut Env<'_>, context: &JObject<'_>) -> Result<(), JavaError> {
     if has_strongbox(env, context)? {
         // A chip may refuse, as when it is full.
         match generate(env, Chip::StrongBox) {
@@ -159,63 +160,63 @@ enum Chip {
     Default,
 }
 
-fn has_strongbox(env: &mut JNIEnv<'_>, context: &JObject<'_>) -> Result<bool, JavaError> {
+fn has_strongbox(env: &mut Env<'_>, context: &JObject<'_>) -> Result<bool, JavaError> {
     let packages = env
         .call_method(
             context,
-            "getPackageManager",
-            "()Landroid/content/pm/PackageManager;",
+            jni_str!("getPackageManager"),
+            jni_sig!("()Landroid/content/pm/PackageManager;"),
             &[],
         )?
         .l()?;
     let feature = env.new_string(STRONGBOX_FEATURE)?;
     let has = env.call_method(
         &packages,
-        "hasSystemFeature",
-        "(Ljava/lang/String;)Z",
+        jni_str!("hasSystemFeature"),
+        jni_sig!("(Ljava/lang/String;)Z"),
         &[JValue::Object(&feature)],
     )?;
     Ok(has.z()?)
 }
 
-fn generate(env: &mut JNIEnv<'_>, chip: Chip) -> Result<(), JavaError> {
+fn generate(env: &mut Env<'_>, chip: Chip) -> Result<(), JavaError> {
     let alias = env.new_string(ALIAS)?;
     let builder = env.new_object(
         BUILDER_CLASS,
-        "(Ljava/lang/String;I)V",
+        jni_sig!("(Ljava/lang/String;I)V"),
         &[JValue::Object(&alias), JValue::Int(PURPOSE_SIGN)],
     )?;
     let curve_name = env.new_string(CURVE)?;
     let curve = env.new_object(
         CURVE_CLASS,
-        "(Ljava/lang/String;)V",
+        jni_sig!("(Ljava/lang/String;)V"),
         &[JValue::Object(&curve_name)],
     )?;
     env.call_method(
         &builder,
-        "setAlgorithmParameterSpec",
-        "(Ljava/security/spec/AlgorithmParameterSpec;)Landroid/security/keystore/KeyGenParameterSpec$Builder;",
+        jni_str!("setAlgorithmParameterSpec"),
+        jni_sig!("(Ljava/security/spec/AlgorithmParameterSpec;)Landroid/security/keystore/KeyGenParameterSpec$Builder;"),
         &[JValue::Object(&curve)],
     )?;
     let digest = env.new_string(DIGEST)?;
-    let digests = env.new_object_array(1, "java/lang/String", &digest)?;
+    let digests = JObjectArray::<JString>::new(env, /* length */ 1, &digest)?;
     env.call_method(
         &builder,
-        "setDigests",
-        "([Ljava/lang/String;)Landroid/security/keystore/KeyGenParameterSpec$Builder;",
+        jni_str!("setDigests"),
+        jni_sig!("([Ljava/lang/String;)Landroid/security/keystore/KeyGenParameterSpec$Builder;"),
         &[JValue::Object(&digests)],
     )?;
     env.call_method(
         &builder,
-        "setIsStrongBoxBacked",
-        "(Z)Landroid/security/keystore/KeyGenParameterSpec$Builder;",
-        &[JValue::Bool(u8::from(chip == Chip::StrongBox))],
+        jni_str!("setIsStrongBoxBacked"),
+        jni_sig!("(Z)Landroid/security/keystore/KeyGenParameterSpec$Builder;"),
+        &[JValue::Bool(chip == Chip::StrongBox)],
     )?;
     let spec = env
         .call_method(
             &builder,
-            "build",
-            "()Landroid/security/keystore/KeyGenParameterSpec;",
+            jni_str!("build"),
+            jni_sig!("()Landroid/security/keystore/KeyGenParameterSpec;"),
             &[],
         )?
         .l()?;
@@ -224,73 +225,75 @@ fn generate(env: &mut JNIEnv<'_>, chip: Chip) -> Result<(), JavaError> {
     let generator = env
         .call_static_method(
             GENERATOR_CLASS,
-            "getInstance",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/KeyPairGenerator;",
+            jni_str!("getInstance"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/security/KeyPairGenerator;"),
             &[JValue::Object(&algorithm), JValue::Object(&provider)],
         )?
         .l()?;
     env.call_method(
         &generator,
-        "initialize",
-        "(Ljava/security/spec/AlgorithmParameterSpec;)V",
+        jni_str!("initialize"),
+        jni_sig!("(Ljava/security/spec/AlgorithmParameterSpec;)V"),
         &[JValue::Object(&spec)],
     )?;
     env.call_method(
         &generator,
-        "generateKeyPair",
-        "()Ljava/security/KeyPair;",
+        jni_str!("generateKeyPair"),
+        jni_sig!("()Ljava/security/KeyPair;"),
         &[],
     )?;
     Ok(())
 }
 
 /// The public key, in DER.
-fn public_key(env: &mut JNIEnv<'_>, store: &JObject<'_>) -> Result<Vec<u8>, JavaError> {
+fn public_key(env: &mut Env<'_>, store: &JObject<'_>) -> Result<Vec<u8>, JavaError> {
     let alias = env.new_string(ALIAS)?;
     let certificate = env
         .call_method(
             store,
-            "getCertificate",
-            "(Ljava/lang/String;)Ljava/security/cert/Certificate;",
+            jni_str!("getCertificate"),
+            jni_sig!("(Ljava/lang/String;)Ljava/security/cert/Certificate;"),
             &[JValue::Object(&alias)],
         )?
         .l()?;
     let key = env
         .call_method(
             &certificate,
-            "getPublicKey",
-            "()Ljava/security/PublicKey;",
+            jni_str!("getPublicKey"),
+            jni_sig!("()Ljava/security/PublicKey;"),
             &[],
         )?
         .l()?;
-    let encoded = env.call_method(&key, "getEncoded", "()[B", &[])?.l()?;
-    Ok(env.convert_byte_array(JByteArray::from(encoded))?)
+    let encoded = env
+        .call_method(&key, jni_str!("getEncoded"), jni_sig!("()[B"), &[])?
+        .l()?;
+    Ok(env.convert_byte_array(env.cast_local::<JByteArray>(encoded)?)?)
 }
 
 /// The private key's handle, whose bytes stay in the Keystore.
 fn private_key<'local>(
-    env: &mut JNIEnv<'local>,
+    env: &mut Env<'local>,
     store: &JObject<'_>,
 ) -> Result<JObject<'local>, JavaError> {
     let alias = env.new_string(ALIAS)?;
     let key = env.call_method(
         store,
-        "getKey",
-        "(Ljava/lang/String;[C)Ljava/security/Key;",
+        jni_str!("getKey"),
+        jni_sig!("(Ljava/lang/String;[C)Ljava/security/Key;"),
         &[JValue::Object(&alias), JValue::Object(&JObject::null())],
     )?;
     Ok(key.l()?)
 }
 
-fn key_place(env: &mut JNIEnv<'_>, store: &JObject<'_>) -> Result<KeyPlace, JavaError> {
+fn key_place(env: &mut Env<'_>, store: &JObject<'_>) -> Result<KeyPlace, JavaError> {
     let key = private_key(env, store)?;
     let algorithm = env.new_string(KEY_ALGORITHM)?;
     let provider = env.new_string(PROVIDER)?;
     let factory = env
         .call_static_method(
             FACTORY_CLASS,
-            "getInstance",
-            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/KeyFactory;",
+            jni_str!("getInstance"),
+            jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/security/KeyFactory;"),
             &[JValue::Object(&algorithm), JValue::Object(&provider)],
         )?
         .l()?;
@@ -298,17 +301,21 @@ fn key_place(env: &mut JNIEnv<'_>, store: &JObject<'_>) -> Result<KeyPlace, Java
     let info = env
         .call_method(
             &factory,
-            "getKeySpec",
-            "(Ljava/security/Key;Ljava/lang/Class;)Ljava/security/spec/KeySpec;",
+            jni_str!("getKeySpec"),
+            jni_sig!("(Ljava/security/Key;Ljava/lang/Class;)Ljava/security/spec/KeySpec;"),
             &[JValue::Object(&key), JValue::Object(&info_class)],
         )?
         .l()?;
     let sdk = env
-        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+        .get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        )?
         .i()?;
     if sdk >= SECURITY_LEVEL_SDK {
         let level = env
-            .call_method(&info, "getSecurityLevel", "()I", &[])?
+            .call_method(&info, jni_str!("getSecurityLevel"), jni_sig!("()I"), &[])?
             .i()?;
         return Ok(match level {
             LEVEL_STRONGBOX => KeyPlace::StrongBox,
@@ -318,7 +325,12 @@ fn key_place(env: &mut JNIEnv<'_>, store: &JObject<'_>) -> Result<KeyPlace, Java
         });
     }
     let secure = env
-        .call_method(&info, "isInsideSecureHardware", "()Z", &[])?
+        .call_method(
+            &info,
+            jni_str!("isInsideSecureHardware"),
+            jni_sig!("()Z"),
+            &[],
+        )?
         .z()?;
     Ok(if secure {
         KeyPlace::Keystore
@@ -328,26 +340,33 @@ fn key_place(env: &mut JNIEnv<'_>, store: &JObject<'_>) -> Result<KeyPlace, Java
 }
 
 /// Signs `data` whole. The answer is in DER.
-fn sign(env: &mut JNIEnv<'_>, data: &[u8]) -> Result<Vec<u8>, JavaError> {
+fn sign(env: &mut Env<'_>, data: &[u8]) -> Result<Vec<u8>, JavaError> {
     let store = key_store(env)?;
     let key = private_key(env, &store)?;
     let algorithm = env.new_string(SIGNATURE_ALGORITHM)?;
     let signature = env
         .call_static_method(
             SIGNATURE_CLASS,
-            "getInstance",
-            "(Ljava/lang/String;)Ljava/security/Signature;",
+            jni_str!("getInstance"),
+            jni_sig!("(Ljava/lang/String;)Ljava/security/Signature;"),
             &[JValue::Object(&algorithm)],
         )?
         .l()?;
     env.call_method(
         &signature,
-        "initSign",
-        "(Ljava/security/PrivateKey;)V",
+        jni_str!("initSign"),
+        jni_sig!("(Ljava/security/PrivateKey;)V"),
         &[JValue::Object(&key)],
     )?;
     let bytes = env.byte_array_from_slice(data)?;
-    env.call_method(&signature, "update", "([B)V", &[JValue::Object(&bytes)])?;
-    let signed = env.call_method(&signature, "sign", "()[B", &[])?.l()?;
-    Ok(env.convert_byte_array(JByteArray::from(signed))?)
+    env.call_method(
+        &signature,
+        jni_str!("update"),
+        jni_sig!("([B)V"),
+        &[JValue::Object(&bytes)],
+    )?;
+    let signed = env
+        .call_method(&signature, jni_str!("sign"), jni_sig!("()[B"), &[])?
+        .l()?;
+    Ok(env.convert_byte_array(env.cast_local::<JByteArray>(signed)?)?)
 }

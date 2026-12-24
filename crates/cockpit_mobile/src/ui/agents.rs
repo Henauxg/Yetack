@@ -1,12 +1,14 @@
 //! The agents list, the app's home.
 
 use cockpit_app::state::AppState;
+use cockpit_app::state::agent_badge::AgentBadge;
 use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
-use super::icons::{Icon, IconKind};
+use super::icons::{HarnessLogo, Icon, IconKind};
 use super::parts::{Button, ButtonKind, Callout, CalloutTone, Empty, TapButton};
+use super::presence::use_presence;
 use crate::agents_view::{
     self, AgentRow, AgentsView, ContextShare, FilterChip, FilterChoice, FilterPill, Group,
     GroupHead, GroupIcon, GroupItem, RowTime,
@@ -25,6 +27,13 @@ pub fn Agents() -> Element {
     rsx! {
         header { class: "appbar flat home",
             div { class: "appbar-title", h1 { class: "t", "Agents" } }
+            if !state.machines.is_empty() {
+                TapButton {
+                    icon: IconKind::Plus,
+                    label: "New agent",
+                    onclick: move |()| open_new_agent(phone),
+                }
+            }
             TapButton {
                 icon: IconKind::Server,
                 label: if marked { "Machines, one needs a look" } else { "Machines" },
@@ -60,6 +69,10 @@ pub fn Agents() -> Element {
             }
         }
     }
+}
+
+fn open_new_agent(phone: Phone) {
+    phone.update_form(PhoneState::open_new_agent);
 }
 
 /// Why the list is empty, and what to do about it.
@@ -147,6 +160,11 @@ fn NoAgents() -> Element {
                 icon: IconKind::Server,
                 title: "No agent",
                 text: "No agent runs on your servers.",
+                Button {
+                    kind: ButtonKind::Primary,
+                    onclick: move |()| open_new_agent(phone),
+                    "New agent"
+                }
                 {machines}
             }
         },
@@ -311,7 +329,14 @@ fn AgentRowView(row: AgentRow) -> Element {
         }
     }
     rsx! {
-        button { class, onclick: move |_| phone.update(|state, own| own.open_agent(state, agent)),
+        button {
+            class,
+            onclick: move |_| phone.update(|state, own| own.open_agent(state, agent)),
+            // A long press, or a mouse's right button.
+            oncontextmenu: move |event| {
+                event.prevent_default();
+                phone.change_phone(|own| own.picker = Some(Picker::AgentRow(agent)));
+            },
             span { class: "status-dot", aria_hidden: true }
             span { class: "row-main",
                 span { class: "row-line",
@@ -332,8 +357,8 @@ fn AgentRowView(row: AgentRow) -> Element {
                     }
                 }
                 span { class: "row-line",
-                    if let Some(account) = &row.account {
-                        AccountLetter { name: account.name.clone(), color: account.color.css() }
+                    if let Some(badge) = row.badge.clone() {
+                        AgentBadgeView { badge }
                     }
                     if let Some(machine) = &row.machine {
                         span { class: "head-machine",
@@ -341,7 +366,7 @@ fn AgentRowView(row: AgentRow) -> Element {
                             span { class: "ellipsis", "{machine}" }
                         }
                     }
-                    span { class: if row.warns { "row-activity warning" } else { "row-activity" }, "{row.activity}" }
+                    RowActivity { activity: row.activity, warns: row.warns, moving: row.moving }
                     if row.tasks.is_some() || row.context.is_some() {
                         span { class: "row-meter",
                             if let Some(tasks) = &row.tasks {
@@ -358,12 +383,45 @@ fn AgentRowView(row: AgentRow) -> Element {
     }
 }
 
-/// The first letter of the account's name, in its color.
+/// What the agent does, or how far its fork or move is.
 #[component]
-fn AccountLetter(name: String, color: String) -> Element {
-    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+fn RowActivity(activity: String, warns: bool, moving: Option<String>) -> Element {
+    // The rows draw with the list: only a move that ended since fades its row's words back in.
+    let mut moved = use_hook(|| CopyValue::new(false));
+    let Some(shown) = use_presence(moving) else {
+        let back = if *moved.peek() { " back" } else { "" };
+        let warning = if warns { " warning" } else { "" };
+        return rsx! {
+            span { class: "row-activity{warning}{back}", "{activity}" }
+        };
+    };
+    moved.set(true);
     rsx! {
-        span { class: "acct-letter", style: "--acct: {color}", role: "img", aria_label: "{name}", "{letter}" }
+        span {
+            class: if shown.leaving { "row-activity row-moving leaving" } else { "row-activity row-moving" },
+            span { class: "spinner", aria_hidden: true }
+            span { class: "ellipsis", "{shown.value}" }
+        }
+    }
+}
+
+/// The agent's program and profile, where their names have no room.
+#[component]
+fn AgentBadgeView(badge: AgentBadge) -> Element {
+    let class = badge.class();
+    rsx! {
+        span {
+            class,
+            style: badge.color.map(|color| format!("--acct: {}", color.css())),
+            role: "img",
+            aria_label: "{badge.title}",
+            if let Some(program) = badge.logo {
+                HarnessLogo { program }
+            }
+            if let Some(letters) = &badge.letters {
+                "{letters}"
+            }
+        }
     }
 }
 

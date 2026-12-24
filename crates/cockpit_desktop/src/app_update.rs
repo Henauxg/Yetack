@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use cockpit_app::{format, version_order};
-use cockpit_protocol::{BuildCommit, ReleaseVersion, Timestamp};
+use cockpit_protocol::{BuildCommit, HarnessVersion, ReleaseVersion, Timestamp};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -30,6 +30,9 @@ pub struct UpdatePrefs {
     /// When the last check got GitHub's answer, in Unix seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_check: Option<u64>,
+    /// The newest Claude Code the last check found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_code: Option<HarnessVersion>,
 }
 
 impl Default for UpdatePrefs {
@@ -38,6 +41,7 @@ impl Default for UpdatePrefs {
             check: true,
             skipped: None,
             last_check: None,
+            claude_code: None,
         }
     }
 }
@@ -683,6 +687,9 @@ fn close_card(desktop: &mut DesktopState) {
 /// Turned off, the setting forgets the release it found, unless an update of it runs.
 pub fn set_check(desktop: &mut DesktopState, check: bool) {
     desktop.prefs.updates.check = check;
+    if !check {
+        desktop.prefs.updates.claude_code = None;
+    }
     if !check && desktop.app_update.run.is_none() {
         desktop.app_update.release = None;
     }

@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+    "sessionId": "session-1",
+    "update": {
+      "sessionUpdate": "session_message",
+      "messageId": "message-7",
+      "senderSessionId": "session-2",
+      "recipientSessionId": "session-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Two rates are old."
+        }
+      ]
+    }
+  }
+}

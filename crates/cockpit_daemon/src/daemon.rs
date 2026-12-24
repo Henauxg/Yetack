@@ -75,7 +75,7 @@ fn stop_leftovers(restored: &mut Restored) {
     let recorded: Vec<RecordedProcess> = restored
         .agents
         .iter_mut()
-        .filter_map(|(record, _)| record.process.take())
+        .filter_map(|agent| agent.record.process.take())
         .collect();
     machine_load::stop_leftovers(&recorded);
 }
@@ -119,7 +119,7 @@ mod tests {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::process::{Command, Stdio};
 
-    use cockpit_protocol::{AccountId, AgentId, Mark, Position, ProcessId, Timestamp};
+    use cockpit_protocol::{AgentId, HarnessKind, Mark, Position, ProcessId, ProfileId, Timestamp};
     use rustix::process::Signal;
 
     use super::*;
@@ -134,6 +134,7 @@ mod tests {
         let config = DaemonConfig {
             state_dir: temp.path().join("state"),
             claude_program: temp.path().join("no-claude"),
+            codex_program: temp.path().join("no-codex"),
             claude_config_dir: temp.path().join("claude"),
             claude_config_source: ClaudeConfigSource::Home,
         };
@@ -162,10 +163,14 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
+                taken_up: None,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -175,7 +180,7 @@ mod tests {
 
         let status = leftover.wait().unwrap();
         assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
-        let (record, _) = prepared.restored.agents.first().unwrap();
+        let record = &prepared.restored.agents.first().unwrap().record;
         assert_eq!(record.process, None);
         assert!(record.running, "the agent still resumes");
     }

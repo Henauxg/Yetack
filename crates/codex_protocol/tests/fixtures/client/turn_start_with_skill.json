@@ -1,0 +1,19 @@
+{
+  "id": 1,
+  "method": "turn/start",
+  "params": {
+    "threadId": "thread-1",
+    "input": [
+      {
+        "type": "text",
+        "text": "/tidy the cart"
+      },
+      {
+        "type": "skill",
+        "name": "tidy",
+        "path": "/srv/shop/.agents/skills/tidy/SKILL.md"
+      }
+    ],
+    "clientUserMessageId": "prompt-1"
+  }
+}

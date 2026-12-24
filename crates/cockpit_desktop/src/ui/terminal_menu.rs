@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use cockpit_app::state::terminal_menu::{self, MenuSpot, TerminalItem, TerminalLink};
-use cockpit_app::state::{actions, docks, terminals};
+use cockpit_app::state::{actions, terminals};
 use cockpit_protocol::{AgentId, TerminalId};
 use dioxus::prelude::*;
 
@@ -107,10 +107,9 @@ fn run(cockpit: Cockpit, script: TerminalScript, spot: &MenuSpot, item: Terminal
         TerminalItem::Paste => paste(cockpit, script, agent, terminal),
         TerminalItem::SelectAll => script.act(agent, terminal, PageAction::SelectAll),
         TerminalItem::Clear => script.act(agent, terminal, PageAction::Clear),
-        TerminalItem::NewTerminal => cockpit.change(|state| {
-            let dock = docks::terminal_dock(state, agent, terminal);
-            terminals::open(state, agent, None, dock)
-        }),
+        TerminalItem::NewTerminal => {
+            cockpit.change(|state| terminals::open_beside(state, agent, terminal));
+        }
         TerminalItem::MoveTo(dock) => cockpit.update(|state| {
             terminals::move_terminal(state, agent, terminal, dock, None);
         }),

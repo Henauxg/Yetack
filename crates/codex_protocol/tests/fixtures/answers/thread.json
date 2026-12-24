@@ -1,0 +1,29 @@
+{
+  "thread": {
+    "id": "thread-1",
+    "sessionId": "thread-1",
+    "cliVersion": "0.171.0",
+    "createdAt": 1700000000,
+    "updatedAt": 1700000000,
+    "cwd": "/srv/shop",
+    "ephemeral": false,
+    "modelProvider": "openai",
+    "preview": "Fix the cart",
+    "projectId": null,
+    "source": "appServer",
+    "status": {
+      "type": "idle"
+    },
+    "turns": [],
+    "name": "Cart totals"
+  },
+  "model": "gpt-example",
+  "modelProvider": "openai",
+  "reasoningEffort": "medium",
+  "approvalPolicy": "on-request",
+  "approvalsReviewer": "user",
+  "cwd": "/srv/shop",
+  "sandbox": {
+    "type": "workspaceWrite"
+  }
+}

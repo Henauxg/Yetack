@@ -8,7 +8,8 @@ use strum::VariantArray;
 
 use crate::agent::{Effort, Mark, PermissionMode};
 use crate::base64_bytes::Base64;
-use crate::ids::{AccountId, AgentId, ClaudeSessionId};
+use crate::harness::HarnessKind;
+use crate::ids::{AgentId, ProfileId, SessionId};
 use crate::request::MemoryCopy;
 
 /// The most bytes of a chunk, before base64: well under a line's limit.
@@ -62,7 +63,10 @@ pub struct TransferFile {
 /// A conversation as its daemon describes it to the one that takes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Conversation {
-    pub session: ClaudeSessionId,
+    pub session: SessionId,
+    /// The program it belongs to: only a profile of the same one takes it.
+    #[serde(default)]
+    pub harness: HarnessKind,
     pub title: String,
     pub model: Option<String>,
     pub effort: Option<Effort>,
@@ -94,7 +98,7 @@ pub struct ConversationParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationPlace {
     pub folder: PathBuf,
-    pub account: AccountId,
+    pub profile: ProfileId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +155,7 @@ pub struct ExportEndParams {
 pub struct ImportStartParams {
     pub conversation: Conversation,
     pub action: TransferAction,
-    pub account: AccountId,
+    pub profile: ProfileId,
     /// Absolute, on the machine that takes the conversation.
     pub folder: PathBuf,
     /// What the user chose: a conversation that brings notes unasked is refused.

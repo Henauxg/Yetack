@@ -1,13 +1,15 @@
 //! `/reload-skills` and `/reload-plugins`. Claude Code runs headless here, so these commands
-//! do nothing as prompts: the app sends the daemon's request instead, and a note says what the
-//! reload found.
+//! do nothing as prompts, and Codex would read them as text: the app sends the daemon's request
+//! instead, and a note says what the reload found.
 
 use cockpit_protocol::{
-    AgentId, AgentParams, AgentStatus, COMMAND_PREFIX, CommandChanges, Request, ResponseBody,
+    AgentId, AgentParams, AgentStatus, COMMAND_PREFIX, Capability, CommandChanges, Request,
+    ResponseBody,
 };
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::app_state::AppState;
+use super::harnesses;
 use super::requests::{Outgoing, Purpose};
 use crate::format;
 use crate::machine::MachineId;
@@ -47,6 +49,13 @@ impl Reload {
         }
     }
 
+    fn capability(self) -> Capability {
+        match self {
+            Self::Skills => Capability::ReloadSkills,
+            Self::Plugins => Capability::ReloadPlugins,
+        }
+    }
+
     fn request(self, agent: AgentId) -> Request {
         let params = AgentParams { agent };
         match self {
@@ -54,6 +63,15 @@ impl Reload {
             Self::Plugins => Request::AgentReloadPlugins(params),
         }
     }
+}
+
+/// The reloads the agent's program has.
+pub fn offered(state: &AppState, agent: AgentId) -> Vec<Reload> {
+    Reload::VARIANTS
+        .iter()
+        .copied()
+        .filter(|reload| !harnesses::agent_lacks(state, agent, reload.capability()))
+        .collect()
 }
 
 /// The reload a message asks for: the command alone, as `/reload-skills`.
@@ -66,7 +84,7 @@ pub fn start(state: &mut AppState, agent: AgentId, reload: Reload) -> Option<Out
     let entry = state.agents.get(&agent)?;
     if entry.summary.status == AgentStatus::Exited {
         state.ui.report(format!(
-            "{} needs the agent's Claude Code to run: resume the agent first.",
+            "{} needs the agent's process to run: resume the agent first.",
             reload.label()
         ));
         return None;

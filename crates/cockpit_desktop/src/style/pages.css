@@ -1,0 +1,280 @@
+/* Pages: the forms the user works in, as tabs of the docks (`ui/pages.rs`). */
+
+/* The app pages' tabs come first in a dock's strip, in a row of their own, which keeps its
+   width up to a part of the strip and then scrolls. */
+.tab-list.page-tabs {
+  flex: 0 0 auto;
+  max-width: 50%;
+}
+
+/* With no agent tab after it, the row may take the whole strip. */
+.tab-list.page-tabs.alone {
+  flex: 0 1 auto;
+  max-width: none;
+}
+
+/* An empty row takes a page tab dragged from the other dock. */
+.tab-list.page-tabs.empty {
+  min-width: 0;
+}
+
+.dragging-tab .tab-list.page-tabs.empty {
+  min-width: 56px;
+}
+
+/* The line between the app pages' tabs and the shown agent's. */
+.page-tabs-divider {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--line-control);
+}
+
+.file-tab.page-tab {
+  font-family: var(--sans);
+  font-size: 13px;
+}
+
+.file-tab.page-tab > .file-tab-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 30ch;
+}
+
+/* A task's name is cut, and the tab's title gives it whole. */
+.page-tab-title {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A page fills its dock under the tabs. */
+.page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  background: var(--panel);
+  outline: none;
+}
+
+/* The form a page shows: its head, its body and its footer, in a column. */
+.page-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.page .zoom-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* In a narrow dock, each control goes under its label. */
+@container (max-width: 520px) {
+  /* The task page's labels go above their controls. */
+  .task-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+  }
+
+  .task-label {
+    padding-top: 6px;
+  }
+
+  .task-label.empty {
+    display: none;
+  }
+
+  .task-head {
+    flex-wrap: wrap;
+  }
+
+  .task-run {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .task-run-when {
+    grid-column: 1 / -1;
+    font-size: 12px;
+  }
+
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .setting-row .segmented {
+    align-self: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .new-agent-target {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .task-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .task-line > .folder-field.task-folder {
+    flex: none;
+  }
+
+  .page-footer.row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .page-actions {
+    flex-wrap: wrap;
+  }
+
+  .section-tabs {
+    flex-wrap: wrap;
+  }
+
+  /* The Resume tab's checkbox goes under its section's title, and its button under the foot's
+     text, when they share no line. */
+  .resume-section-head,
+  .resume-foot {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  /* The fork's and the move's columns share the width, and their pickers shrink. */
+  .relocate-grid {
+    grid-template-columns: 52px minmax(0, 1fr) 14px minmax(0, 1fr);
+    column-gap: 8px;
+  }
+
+  .relocate-to .machine-picker {
+    min-width: 0;
+  }
+}
+
+/* In a narrow dock, a machine's status, version and action go under its name. */
+@container (max-width: 640px) {
+  .machine-columns {
+    display: none;
+  }
+
+  .machine-grid-row {
+    grid-template-columns: 22px auto minmax(0, 1fr) auto 32px;
+    grid-template-areas:
+      "icon main main main more"
+      ". state version action action";
+    row-gap: 6px;
+  }
+
+  .machine-grid-row > .machine-cell-icon {
+    grid-area: icon;
+  }
+
+  .machine-grid-row > .machine-cell-main {
+    grid-area: main;
+  }
+
+  .machine-grid-row > .machine-cell-state {
+    grid-area: state;
+  }
+
+  .machine-grid-row > .machine-cell-version {
+    grid-area: version;
+  }
+
+  .machine-grid-row > .machine-cell-action {
+    grid-area: action;
+    justify-self: end;
+  }
+
+  .machine-grid-row > .server-more {
+    grid-area: more;
+  }
+}
+
+/* In a narrow dock, the map's details go under its outline. */
+@container (max-width: 860px) {
+  .map-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr);
+  }
+
+  .map-outline {
+    border-right: 0;
+    border-bottom: 1px solid var(--line-divider);
+  }
+
+  .map-head,
+  .map-stats,
+  .map-foot {
+    flex-wrap: wrap;
+  }
+}
+
+/* In a dock too narrow for the outline's columns, a row's numbers go under its name, and the
+   stats take a line of their own. */
+@container (max-width: 520px) {
+  .map-columns,
+  .map-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .map-col {
+    display: none;
+  }
+
+  .map-line {
+    overflow: hidden;
+  }
+
+  /* The name keeps the first line, and the type and the tags wrap under it. */
+  .map-row-text > .map-line:first-child {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .map-line.map-numbers {
+    display: block;
+    text-overflow: ellipsis;
+  }
+
+  /* The buttons go under the subagent's name, which keeps the width. */
+  .map-detail-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .map-detail-head h3 {
+    flex-basis: calc(100% - 32px);
+  }
+
+  .map-stats {
+    flex: 1 1 100%;
+    row-gap: 4px;
+  }
+
+  .map-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .map-fact:nth-child(3) {
+    border-left: 0;
+  }
+
+  .map-fact:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+}

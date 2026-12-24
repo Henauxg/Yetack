@@ -3,31 +3,72 @@
 use std::collections::BTreeMap;
 
 use cockpit_app::format;
-use cockpit_app::state::actions;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::RequestAnswer;
-use cockpit_protocol::{AgentId, AnswerState, NoticeKind};
+use cockpit_app::state::{AgentEntry, CARD_EXIT, actions};
+use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
 
+use super::agent_menu::MenuButton;
 use super::cards::{ApprovalStepView, PlanCard, QuestionCard, SignInCard};
+use super::chat_scroll::{self, ChatScroll};
 use super::composer::Composer;
 use super::exited_bar::ExitedBarView;
 use super::icons::{Icon, IconKind};
+use super::images::Thumbnails;
 use super::markdown::Markdown;
-use super::parts::{AppBar, Empty, Fold, Lead};
+use super::move_bar::MoveBar;
+use super::parts::{AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
+use super::presence::{use_last, use_presence};
+use super::quotes::{QuoteField, QuoteLayer};
+use super::tabs::TabsButton;
+use super::task_stop::use_task_stop;
+use super::waiting::{MessagesOnTheirWay, WaitingMessages};
 use crate::chat_view::{
     self, CallLine, ChatView, CountedEdits, FoldKey, HistoryLine, Step, StepShape,
 };
 use crate::phone::{Clock, Phone};
+use crate::{message_images, quotes_view};
 
-/// The parts the user opened or folded, against what each shows by itself.
-type Decided = Signal<BTreeMap<FoldKey, bool>>;
+/// Which parts of the chat are open.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Folds {
+    /// The parts the user opened or folded, against what each shows by itself.
+    decided: Signal<BTreeMap<FoldKey, bool>>,
+    /// The entry with the passage being commented: the page marks a passage only while its entry
+    /// shows, so it opens the parts that hold it.
+    commented: Memo<Option<ItemId>>,
+}
 
+impl Folds {
+    /// Whether `fold` is open. `opens`: it shows by itself. `holds`: it holds an entry.
+    fn open(self, fold: FoldKey, opens: bool, holds: impl Fn(ItemId) -> bool) -> bool {
+        let commented = self.commented.read().is_some_and(holds);
+        commented || self.decided.read().get(&fold).copied().unwrap_or(opens)
+    }
+
+    fn decide(mut self, fold: FoldKey, open: bool) {
+        self.decided.write().insert(fold, open);
+    }
+}
+
+/// The folds of a page that shows `agent`'s messages.
+pub fn use_folds(agent: AgentId) -> Folds {
+    let phone: Phone = use_context();
+    Folds {
+        decided: use_signal(BTreeMap::new),
+        commented: use_memo(move || quotes_view::commented_item(&phone.drafts.read(), agent)),
+    }
+}
+
+/// `leaving`: the page plays its exit. One that leaves with its agent, which the user closed, goes on
+/// showing its chat.
 #[component]
-pub fn AgentPage(agent: AgentId) -> Element {
+pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
     let phone: Phone = use_context();
     let Clock(now) = use_context();
-    let decided: Decided = use_signal(BTreeMap::new);
+    let folds = use_folds(agent);
+    use_cards_leave(phone, agent);
     let mut counted = use_hook(|| CopyValue::new(CountedEdits::new()));
     // The chat is built again only when what it shows from changes: other agents' events and the
     // clock's seconds leave it as it is.
@@ -41,16 +82,10 @@ pub fn AgentPage(agent: AgentId) -> Element {
             &mut counted.write(),
         )
     });
-    let Some(view) = view() else {
+    let last = use_last(view());
+    let Some(view) = view().or(last.filter(|_| leaving)) else {
         return rsx! {
-            AppBar { title: String::new(), lead: Lead::Back }
-            main { class: "page-scroll",
-                Empty {
-                    icon: IconKind::Info,
-                    title: "The agent is gone",
-                    text: "It closed, or its server no longer lists it.",
-                }
-            }
+            AgentGone { lead: Lead::Back }
         };
     };
     let ChatView {
@@ -61,6 +96,7 @@ pub fn AgentPage(agent: AgentId) -> Element {
         history,
         steps,
         working,
+        new,
     } = view;
     let status_word = format::status_label(status);
     rsx! {
@@ -74,22 +110,50 @@ pub fn AgentPage(agent: AgentId) -> Element {
                 }
                 span { class: "place", "{place}" }
             },
+            TabsButton { agent }
+            MenuButton { agent }
         }
-        // The scroll runs in reverse: the chat opens at its end, and stays there as steps come.
-        main { class: "chat-scroll",
+        ChatScroll { agent, new,
             div { class: "chat",
                 HistoryView { agent, history }
                 for step in steps {
-                    StepView { key: "{step.id.get()}", agent, step, decided }
+                    StepView { key: "{step.id.get()}", agent, step, folds }
                 }
+                MessagesOnTheirWay { agent }
                 if working {
                     WorkingLine { agent }
                 }
+                QuoteLayer { agent, chat: chat_scroll::scroll_id(agent) }
             }
         }
+        WaitingMessages { agent }
         ExitedBarView { agent }
+        MoveBar { agent }
+        QuoteField { agent, file: None }
         Composer { agent }
     }
+}
+
+/// Drops the card of a request answered a moment ago once it has folded away: no event may come
+/// to do it, as while the call it allowed runs.
+fn use_cards_leave(phone: Phone, agent: AgentId) {
+    let leaving = use_memo(move || {
+        let state = phone.state.read();
+        let entry = state.agents.get(&agent);
+        entry.map(AgentEntry::cards_leaving_ids).unwrap_or_default()
+    });
+    use_effect(move || {
+        if !leaving.read().is_empty() {
+            spawn(async move {
+                tokio::time::sleep(CARD_EXIT).await;
+                phone.update(|state, _| {
+                    if let Some(entry) = state.agents.get_mut(&agent) {
+                        entry.drop_cards_left();
+                    }
+                });
+            });
+        }
+    });
 }
 
 /// The line of a turn that works, with its time, which follows the clock.
@@ -107,7 +171,7 @@ fn WorkingLine(agent: AgentId) -> Element {
 }
 
 #[component]
-fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
+pub fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
     let phone: Phone = use_context();
     let older = move |_| phone.change(|state, _| actions::load_older(state, agent));
     match history {
@@ -144,20 +208,30 @@ fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
 }
 
 #[component]
-fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
+pub fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
     let Step {
         id,
         shape,
         linked_below,
+        new_above,
     } = step;
-    let linked = if linked_below { " linked-below" } else { "" };
-    match shape {
-        StepShape::User { text, images, time } => rsx! {
-            div { class: "user-message",
-                div { class: "user-bubble",
-                    "{text}"
-                    if let Some(images) = images {
-                        span { class: "bubble-images", "{images}" }
+    let linked = linked_class(linked_below);
+    let shape = match shape {
+        StepShape::User {
+            text,
+            folder,
+            images,
+            time,
+        } => rsx! {
+            div { id: chat_scroll::entry_id(agent, id), class: "user-message",
+                if images > 0 {
+                    MessageImages { agent, item: id }
+                }
+                if !text.is_empty() {
+                    div { class: "user-bubble",
+                        div { class: "quotable", "data-quote-item": "{id.get()}",
+                            Markdown { agent, markdown: text, folder }
+                        }
                     }
                 }
                 if let Some(time) = time {
@@ -168,14 +242,16 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
         StepShape::Says { markdown, folder } => rsx! {
             div { class: "step agent-says{linked}",
                 span { class: "step-dot", aria_hidden: true }
-                Markdown { markdown, folder }
+                div { class: "quotable", "data-quote-item": "{id.get()}",
+                    Markdown { agent, markdown, folder }
+                }
             }
         },
         StepShape::Thought => rsx! {
             LineStep { state: StepState::Plain, linked, words: "Thought" }
         },
         StepShape::Call(call) => rsx! {
-            CallView { fold: FoldKey::Call(id), call, linked, decided }
+            CallView { agent, item: id, call, linked, folds }
         },
         StepShape::Run {
             fold,
@@ -185,7 +261,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
             opens,
             steps,
         } => {
-            let open = decided.read().get(&fold).copied().unwrap_or(opens);
+            let open = folds.open(fold, opens, |item| holds(&steps, item));
             let class = step_class(state);
             rsx! {
                 div { class: "step {class} work-run step-call{linked}",
@@ -195,7 +271,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                         r#type: "button",
                         aria_expanded: open,
                         onclick: move |_| {
-                            decided.write().insert(fold, !open);
+                            folds.decide(fold, !open);
                         },
                         span { class: "work-words", "{words}" }
                         if failed > 0 {
@@ -206,7 +282,7 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                     Fold { open,
                         div { class: "run-steps",
                             for step in steps {
-                                StepView { key: "{step.id.get()}", agent, step, decided }
+                                StepView { key: "{step.id.get()}", agent, step, folds }
                             }
                         }
                     }
@@ -232,16 +308,24 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
             rsx! {
                 div { class: "{class}{linked}",
                     span { class: "step-dot", aria_hidden: true }
-                    PlanCard { agent, plan }
+                    PlanCard { agent, item: id, plan }
                 }
             }
         }
-        StepShape::Question { question, sent } => {
-            let class = card_step_class(question.answer == AnswerState::Waiting);
+        StepShape::Question {
+            question,
+            sent,
+            refusal,
+        } => {
+            let class = if question.answer == AnswerState::Waiting {
+                card_step_class(true)
+            } else {
+                "step step-plain card-step answered"
+            };
             rsx! {
                 div { class: "{class}{linked}",
                     span { class: "step-dot", aria_hidden: true }
-                    QuestionCard { agent, item: id, question, sent }
+                    QuestionCard { agent, item: id, question, sent, refusal }
                 }
             }
         }
@@ -264,7 +348,35 @@ fn StepView(agent: AgentId, step: Step, decided: Decided) -> Element {
                 div { class, "{text}" }
             }
         }
+    };
+    rsx! {
+        if new_above {
+            div { class: "new-divider appear", role: "separator", "New" }
+        }
+        {shape}
     }
+}
+
+/// The images of a message, above its bubble. A message never changes, so they are taken from the
+/// state once, and the builds of the chat copy none of their bytes.
+#[component]
+fn MessageImages(agent: AgentId, item: ItemId) -> Element {
+    let phone: Phone = use_context();
+    let images = use_hook(|| message_images::sent(&phone.state.peek(), agent, item));
+    rsx! {
+        Thumbnails { images }
+    }
+}
+
+/// Whether `item` is among `steps`, or in a run of theirs.
+fn holds(steps: &[Step], item: ItemId) -> bool {
+    steps.iter().any(|step| {
+        let inner = match &step.shape {
+            StepShape::Run { steps, .. } => holds(steps, item),
+            _ => false,
+        };
+        step.id == item || inner
+    })
 }
 
 /// A step that is one line of words, which no tap opens.
@@ -282,7 +394,15 @@ fn LineStep(state: StepState, linked: &'static str, words: &'static str) -> Elem
 }
 
 #[component]
-fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decided) -> Element {
+fn CallView(
+    agent: AgentId,
+    item: ItemId,
+    call: CallLine,
+    linked: &'static str,
+    folds: Folds,
+) -> Element {
+    let phone: Phone = use_context();
+    let fold = FoldKey::Call(item);
     let CallLine {
         name,
         meta,
@@ -294,50 +414,66 @@ fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decide
         output,
     } = call;
     let foldable = input.is_some() || output.is_some();
-    let open = foldable && decided.read().get(&fold).copied().unwrap_or(false);
+    let open = foldable && folds.open(fold, false, |held| held == item);
+    let stop = use_presence((stage == CallStage::Running).then_some(()));
     let class = step_class(StepState::from(stage));
+    let label = match &file {
+        Some(file) => format!("{name} {}", file.name),
+        None => name.clone(),
+    };
     rsx! {
-        div { class: "step {class} step-call{linked}",
+        div { id: chat_scroll::entry_id(agent, item), class: "step {class} step-call{linked}",
             span { class: "step-dot", aria_hidden: true }
-            button {
-                class: "tool-head",
-                r#type: "button",
-                disabled: !foldable,
-                aria_expanded: foldable.then_some(open),
-                onclick: move |_| {
-                    decided.write().insert(fold, !open);
-                },
-                span { class: "tool-name", "{name}" }
-                if let Some(file) = file {
-                    span { class: "path-link", "{file}" }
-                }
-                if let Some(changes) = changes {
-                    span { class: "line-changes",
-                        span { class: "added", "+{changes.added}" }
-                        " "
-                        span { class: "removed", "-{changes.removed}" }
+            div { class: "call-row",
+                div { class: "tool-head",
+                    // The whole line folds, but for the file's name, which opens the file: a button
+                    // cannot hold another one.
+                    if foldable {
+                        button {
+                            class: "tool-cover",
+                            r#type: "button",
+                            aria_label: "{label}",
+                            aria_expanded: open,
+                            onclick: move |_| {
+                                folds.decide(fold, !open);
+                            },
+                        }
+                    }
+                    span { class: "tool-name", "{name}" }
+                    if let Some(file) = file {
+                        FileNameLink { agent, file }
+                    }
+                    if let Some(changes) = changes {
+                        span { class: "line-changes",
+                            span { class: "added", "+{changes.added}" }
+                            " "
+                            span { class: "removed", "-{changes.removed}" }
+                        }
+                    }
+                    if let Some(meta) = meta {
+                        span { class: "call-description", "{meta}" }
+                    }
+                    if allowed {
+                        span {
+                            class: "answer-tag",
+                            title: RequestAnswer::Allowed.title(phone.product(agent)),
+                            Icon { kind: IconKind::Check, size: 13 }
+                            "{RequestAnswer::Allowed.word()}"
+                        }
+                    }
+                    if stage == CallStage::Running {
+                        span { class: "running-word", "running" }
+                    }
+                    if foldable {
+                        Chevron { open }
                     }
                 }
-                if let Some(meta) = meta {
-                    span { class: "call-description", "{meta}" }
-                }
-                if allowed {
-                    span {
-                        class: "answer-tag",
-                        title: RequestAnswer::Allowed.title(),
-                        Icon { kind: IconKind::Check, size: 13 }
-                        "{RequestAnswer::Allowed.word()}"
-                    }
-                }
-                if stage == CallStage::Running {
-                    span { class: "running-word", "running" }
-                }
-                if foldable {
-                    Chevron { open }
+                if let Some(stop) = stop {
+                    StopCall { agent, item, leaving: stop.leaving }
                 }
             }
             Fold { open,
-                div { class: "io",
+                div { class: "io quotable", "data-quote-item": "{item.get()}",
                     if let Some(input) = input {
                         div {
                             span { class: "k", "IN" }
@@ -356,12 +492,32 @@ fn CallView(fold: FoldKey, call: CallLine, linked: &'static str, decided: Decide
     }
 }
 
-/// A chevron that turns down as its part opens.
+/// Stops a running call alone: the agent gets it as stopped, and goes on. It shows nothing for a
+/// call that is no task, and for a program that cannot stop a task.
 #[component]
-fn Chevron(open: bool) -> Element {
-    let class = if open { "chev open" } else { "chev" };
+fn StopCall(agent: AgentId, item: ItemId, leaving: bool) -> Element {
+    let phone: Phone = use_context();
+    let (asked, stop) = use_task_stop(agent);
+    // A call that ended is no task any more, and its button leaves with the task it had.
+    let mut last = use_hook(|| CopyValue::new(None));
+    let task = use_memo(move || actions::call_task(&phone.state.read(), agent, item));
+    if let Some(task) = task() {
+        last.set(Some(task));
+    }
+    let Some(task) = last.cloned() else {
+        return rsx! {};
+    };
     rsx! {
-        span { class, Icon { kind: IconKind::ChevronRight, size: 16 } }
+        button {
+            class: if leaving { "call-stop leaving" } else { "call-stop appear" },
+            r#type: "button",
+            aria_label: "Stop this call",
+            disabled: asked,
+            inert: leaving.then_some(true),
+            onclick: move |_| stop.call(task.clone()),
+            span { class: "stop-square", aria_hidden: true }
+            "Stop"
+        }
     }
 }
 
@@ -374,7 +530,11 @@ fn card_step_class(waiting: bool) -> &'static str {
     }
 }
 
-fn step_class(state: StepState) -> &'static str {
+pub fn linked_class(linked_below: bool) -> &'static str {
+    if linked_below { " linked-below" } else { "" }
+}
+
+pub fn step_class(state: StepState) -> &'static str {
     match state {
         StepState::Plain => "step-plain",
         StepState::Running => "step-running",
@@ -391,5 +551,33 @@ fn notice_class(kind: NoticeKind) -> &'static str {
         NoticeKind::TaskDone => "task-done",
         NoticeKind::TaskFailed => "task-failed",
         NoticeKind::TaskStopped => "task-stopped",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::demo;
+    use crate::phone::testing;
+
+    #[tokio::test]
+    async fn an_answered_card_leaves_without_another_event() {
+        let (mut state, own, agent) = demo::opened();
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.cards_leaving.insert(ItemId::new(1), Instant::now());
+        let mut dom = testing::dom(state, own, || {
+            let phone: Phone = use_context();
+            let agent = phone.state.peek().ui.selected.unwrap();
+            use_cards_leave(phone, agent);
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        let phone = testing::phone(&dom);
+
+        let left = || phone.state.peek().agents[&agent].cards_leaving.is_empty();
+        assert!(!left(), "the card stays while it folds");
+        testing::run_until(&mut dom, left).await;
     }
 }

@@ -101,6 +101,11 @@ pub(crate) fn same_name(left: &str, right: &str) -> bool {
     left.chars().map(upper).eq(right.chars().map(upper))
 }
 
+/// `name` in a form in which two names are equal when [`same_name`] says they are the same.
+pub(crate) fn folded(name: &str) -> String {
+    name.chars().map(upper).collect()
+}
+
 /// Windows maps each character to one upper case character, or leaves it: `ß` stays `ß`.
 fn upper(character: char) -> char {
     let mut upper = character.to_uppercase();
@@ -195,6 +200,33 @@ mod tests {
             r"\\nas\projects\app"
         ));
         assert!(is_inside(r"C:\École\a", r"C:\école"));
+    }
+
+    #[test]
+    fn names_fold_to_one_form_exactly_when_they_are_the_same_name() {
+        let names = [
+            "flake.nix",
+            "Flake.NIX",
+            "FLAKE.nix",
+            "flake.nix.bak",
+            "école.txt",
+            "ÉCOLE.TXT",
+            "straße",
+            "STRASSE",
+            "ǅ.rs",
+            "ǆ.rs",
+        ];
+        for left in names {
+            for right in names {
+                assert_eq!(
+                    folded(left) == folded(right),
+                    same_name(left, right),
+                    "{left} and {right}"
+                );
+            }
+        }
+        assert_eq!(folded("Flake.nix"), folded("fLAKE.NIX"));
+        assert_ne!(folded("straße"), folded("STRASSE"));
     }
 
     #[test]

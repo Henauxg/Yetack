@@ -12,7 +12,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cockpit_protocol::{AgentId, ClaudeLoad, Cores, ProcessId, ResourceUse, ServerLoad, Timestamp};
+use cockpit_protocol::{
+    AgentId, Cores, HarnessLoad, ProcessId, ResourceUse, ServerLoad, Timestamp,
+};
 
 use crate::machine_load::proc_files::{ProcessKey, ProcessStat};
 use crate::machine_load::reading::{AgentProcesses, Reading};
@@ -44,7 +46,7 @@ pub(super) struct AgentSample {
     /// Heaviest first, the agent's `claude` and ended processes left out.
     pub(super) heaviest: Vec<HeavyProcess>,
     /// `None` once it ended.
-    pub(super) claude: Option<ClaudeLoad>,
+    pub(super) harness: Option<HarnessLoad>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,7 +210,7 @@ fn agent_sample(
     let claude = now
         .root()
         .filter(|root| !root.zombie)
-        .map(|root| ClaudeLoad {
+        .map(|root| HarnessLoad {
             cpu: rate.cores(grown(root, |stat| stat.own_ticks)),
             memory_bytes: root.resident_pages.saturating_mul(rate.units.page_bytes),
             running_seconds: rate.seconds(rate.uptime.saturating_sub(root.key.started)),
@@ -220,7 +222,7 @@ fn agent_sample(
         memory_bytes: pages.saturating_mul(rate.units.page_bytes),
         processes: u32::try_from(now.processes.len()).unwrap_or(u32::MAX),
         heaviest: heavy,
-        claude,
+        harness: claude,
     }
 }
 
@@ -396,8 +398,8 @@ mod tests {
 
         let agent = sample.agents.first().unwrap();
         assert_eq!(
-            agent.claude,
-            Some(ClaudeLoad {
+            agent.harness,
+            Some(HarnessLoad {
                 cpu: Cores::new(1.0),
                 memory_bytes: 1000 * 4096,
                 running_seconds: 360,
@@ -420,7 +422,7 @@ mod tests {
 
         let sample = sample(&before, &after, UNITS);
 
-        assert_eq!(sample.agents.first().unwrap().claude, None);
+        assert_eq!(sample.agents.first().unwrap().harness, None);
     }
 
     #[test]

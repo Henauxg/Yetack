@@ -1,6 +1,6 @@
 //! The composer as the agent's page draws it: its placeholder, its end button, the choice of when
-//! Claude reads a message, and the model and the mode it runs with. Above it, the bar of an agent
-//! that exited, and the menu of its slash button.
+//! the agent reads a message, and the model and the mode it runs with. Above it, the bar of an
+//! agent that exited, and the menu of its slash button.
 
 use std::time::SystemTime;
 
@@ -8,66 +8,87 @@ use cockpit_app::format;
 use cockpit_app::state::actions::{
     self, CommandMatch, MenuAction, MenuPick, MenuSection, PaletteEntry,
 };
+use cockpit_app::state::agent_options::AgentOptions;
 use cockpit_app::state::composer::{DEFAULT_MODEL, EndButton};
-use cockpit_app::state::reload::Reload;
+use cockpit_app::state::model_menu::ModelMenu;
+use cockpit_app::state::product::Product;
+use cockpit_app::state::reload::{self, Reload};
 use cockpit_app::state::resume::{self, Resume};
-use cockpit_app::state::{AppState, Draft, Drafts, accounts};
+use cockpit_app::state::{AppState, Draft, Drafts, PaletteOrigin, Popover, harnesses, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
-/// alone, or wait for the phone's images and files.
-const MENU_ACTIONS: [MenuAction; 2] = [
+/// alone, or wait for the phone's files.
+const MENU_ACTIONS: [MenuAction; 3] = [
+    MenuAction::AttachImage,
     MenuAction::CompactConversation,
     MenuAction::ClearConversation,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerView {
-    pub placeholder: &'static str,
+    pub placeholder: String,
     pub end: EndButton,
     /// The button sent a message a moment ago: it shows an inactive Send, so that a second tap
     /// stops nothing.
     pub resting: bool,
-    /// The message can go: it has text, and the agent has not exited.
+    /// The message can go: it holds something, its images are read, and the agent has not exited.
     pub can_send: bool,
-    /// Claude reads the message during a turn: the user chooses when.
+    /// The agent reads the message during a turn: the user chooses when.
     pub steers: bool,
     /// "Opus 4.6", or "Default model" before the agent says.
     pub model: String,
+    pub program: Product,
+    /// The settings the agent's own program lists, in the place of the model and the mode.
+    pub options: Option<AgentOptions>,
     pub mode: PermissionMode,
     /// An agent that exited takes no message until it resumes.
     pub exited: bool,
 }
 
-/// The composer of `agent`, or `None` once it is gone. `just_sent`: the button sent to this agent
-/// within `STOP_AFTER_SEND`.
+/// What holds the send button, apart from the message and the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Holds {
+    /// The button sent to this agent within `STOP_AFTER_SEND`.
+    pub just_sent: bool,
+    /// The page still reads images picked for the message, which would leave without them.
+    pub attaching: bool,
+}
+
+/// The composer of `agent`, or `None` once it is gone.
 pub fn view(
     state: &AppState,
     drafts: &Drafts,
     agent: AgentId,
-    just_sent: bool,
+    holds: Holds,
 ) -> Option<ComposerView> {
     let summary = &state.agents.get(&agent)?.summary;
     let empty = Draft::default();
     let draft = drafts.draft(agent).unwrap_or(&empty);
-    let status = accounts::turn_status(summary);
-    let resting = just_sent && draft.is_empty();
+    let status = profiles::turn_status(summary);
+    let resting = holds.just_sent && draft.is_empty();
     let end = if resting {
         EndButton::Send
     } else {
         EndButton::new(status, draft)
     };
     let exited = status == AgentStatus::Exited;
+    let program = Product::of_summary(state, summary);
+    let options = AgentOptions::of(state, agent);
+    let model = match (&options, summary.model.as_deref()) {
+        (Some(options), _) => options.model_label().model,
+        (None, Some(model)) => ModelMenu::of_agent(state, summary).label(model),
+        (None, None) => DEFAULT_MODEL.to_owned(),
+    };
     Some(ComposerView {
-        placeholder: placeholder(status),
+        placeholder: placeholder(status, program),
         end,
         resting,
-        can_send: !exited && !draft.is_empty(),
-        steers: end == EndButton::SendNow,
-        model: summary
-            .model
-            .as_deref()
-            .map_or_else(|| DEFAULT_MODEL.to_owned(), format::model_label),
+        can_send: !exited && !holds.attaching && !draft.is_empty(),
+        steers: end == EndButton::SendNow && harnesses::steers(summary.harness),
+        model,
+        program,
+        options,
         mode: summary.mode,
         exited,
     })
@@ -79,7 +100,8 @@ pub enum ExitedBar {
     /// When the process ended, and Resume. `sending`: the Resume is on its way.
     Ended { text: String, sending: bool },
     /// The daemon refused the Resume, for this reason, which the bar offers to try again.
-    Refused { reason: String },
+    /// `folder_gone`: it offers to move the agent to another folder too.
+    Refused { reason: String, folder_gone: bool },
 }
 
 /// The bar of `agent` at `now`, while it shows.
@@ -91,14 +113,16 @@ pub fn exited_bar(state: &AppState, agent: AgentId, now: SystemTime) -> Option<E
     if let Some(refusal) = resume::refusal(entry) {
         return Some(ExitedBar::Refused {
             reason: format::sentence(&refusal.reason),
+            folder_gone: resume::offers_move(state, agent),
         });
     }
+    let process = Product::of_summary(state, &entry.summary).process();
     let ended = match entry.summary.last_activity_at {
         Some(moment) => format!(
-            "The claude process ended {}.",
+            "The {process} process ended {}.",
             format::ago_in_sentence(moment, now)
         ),
-        None => "The claude process ended.".to_owned(),
+        None => format!("The {process} process ended."),
     };
     Some(ExitedBar::Ended {
         text: format!("{ended} Resume starts it again on the same conversation."),
@@ -110,7 +134,7 @@ pub fn exited_bar(state: &AppState, agent: AgentId, now: SystemTime) -> Option<E
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuRow {
     Section(MenuSection),
-    /// `disabled`: it sends a prompt, which an agent that exited does not read.
+    /// `disabled`: it is for a prompt, which an agent that exited does not read.
     Action {
         action: MenuAction,
         disabled: bool,
@@ -120,7 +144,7 @@ pub enum MenuRow {
         description: String,
         kind: CommandKind,
     },
-    /// `disabled`: the agent exited, and has no Claude Code to reload.
+    /// `disabled`: the agent exited, and has no program to reload.
     Reload {
         reload: Reload,
         disabled: bool,
@@ -153,9 +177,10 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
     let entry = state.agents.get(&agent)?;
     let exited = entry.summary.status == AgentStatus::Exited;
     let query = drafts.palette.query.as_str();
-    let mut entries = actions::matching_actions(&MENU_ACTIONS, query);
+    let mut entries = actions::matching_actions(&MENU_ACTIONS, entry, query);
     entries.extend(actions::command_entries(
         &entry.commands,
+        &reload::offered(state, agent),
         query,
         CommandMatch::Anywhere,
     ));
@@ -166,21 +191,7 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
             section = Some(listed.section());
             rows.push(MenuRow::Section(listed.section()));
         }
-        rows.push(match listed {
-            PaletteEntry::Action(action) => MenuRow::Action {
-                action,
-                disabled: exited && action.needs_running_agent(),
-            },
-            PaletteEntry::Command(command) => MenuRow::Command {
-                name: command.name.clone(),
-                description: command.description.clone(),
-                kind: command.kind,
-            },
-            PaletteEntry::Reload(reload) => MenuRow::Reload {
-                reload,
-                disabled: exited,
-            },
-        });
+        rows.push(row(listed, exited));
     }
     if entry.commands_loading() {
         if section != Some(MenuSection::Commands) {
@@ -191,12 +202,63 @@ pub fn menu_rows(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Ve
     Some(rows)
 }
 
-fn placeholder(status: AgentStatus) -> &'static str {
+fn row(listed: PaletteEntry<'_>, exited: bool) -> MenuRow {
+    match listed {
+        PaletteEntry::Action(action) => MenuRow::Action {
+            action,
+            disabled: exited && (action.needs_running_agent() || action == MenuAction::AttachImage),
+        },
+        PaletteEntry::Command(command) => MenuRow::Command {
+            name: command.name.clone(),
+            description: command.description.clone(),
+            kind: command.kind,
+        },
+        PaletteEntry::Reload(reload) => MenuRow::Reload {
+            reload,
+            disabled: exited,
+        },
+    }
+}
+
+/// The commands that match the "/" word typed in `agent`'s message, while their list is open and
+/// holds any.
+pub fn typed_commands(state: &AppState, drafts: &Drafts, agent: AgentId) -> Option<Vec<MenuRow>> {
+    let open = Popover::Palette(PaletteOrigin::Typed);
+    if state.ui.selected != Some(agent) || state.ui.popover != Some(open) {
+        return None;
+    }
+    let entry = state.agents.get(&agent)?;
+    let exited = entry.summary.status == AgentStatus::Exited;
+    let entries = actions::palette_entries(
+        state,
+        entry,
+        &drafts.palette.query,
+        actions::command_match(&drafts.palette),
+        PaletteOrigin::Typed,
+    );
+    let mut rows: Vec<MenuRow> = entries
+        .into_iter()
+        .map(|listed| row(listed, exited))
+        .collect();
+    if entry.commands_loading() {
+        rows.push(MenuRow::Loading);
+    }
+    (!rows.is_empty()).then_some(rows)
+}
+
+fn placeholder(status: AgentStatus, program: Product) -> String {
+    let speaker = program.speaker();
     match status {
-        AgentStatus::NeedsYou => "Answer above, or tell Claude what to do instead",
-        AgentStatus::Working => "Claude reads this at its next step.",
-        AgentStatus::Idle => "Ask for a change.",
-        AgentStatus::Exited => "Resume the agent to send a message",
+        AgentStatus::NeedsYou => format!(
+            "Answer above, or tell {} what to do instead",
+            program.named()
+        ),
+        AgentStatus::Working => {
+            let moment = harnesses::read_moment(program.harness());
+            format!("{speaker} reads this {moment}.")
+        }
+        AgentStatus::Idle => "Ask for a change.".to_owned(),
+        AgentStatus::Exited => "Resume the agent to send a message".to_owned(),
     }
 }
 
@@ -204,8 +266,14 @@ fn placeholder(status: AgentStatus) -> &'static str {
 mod tests {
     use std::time::Duration;
 
-    use cockpit_app::state::fixtures::{state_with, summary};
-    use cockpit_protocol::{SignInWait, SlashCommand, Timestamp};
+    use cockpit_app::state::fixtures::{
+        acp_state, codex_state, codex_state_on_an_older_daemon, state_with, summary,
+    };
+    use cockpit_app::state::{self, Loadable, Utf16Offset};
+    use cockpit_protocol::{
+        AgentDetails, AgentOption, AgentOptionCategory, AgentOptionId, AgentOptionValue, Base64,
+        Image, ImageMediaType, SignInWait, SlashCommand, Timestamp,
+    };
 
     use super::*;
 
@@ -217,7 +285,71 @@ mod tests {
         let state = state_with(vec![summary(1, status)]);
         let mut drafts = Drafts::default();
         drafts.draft_mut(agent()).text = text.to_owned();
-        view(&state, &drafts, agent(), false).unwrap()
+        view(&state, &drafts, agent(), Holds::default()).unwrap()
+    }
+
+    const JUST_SENT: Holds = Holds {
+        just_sent: true,
+        attaching: false,
+    };
+
+    #[test]
+    fn a_slash_word_lists_the_commands_that_match_it_until_back_or_a_pick() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        state.ui.selected = Some(agent());
+        let command = |name: &str| SlashCommand {
+            name: name.to_owned(),
+            description: String::new(),
+            kind: CommandKind::Skill,
+        };
+        state.agents.get_mut(&agent()).unwrap().commands =
+            vec![command("review"), command("compact")];
+        let mut drafts = Drafts::default();
+        let typed = |state: &mut AppState, drafts: &mut Drafts, text: &str| {
+            let caret = Utf16Offset::end_of(text);
+            let change = actions::composer_input(state, drafts, agent(), text.to_owned(), caret);
+            if let Some(change) = change {
+                drop(actions::change_palette(state, agent(), change));
+            }
+            typed_commands(state, drafts, agent())
+        };
+        let names = |rows: Option<Vec<MenuRow>>| -> Vec<String> {
+            let rows = rows.unwrap_or_default().into_iter();
+            rows.filter_map(|row| match row {
+                MenuRow::Command { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+        };
+
+        assert_eq!(typed(&mut state, &mut drafts, "Then"), None);
+        let listed = typed(&mut state, &mut drafts, "Then /rev");
+        assert_eq!(names(listed), ["review"]);
+        assert_eq!(typed(&mut state, &mut drafts, "Then /xyz"), None);
+
+        state::dismiss_typed_palette(&mut state, &mut drafts);
+        assert_eq!(typed(&mut state, &mut drafts, "Then /re"), None, "closed");
+        let next = typed(&mut state, &mut drafts, "Then /re /co");
+        assert_eq!(names(next), ["compact"], "another word opens it again");
+        let pick = MenuPick::Command("compact".to_owned());
+        drop(actions::pick_entry(&mut state, &mut drafts, agent(), pick));
+        assert_eq!(drafts.draft(agent()).unwrap().text, "Then /re /compact ");
+        assert_eq!(typed_commands(&state, &drafts, agent()), None);
+    }
+
+    #[test]
+    fn a_message_waits_for_the_images_the_page_still_reads() {
+        let state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let mut drafts = Drafts::default();
+        drafts.draft_mut(agent()).text = "What does it say?".to_owned();
+        let reading = Holds {
+            attaching: true,
+            ..Holds::default()
+        };
+
+        assert!(!view(&state, &drafts, agent(), reading).unwrap().can_send);
+        let read = view(&state, &drafts, agent(), Holds::default()).unwrap();
+        assert!(read.can_send);
     }
 
     #[test]
@@ -230,6 +362,71 @@ mod tests {
         assert!(written.can_send);
         assert!(!written.steers, "an idle agent reads it at once");
         assert_eq!(empty.placeholder, "Ask for a change.");
+    }
+
+    #[test]
+    fn a_codex_agents_composer_and_bar_name_codex() {
+        let codex = |status| {
+            let mut state = codex_state(vec![summary(1, status)]);
+            state.ui.selected = Some(agent());
+            state
+        };
+        let placeholder = |status| {
+            let state = codex(status);
+            let drafts = Drafts::default();
+            view(&state, &drafts, agent(), Holds::default())
+                .unwrap()
+                .placeholder
+        };
+
+        assert_eq!(
+            placeholder(AgentStatus::Working),
+            "Codex reads this at once."
+        );
+        assert_eq!(
+            placeholder(AgentStatus::NeedsYou),
+            "Answer above, or tell Codex what to do instead"
+        );
+        let bar = exited_bar(&codex(AgentStatus::Exited), agent(), SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            bar,
+            Some(ExitedBar::Ended {
+                text: "The codex process ended. Resume starts it again on the same conversation."
+                    .to_owned(),
+                sending: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_program_without_commands_has_a_menu_of_actions_alone() {
+        let state = codex_state_on_an_older_daemon(vec![summary(1, AgentStatus::Idle)]);
+
+        let rows = menu_rows(&state, &Drafts::default(), agent()).unwrap();
+
+        assert_eq!(rows.first(), Some(&MenuRow::Section(MenuSection::Context)));
+        let actions = rows
+            .iter()
+            .filter(|row| matches!(row, MenuRow::Action { .. }));
+        assert_eq!(actions.count(), MENU_ACTIONS.len());
+        assert_eq!(rows.len(), MENU_ACTIONS.len() + 1);
+    }
+
+    #[test]
+    fn a_message_of_images_alone_can_go_but_not_to_an_agent_that_exited() {
+        let with_image = |status| {
+            let state = state_with(vec![summary(1, status)]);
+            let mut drafts = Drafts::default();
+            drafts.draft_mut(agent()).images.push(Image {
+                media_type: ImageMediaType::Png,
+                data: Base64::encode(b"shot"),
+            });
+            view(&state, &drafts, agent(), Holds::default()).unwrap()
+        };
+
+        assert!(with_image(AgentStatus::Idle).can_send);
+        assert_eq!(with_image(AgentStatus::Working).end, EndButton::SendNow);
+        assert!(!with_image(AgentStatus::Exited).can_send);
     }
 
     #[test]
@@ -254,7 +451,7 @@ mod tests {
         waiting.pending_count = 0;
         let state = state_with(vec![waiting]);
 
-        let shown = view(&state, &Drafts::default(), agent(), false).unwrap();
+        let shown = view(&state, &Drafts::default(), agent(), Holds::default()).unwrap();
 
         assert_eq!(shown.end, EndButton::Send);
         assert_eq!(shown.placeholder, "Ask for a change.");
@@ -264,8 +461,8 @@ mod tests {
     fn right_after_a_send_the_button_rests_instead_of_stopping() {
         let state = state_with(vec![summary(1, AgentStatus::Working)]);
 
-        let resting = view(&state, &Drafts::default(), agent(), true).unwrap();
-        let later = view(&state, &Drafts::default(), agent(), false).unwrap();
+        let resting = view(&state, &Drafts::default(), agent(), JUST_SENT).unwrap();
+        let later = view(&state, &Drafts::default(), agent(), Holds::default()).unwrap();
 
         assert_eq!(resting.end, EndButton::Send);
         assert!(resting.resting);
@@ -315,6 +512,7 @@ mod tests {
     #[test]
     fn a_refused_resume_shows_the_daemons_reason() {
         use cockpit_app::state::resume::{FolderState, Refusal};
+        use cockpit_protocol::SessionId;
 
         let (mut state, now) = exited_at(60);
         let _ = resume::send(&mut state, agent());
@@ -324,13 +522,19 @@ mod tests {
             folder_state: FolderState::Gone,
         };
         resume::refused(&mut state, agent(), folder, refusal);
-
-        assert_eq!(
-            exited_bar(&state, agent(), now),
+        let refused = |folder_gone| {
             Some(ExitedBar::Refused {
-                reason: "The folder no longer exists.".to_owned()
+                reason: "The folder no longer exists.".to_owned(),
+                folder_gone,
             })
-        );
+        };
+
+        let without_session = exited_bar(&state, agent(), now);
+        let entry = state.agents.get_mut(&agent()).unwrap();
+        entry.summary.session = Some(SessionId::new("session-1".to_owned()));
+
+        assert_eq!(without_session, refused(false), "nothing to move yet");
+        assert_eq!(exited_bar(&state, agent(), now), refused(true));
     }
 
     fn command(name: &str, kind: CommandKind) -> SlashCommand {
@@ -353,13 +557,17 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_lists_compact_and_clear_then_the_commands() {
+    fn the_menu_lists_its_actions_then_the_commands() {
         let rows = menu(AgentStatus::Idle, "");
 
         assert_eq!(
-            rows[..3],
+            rows[..4],
             [
                 MenuRow::Section(MenuSection::Context),
+                MenuRow::Action {
+                    action: MenuAction::AttachImage,
+                    disabled: false
+                },
                 MenuRow::Action {
                     action: MenuAction::CompactConversation,
                     disabled: false
@@ -370,8 +578,8 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(rows[3], MenuRow::Section(MenuSection::Commands));
-        assert_eq!(rows[4].pick(), Some(MenuPick::Command("review".to_owned())));
+        assert_eq!(rows[4], MenuRow::Section(MenuSection::Commands));
+        assert_eq!(rows[5].pick(), Some(MenuPick::Command("review".to_owned())));
         assert!(
             rows.iter().any(|row| matches!(
                 row,
@@ -417,7 +625,7 @@ mod tests {
             .map(|row| row.pick().is_some())
             .collect();
 
-        assert_eq!(taken, [false, false, true, true, false, false]);
+        assert_eq!(taken, [false, false, false, true, true, false, false]);
     }
 
     #[test]
@@ -440,12 +648,62 @@ mod tests {
     fn the_model_reads_as_its_family_and_version() {
         let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
         let drafts = Drafts::default();
-        let before = view(&state, &drafts, agent(), false).unwrap().model;
+        let before = view(&state, &drafts, agent(), Holds::default())
+            .unwrap()
+            .model;
         state.agents.get_mut(&agent()).unwrap().summary.model = Some("claude-opus-4-6".to_owned());
 
-        let after = view(&state, &drafts, agent(), false).unwrap().model;
+        let after = view(&state, &drafts, agent(), Holds::default())
+            .unwrap()
+            .model;
 
         assert_eq!(before, "Default model");
         assert_eq!(after, "Opus 4.6");
+    }
+
+    #[test]
+    fn the_exited_bar_names_the_process_of_an_acp_program() {
+        let ended = |command: &str| {
+            let state = acp_state(command, vec![summary(1, AgentStatus::Exited)]);
+            match exited_bar(&state, agent(), SystemTime::UNIX_EPOCH) {
+                Some(ExitedBar::Ended { text, .. }) => text,
+                bar => panic!("{bar:?}"),
+            }
+        };
+
+        assert!(ended("opencode acp").starts_with("The opencode process ended."));
+        assert!(ended("my-agent acp").starts_with("The program process ended."));
+    }
+
+    /// The button holds the model: the details that list the program's options come after the
+    /// summary, and a program can list options without a model.
+    #[test]
+    fn the_button_of_an_acp_agent_names_its_model_and_no_other_option() {
+        let mut told = summary(1, AgentStatus::Idle);
+        told.model = Some("local/coder-large".to_owned());
+        let mut state = acp_state("opencode acp", vec![told]);
+        let model = |state: &AppState| {
+            let shown = view(state, &Drafts::default(), agent(), Holds::default()).unwrap();
+            shown.model
+        };
+        let before = model(&state);
+        let fast = AgentOption {
+            id: AgentOptionId::new("fast".to_owned()),
+            name: "Fast".to_owned(),
+            description: None,
+            category: AgentOptionCategory::Speed,
+            current: AgentOptionValue::Switch(false),
+            choices: Vec::new(),
+        };
+        state.agents.get_mut(&agent()).unwrap().details = Loadable::Loaded(AgentDetails {
+            options: vec![fast],
+            ..AgentDetails::default()
+        });
+        let with_another = model(&state);
+        state.agents.get_mut(&agent()).unwrap().summary.model = None;
+
+        assert_eq!(before, "local/coder-large");
+        assert_eq!(with_another, "local/coder-large");
+        assert_eq!(model(&state), DEFAULT_MODEL);
     }
 }

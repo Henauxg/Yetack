@@ -6,7 +6,7 @@
 //! - `plan`: an `ExitPlanMode` call, then says whether the plan was approved.
 //! - `slow`: starts a turn and waits for an interrupt.
 //! - `garbage`: writes lines that do not parse, then answers.
-//! - `linger`: starts a child process that ignores stdin, answers "Started child <pid>", and
+//! - `linger`: starts a child process that ignores stdin, answers "Started child `<pid>`", and
 //!   from then on keeps running after its stdin closes, as a `claude` that hangs.
 //! - `/rename <title>`: names the session, as Claude Code does. With `FAKE_CLAUDE_SESSION_NAMES`
 //!   set to a folder, it keeps the name there, and a resumed fake restates it before it answers
@@ -19,10 +19,13 @@
 //! - `peer <socket> <agent>`: connects to the daemon's socket, as its MCP servers do, and answers
 //!   "Peer: " and what the daemon answered, an error code or "ok", to three requests: the shared
 //!   terminals of `<agent>`, then those of the next agent, then a stop of `<agent>`.
-//! - anything else: answers "Echo: <prompt>".
+//! - anything else: answers "Echo: `<prompt>`".
 //!
 //! Its `get_settings` answer applies the `--effort` it was given, or else a default that depends
 //! on the model, as Claude Code's does: `medium` for its own default model, `low` for any other.
+//!
+//! Its `get_usage` answer is what `usage.json` of its config folder holds, else that of an API
+//! key's login, which has no plan usage.
 //!
 //! It has the command `review` and the skill `tidy`. A `reload_skills` finds the skill
 //! `ship-check` too, from then on: the first one sends a `commands_changed` line before its
@@ -34,6 +37,11 @@
 //! writes it, then its arguments. With `FAKE_CLAUDE_ENV_FILE` set, it appends the variables that
 //! carry a login, or the folder that holds one, as a JSON object per line, `null` for a variable
 //! it does not have. It exits when its stdin closes.
+//!
+//! `auth status --json` answers as Claude Code does, and records nothing: signed in to a
+//! subscription when the credentials file of `CLAUDE_CONFIG_DIR`, else of `$HOME/.claude`, holds
+//! a JSON object with a field, else to a Console account when `.claude.json` beside it holds
+//! `primaryApiKey`.
 
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
@@ -56,6 +64,8 @@ const RECORDED_ENV: [&str; 4] = [
 ];
 /// A folder that holds each session's name, in a file named after it.
 const SESSION_NAMES_ENV: &str = "FAKE_CLAUDE_SESSION_NAMES";
+/// The file of the config folder that holds the `get_usage` answer.
+const USAGE_FILE: &str = "usage.json";
 const RESUME_INTERRUPTED_TURN_ENV: &str = "CLAUDE_CODE_RESUME_INTERRUPTED_TURN";
 /// The child of `linger`, which outlives any test.
 const LINGERING_CHILD: [&str; 2] = ["sleep", "600"];
@@ -65,6 +75,8 @@ const MODEL_FLAG: &str = "--model=";
 const EFFORT_FLAG: &str = "--effort=";
 const DEFAULT_MODEL: &str = "fake-model";
 const INTERRUPTED_NOTICE: &str = "[Request interrupted by user]";
+/// The command line of `claude auth status`, as the daemon runs it.
+const AUTH_STATUS_ARGS: [&str; 3] = ["auth", "status", "--json"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Script {
@@ -116,6 +128,9 @@ fn run() -> io::Result<()> {
     use std::io::BufRead;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == AUTH_STATUS_ARGS {
+        return auth_status();
+    }
     if let Some(path) = std::env::var_os(ARGS_FILE_ENV) {
         let resume_turn = std::env::var_os(RESUME_INTERRUPTED_TURN_ENV)
             .map(|value| format!("{RESUME_INTERRUPTED_TURN_ENV}={}", value.to_string_lossy()));
@@ -250,6 +265,7 @@ impl<W: Write> Fake<W> {
                 json!({"effective": {}, "sources": [],
                        "applied": {"model": self.model, "effort": effort}})
             }
+            "get_usage" => usage_answer(),
             "mcp_authenticate" => json!({
                 "authUrl": "https://notes.example/authorize?state=s1",
                 "requiresUserAction": true, "callbackExpected": true,
@@ -657,6 +673,7 @@ fn peer(words: &[&str]) -> io::Result<String> {
         protocol_version: PROTOCOL_VERSION,
         last_seq: None,
         heartbeat: false,
+        attached_output_only: false,
     };
     if let ServerMessage::Refused { reason, .. } = exchange(&hello)? {
         return Ok(format!("refused: {reason}"));
@@ -726,5 +743,55 @@ fn prompt_text(message: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
+    }
+}
+
+/// `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`.
+fn config_folder() -> PathBuf {
+    match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(folder) => PathBuf::from(folder),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude"),
+    }
+}
+
+/// The `get_usage` answer that `usage.json` of the config folder holds, else an API key's.
+fn usage_answer() -> Value {
+    let held = std::fs::read_to_string(config_folder().join(USAGE_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    held.unwrap_or_else(
+        || json!({"subscription_type": null, "rate_limits_available": false, "rate_limits": null}),
+    )
+}
+
+/// Says whether the config folder holds a login, as `claude auth status --json` does. Exits with 1
+/// when it holds none, as Claude Code does.
+fn auth_status() -> io::Result<()> {
+    let folder = config_folder();
+    let config = if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
+        folder.join(".claude.json")
+    } else {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".claude.json")
+    };
+    let read = |path: PathBuf| -> Option<Map<String, Value>> {
+        let text = std::fs::read_to_string(path).ok()?;
+        match serde_json::from_str(&text).ok()? {
+            Value::Object(object) => Some(object),
+            _ => None,
+        }
+    };
+    let subscription =
+        read(folder.join(".credentials.json")).is_some_and(|login| !login.is_empty());
+    let key = read(config).is_some_and(|config| config.contains_key("primaryApiKey"));
+    let answer = match (subscription, key) {
+        (true, _) => json!({"loggedIn": true, "authMethod": "claude.ai"}),
+        (false, true) => json!({"loggedIn": true, "authMethod": "api_key"}),
+        (false, false) => json!({"loggedIn": false, "authMethod": "none"}),
+    };
+    println!("{answer}");
+    if subscription || key {
+        Ok(())
+    } else {
+        std::process::exit(1)
     }
 }

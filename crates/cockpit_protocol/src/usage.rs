@@ -1,11 +1,11 @@
-//! Costs, token counts and the account's plan usage.
+//! Costs, token counts and the profile's plan usage.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::ids::AccountId;
+use crate::ids::ProfileId;
 use crate::time::Timestamp;
 
 /// An amount in US dollars, as Claude Code estimates it at API prices.
@@ -33,16 +33,17 @@ pub struct TokenUsage {
     pub cache_read: u64,
 }
 
-/// The latest rate limit state of each plan window. It belongs to the account, not to an agent.
+/// The latest rate limit state of each plan window. It belongs to the profile, not to an agent.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct PlanUsage {
     pub windows: BTreeMap<UsageWindow, WindowUsage>,
 }
 
-/// The plan usage of one account.
+/// The plan usage of one profile.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct AccountPlanUsage {
-    pub account: AccountId,
+pub struct ProfilePlanUsage {
+    #[serde(alias = "account")]
+    pub profile: ProfileId,
     pub usage: PlanUsage,
 }
 
@@ -65,7 +66,7 @@ pub struct WindowUsage {
     pub resets_at: Option<Timestamp>,
     pub status: RateLimitStatus,
     /// When the daemon last received this window's state from Claude Code, at a turn of one of
-    /// the account's agents. `None` from a daemon that predates it.
+    /// the profile's agents. `None` from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<Timestamp>,
 }

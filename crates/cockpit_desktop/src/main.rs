@@ -14,6 +14,7 @@ mod demo;
 mod desktop_state;
 mod file_manager;
 mod fonts;
+mod harness_release;
 mod in_app_host;
 mod local;
 mod local_start;
@@ -36,6 +37,7 @@ mod service_update;
 mod source_runs;
 #[cfg(all(windows, feature = "voice"))]
 mod speech_library;
+mod style;
 mod terminal_feed;
 mod ui;
 mod update_script;
@@ -59,7 +61,7 @@ use cockpit_app::daemon_label::DaemonLabel;
 use cockpit_app::machine::MachineId;
 use cockpit_app::machine_config::MachineConfig;
 use cockpit_app::state::machine_sources::SourceState;
-use cockpit_app::state::{self, MachineState, WindowSpot};
+use cockpit_app::state::{self, Drafts, MachineState, WindowSpot};
 use dioxus::LaunchBuilder;
 use dioxus::desktop::tao::dpi::PhysicalPosition;
 use dioxus::desktop::tao::event::Event;
@@ -72,8 +74,7 @@ use crate::desktop_state::DesktopState;
 use crate::in_app_host::InAppHost;
 use crate::prefs_file::PrefsFile;
 use crate::reach::Places;
-
-const STYLESHEET: &str = include_str!("style.css");
+use crate::style::STYLESHEET;
 
 /// The name the window title, the sidebar and the notifications show.
 const APP_NAME: &str = "Yetack";
@@ -136,8 +137,14 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Some(screen) = demo::update_screen(&arguments) {
         demo::show_update_screen(&mut state, &mut desktop, screen);
     }
+    let mut drafts = if demo {
+        demo::drafts()
+    } else {
+        Drafts::default()
+    };
     if let Some(scene) = demo::showcase_scene(&arguments) {
-        demo::showcase(&mut state, scene);
+        demo::showcase(&mut state, &mut drafts, scene);
+        demo::calm_load();
     }
     if let Some(scene) = demo::machines_scene(&arguments) {
         demo::show_machines(&mut state, &mut desktop, scene);
@@ -181,6 +188,7 @@ fn main() -> anyhow::Result<ExitCode> {
         demo,
         demo_local,
         prefs_file,
+        drafts,
     };
     let window = WindowBuilder::new()
         .with_title(APP_NAME)

@@ -2,9 +2,9 @@
 //! menu. The app pages' tabs come first in a dock's strip, in a row of their own, then a line, then
 //! the shown agent's tabs, whose row ends with the agent's pages.
 
-use cockpit_app::path_style::PathStyle;
 use cockpit_app::state::docks::{Dock, PopoutId};
 use cockpit_app::state::pages::{self, OpenPage, Page, PageKey, PageTabItem, TaskTab};
+use cockpit_app::state::tab_groups::{ENDS_SHELLS_TITLE, TabGroup};
 use cockpit_app::state::{AppState, Drafts, Popover, RelocateAction, tasks};
 use cockpit_protocol::AgentId;
 use dioxus::html::input_data::MouseButton;
@@ -12,7 +12,6 @@ use dioxus::prelude::*;
 
 use crate::bridge;
 use crate::connection::Cockpit;
-use crate::ui::accounts as accounts_view;
 use crate::ui::agent_map::AgentMapPage;
 use crate::ui::daemon_update::{DaemonUpdateScreens, ScreensPlace};
 use crate::ui::file_view::{CLOSE_TAB_KEY, shown_tab_id};
@@ -22,6 +21,7 @@ use crate::ui::machines::MachinesPage;
 use crate::ui::menu::{FlatMenu, FlatRow};
 use crate::ui::new_agent_page::NewAgentPage;
 use crate::ui::presence::use_presence;
+use crate::ui::profiles as profiles_view;
 use crate::ui::relocate_page::RelocatePage;
 use crate::ui::settings::SettingsPage;
 use crate::ui::task_page::TaskPage;
@@ -46,7 +46,7 @@ fn look(state: &AppState, drafts: &Drafts, open: &OpenPage) -> TabLook {
     };
     match &open.page {
         Page::Settings(_) => plain(open.key.name(), IconKind::Gear),
-        Page::Accounts(_) => plain(open.key.name(), IconKind::Person),
+        Page::Profiles(_) => plain(open.key.name(), IconKind::Person),
         Page::Machines(_) => plain(open.key.name(), IconKind::Server),
         Page::NewAgent(_) => plain(open.key.name(), IconKind::Plus),
         Page::Task(form) => {
@@ -72,30 +72,10 @@ fn look(state: &AppState, drafts: &Drafts, open: &OpenPage) -> TabLook {
                 icon: IconKind::CalendarClock,
             }
         }
-        Page::Image(view) => {
-            let (title, tooltip) = match &view.path {
-                Some(path) => {
-                    let full = path.to_string_lossy().into_owned();
-                    let name = PathStyle::of(path)
-                        .file_name(&full)
-                        .unwrap_or(&full)
-                        .to_owned();
-                    (name, full)
-                }
-                None => {
-                    let title = match open.key {
-                        PageKey::Image { serial, .. } => format!("Image {serial}"),
-                        _ => "Image".to_owned(),
-                    };
-                    (title.clone(), title)
-                }
-            };
-            TabLook {
-                title,
-                tooltip,
-                icon: IconKind::Image,
-            }
-        }
+        Page::Image(_) => match open.key {
+            PageKey::Image { serial, .. } => plain(&format!("Image {serial}"), IconKind::Image),
+            _ => plain("Image", IconKind::Image),
+        },
         Page::AgentMap(_) => plain(open.key.name(), IconKind::Map),
         Page::Relocate(form) => match form.action {
             RelocateAction::Move => plain("Move", IconKind::ArrowRight),
@@ -275,23 +255,9 @@ pub fn PageShown(page: PageKey) -> Element {
         Page::Settings(view) => rsx! {
             SettingsPage { view }
         },
-        Page::Accounts(page) => accounts_view::page(page),
+        Page::Profiles(page) => profiles_view::page(page),
         Page::Machines(view) => match view.update {
             Some(machine) => rsx! {
-                div { class: "page-steps",
-                    button {
-                        class: "link-button page-back",
-                        onclick: move |_| {
-                            cockpit.update(|state| {
-                                if let Some(view) = state.ui.pages.machines_mut() {
-                                    view.update = None;
-                                }
-                            });
-                        },
-                        Icon { kind: IconKind::ArrowLeft, size: 14 }
-                        "All machines"
-                    }
-                }
                 DaemonUpdateScreens { machine, place: ScreensPlace::Page }
             },
             None => rsx! {
@@ -349,7 +315,7 @@ pub fn PageShown(page: PageKey) -> Element {
 fn page_kind(page: PageKey) -> &'static str {
     match page {
         PageKey::Settings => "settings-page",
-        PageKey::Accounts => "accounts-page",
+        PageKey::Profiles => "profiles-page",
         PageKey::Machines => "machines-page",
         PageKey::NewAgent => "new-agent-page",
         PageKey::Task(_) => "task-page",
@@ -360,7 +326,7 @@ fn page_kind(page: PageKey) -> &'static str {
 }
 
 /// The menu a right-click on a page's tab opens in `window`, or in the main window with `None`:
-/// pin or unpin it, move it to another dock or window, or close it.
+/// pin or unpin it, move it to another dock or window, or close it or a group of tabs around it.
 #[component]
 pub fn PageTabMenu(window: Option<PopoutId>) -> Element {
     let cockpit: Cockpit = use_context();
@@ -399,7 +365,7 @@ pub fn PageTabMenu(window: Option<PopoutId>) -> Element {
                         move |index: usize| {
                             if let Some(item) = items.get(index) {
                                 let item = *item;
-                                cockpit.update(|state| pages::run_menu(state, page, item));
+                                cockpit.change(|state| pages::run_menu(state, page, item));
                             }
                         }
                     },
@@ -416,13 +382,14 @@ fn flat_rows(menu: Vec<pages::PageTabRow>) -> Vec<FlatRow> {
         .map(|row| FlatRow {
             title: match row.item {
                 PageTabItem::MoveToWindow { .. } => row.label.clone(),
+                PageTabItem::Close(_) if row.ends_shells => ENDS_SHELLS_TITLE.to_owned(),
                 _ => String::new(),
             },
             label: row.label.into(),
             key: row.item.key(),
-            enabled: true,
-            divided: row.item == PageTabItem::Close,
-            danger: false,
+            enabled: row.enabled,
+            divided: row.item == PageTabItem::Close(TabGroup::This),
+            danger: row.ends_shells,
         })
         .collect()
 }
@@ -445,15 +412,27 @@ mod tests {
                     number: 1,
                 },
                 label: label.to_owned(),
+                enabled: true,
+                ends_shells: false,
             },
             PageTabRow {
-                item: PageTabItem::Close,
-                label: PageTabItem::Close.label().to_owned(),
+                item: PageTabItem::Close(TabGroup::This),
+                label: "Close".to_owned(),
+                enabled: true,
+                ends_shells: false,
+            },
+            PageTabRow {
+                item: PageTabItem::Close(TabGroup::All),
+                label: "Close all".to_owned(),
+                enabled: true,
+                ends_shells: true,
             },
         ]);
 
         assert_eq!(rows[0].title, label);
         assert_eq!(rows[1].title, "");
-        assert!(rows[1].divided);
+        assert!(rows[1].divided && !rows[1].danger);
+        assert_eq!(rows[2].title, ENDS_SHELLS_TITLE);
+        assert!(!rows[2].divided && rows[2].danger);
     }
 }

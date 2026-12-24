@@ -35,7 +35,9 @@ pub async fn serve<S: Shell, M: LinkMessage>(
 ) -> Ended<S::End> {
     let machine = link.machine;
     let (mut state, mut drafts) = (link.state, link.drafts);
-    let mut session = Session::start(transport.clone(), backoff);
+    let start =
+        |shell: &S| Session::start_with_output(transport.clone(), backoff, shell.live_output());
+    let mut session = start(shell);
     let mut requester = session.requester().clone();
     let mut opened = shell.take_opened();
     let mut load_ticks = tokio::time::interval(LOAD_POLL);
@@ -115,6 +117,7 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                     | SessionUpdate::Terminal(_)
                     | SessionUpdate::MoveProgress(_)
                     | SessionUpdate::TasksChanged(_)
+                    | SessionUpdate::HarnessesChanged(_)
                     | SessionUpdate::SessionSearch(_) => {}
                 }
                 let applying = Instant::now();
@@ -142,7 +145,7 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                         .get(machine)
                         .is_some_and(MachineState::is_connected);
                     if !answers {
-                        session = Session::start(transport.clone(), backoff);
+                        session = start(shell);
                         requester = session.requester().clone();
                     }
                 }
@@ -309,9 +312,16 @@ mod tests {
             let hello = in_time(reader.next_message::<ClientMessage>())
                 .await
                 .unwrap();
+            let Some(ClientMessage::Hello {
+                attached_output_only,
+                ..
+            }) = hello
+            else {
+                panic!("expected a hello, got {hello:?}");
+            };
             assert!(
-                matches!(hello, Some(ClientMessage::Hello { .. })),
-                "{hello:?}"
+                !attached_output_only,
+                "a shell that does not say gets every terminal's output"
             );
             Self {
                 _reader: reader,
@@ -329,14 +339,16 @@ mod tests {
                     plan_usage: PlanUsage::default(),
                     settings: Settings::default(),
                     last_seq: None,
-                    accounts: Vec::new(),
+                    profiles: Vec::new(),
                     other_plan_usage: Vec::new(),
                 }),
                 replayed_through: None,
                 agent_tools: false,
                 agent_session: None,
                 claude_command: None,
+                home: None,
                 daemon_id: DaemonId::new("a-daemon".to_owned()),
+                harnesses: Vec::new(),
             };
             let frame = Frame::encode(&welcome).unwrap();
             self.writer.write_all(frame.as_bytes()).await.unwrap();

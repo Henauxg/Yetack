@@ -1,0 +1,22 @@
+{
+  "id": 11,
+  "method": "mcpServer/elicitation/request",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "serverName": "tracker",
+    "mode": "form",
+    "message": "Allow the tracker MCP server to run tool \"list_issues\"?",
+    "requestedSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "_meta": {
+      "codex_approval_kind": "mcp_tool_call",
+      "tool_name": "list_issues",
+      "tool_params": {
+        "open": true
+      }
+    }
+  }
+}

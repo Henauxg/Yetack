@@ -76,14 +76,14 @@ pub struct AgentLoad {
     pub processes: u32,
     /// The processes under `claude` that use the most CPU, then memory, heaviest first.
     pub heaviest: Vec<CommandLoad>,
-    /// The agent's `claude` alone. `None` from a daemon that predates it.
+    /// The harness's own process alone. `None` once it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude: Option<ClaudeLoad>,
+    pub harness: Option<HarnessLoad>,
 }
 
-/// The agent's `claude` process, without the processes under it.
+/// The process of an agent's harness, without the processes under it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct ClaudeLoad {
+pub struct HarnessLoad {
     pub cpu: Cores,
     pub memory_bytes: u64,
     /// The seconds since it started.

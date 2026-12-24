@@ -1,5 +1,5 @@
 //! An agent's conversation as Markdown, for the palette's Export entry: the user's messages,
-//! Claude's answers, one line per tool call, and one line per answered approval or plan and per
+//! the agent's answers, one line per tool call, and one line per answered approval or plan and per
 //! failed or stopped turn.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,8 @@ use cockpit_protocol::{
     Question, ToolCall, ToolCallStatus, TranscriptItem, TurnEnd, TurnOutcome,
 };
 
-use super::app_state::AgentEntry;
+use super::app_state::{AgentEntry, AppState};
+use super::product::Product;
 use super::transcript::{self, HistoryState};
 use crate::format;
 
@@ -20,14 +21,14 @@ const MIN_FENCE: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Speaker {
     You,
-    Claude,
+    Agent(Product),
 }
 
 impl Speaker {
-    fn heading(self) -> &'static str {
+    fn heading(self) -> String {
         match self {
-            Self::You => "## You",
-            Self::Claude => "## Claude",
+            Self::You => "## You".to_owned(),
+            Self::Agent(program) => format!("## {}", program.speaker()),
         }
     }
 }
@@ -45,13 +46,15 @@ pub fn is_complete(entry: &AgentEntry) -> bool {
 
 /// The conversation the window holds. A subagent's own items are left out: its call's line
 /// stands for them.
-pub fn conversation_markdown(entry: &AgentEntry) -> String {
+pub fn conversation_markdown(state: &AppState, entry: &AgentEntry) -> String {
     let mut parts = vec![Part::Paragraph(format!("# {}", entry.summary.title))];
+    let program = Product::of_summary(state, &entry.summary);
+    let answers = Speaker::Agent(program);
     let mut speaker = None;
     let mut say = |parts: &mut Vec<Part>, from: Speaker, part: Part| {
         if speaker != Some(from) {
             speaker = Some(from);
-            parts.push(Part::Paragraph(from.heading().to_owned()));
+            parts.push(Part::Paragraph(from.heading()));
         }
         parts.push(part);
     };
@@ -75,46 +78,34 @@ pub fn conversation_markdown(entry: &AgentEntry) -> String {
                 }
             }
             ItemBody::AssistantText { markdown, .. } => {
-                say(
-                    &mut parts,
-                    Speaker::Claude,
-                    Part::Paragraph(markdown.clone()),
-                );
+                say(&mut parts, answers, Part::Paragraph(markdown.clone()));
             }
             ItemBody::ToolCall(call) => {
                 let line = tool_line(call, awaiting.contains(&item.id));
-                say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                say(&mut parts, answers, Part::ListLine(line));
             }
             ItemBody::Subagent(call) => {
-                say(
-                    &mut parts,
-                    Speaker::Claude,
-                    Part::ListLine(tool_line(call, false)),
-                );
+                say(&mut parts, answers, Part::ListLine(tool_line(call, false)));
             }
             ItemBody::Approval(approval) => {
                 if let Some(line) = approval_line(approval) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::Question(question) => {
                 for line in question_lines(question) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::Plan(plan) => {
-                say(
-                    &mut parts,
-                    Speaker::Claude,
-                    Part::Paragraph(plan.markdown.clone()),
-                );
-                if let Some(line) = plan_line(plan) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                say(&mut parts, answers, Part::Paragraph(plan.markdown.clone()));
+                if let Some(line) = plan_line(program, plan) {
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::TurnEnd(end) => {
                 if let Some(line) = turn_end_line(end) {
-                    say(&mut parts, Speaker::Claude, Part::ListLine(line));
+                    say(&mut parts, answers, Part::ListLine(line));
                 }
             }
             ItemBody::Notice {
@@ -166,15 +157,16 @@ fn approval_line(approval: &Approval) -> Option<String> {
 }
 
 /// "- Plan approved, Claude asks before each edit". `None` while it waits.
-fn plan_line(plan: &Plan) -> Option<String> {
+fn plan_line(program: Product, plan: &Plan) -> Option<String> {
+    let speaker = program.named();
     let outcome = match &plan.answer {
         AnswerState::Waiting => return None,
         AnswerState::Answered(answer) => match (answer.decision, &answer.message) {
             (PlanDecision::AcceptEdits, _) => {
-                "approved, Claude edits files without asking".to_owned()
+                format!("approved, {speaker} edits files without asking")
             }
             (PlanDecision::AskBeforeEdits, _) => {
-                "approved, Claude asks before each edit".to_owned()
+                format!("approved, {speaker} asks before each edit")
             }
             (PlanDecision::KeepPlanning, Some(message)) => {
                 format!("sent back to keep planning: {}", one_line(message))
@@ -221,7 +213,7 @@ fn longest_backtick_run(text: &str) -> usize {
     longest
 }
 
-/// A user's text on one line of a list.
+/// A text on one line of a list.
 fn one_line(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     words.join(" ")
@@ -237,13 +229,18 @@ fn question_lines(question: &Question) -> Vec<String> {
                     let other = answer.other.as_deref().map(one_line);
                     let picked: Vec<String> =
                         answer.selected.iter().cloned().chain(other).collect();
-                    picked.join(", ")
+                    if picked.is_empty() {
+                        "left empty".to_owned()
+                    } else {
+                        picked.join(", ")
+                    }
                 })
             }
             AnswerState::Waiting => "waiting for an answer".to_owned(),
+            AnswerState::Cancelled if question.is_declined() => "declined".to_owned(),
             AnswerState::Cancelled => "cancelled".to_owned(),
         };
-        lines.push(format!("- Question: {} {answer}", asked.text));
+        lines.push(format!("- Question: {} {answer}", one_line(&asked.text)));
     }
     lines
 }
@@ -271,9 +268,9 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_protocol::{
-        AgentStatus, ApprovalAnswer, AskedQuestion, Base64, CostUsd, HistoryPage, Image,
-        ImageMediaType, OlderItems, PendingId, PlanAnswer, QuestionAnswer, QuestionOption,
-        Selection, TokenUsage, UserMessage,
+        AgentStatus, AllowOnce, ApprovalAnswer, AskedQuestion, Base64, CostUsd, Decline, FreeText,
+        HarnessKind, HistoryPage, Image, ImageMediaType, OlderItems, PendingId, PlanAnswer,
+        QuestionAnswer, QuestionOption, Requirement, Selection, TokenUsage, UserMessage,
     };
     use serde_json::Value;
 
@@ -284,6 +281,7 @@ mod tests {
         ToolCall {
             tool: tool.to_owned(),
             summary: summary.to_owned(),
+            kind: None,
             input: Value::Null,
             status,
             output: None,
@@ -336,11 +334,15 @@ mod tests {
                     description: String::new(),
                 }],
                 selection: Selection::Single,
+                requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: vec!["Unit".to_owned()],
                 other: Some("and the doc tests".to_owned()),
             }]),
+            decline: Decline::Unavailable,
         };
         let entry = entry_with(
             vec![
@@ -405,7 +407,7 @@ mod tests {
             OlderItems::None,
         );
 
-        let markdown = conversation_markdown(&entry);
+        let markdown = conversation_markdown(&AppState::new(), &entry);
 
         assert_eq!(
             markdown,
@@ -439,6 +441,26 @@ Thanks
     }
 
     #[test]
+    fn an_export_of_a_codex_agent_names_codex() {
+        let accepted = AnswerState::Answered(PlanAnswer {
+            decision: PlanDecision::AcceptEdits,
+            message: None,
+        });
+        let plan = ItemBody::Plan(Plan {
+            pending: PendingId::new("request-9".to_owned()),
+            markdown: "1. Rename the module".to_owned(),
+            answer: accepted,
+        });
+        let mut entry = entry_with(vec![(None, plan)], OlderItems::None);
+        entry.summary.harness = HarnessKind::Codex;
+
+        assert_eq!(
+            conversation_markdown(&AppState::new(), &entry),
+            "# Agent 1\n\n## Codex\n\n1. Rename the module\n\n- Plan approved, Codex edits files without asking\n"
+        );
+    }
+
+    #[test]
     fn an_export_says_a_message_came_from_another_session() {
         let entry = entry_with(
             vec![(
@@ -453,7 +475,7 @@ Thanks
         );
 
         assert_eq!(
-            conversation_markdown(&entry),
+            conversation_markdown(&AppState::new(), &entry),
             "# Agent 1\n\n_Message from another session: The cart test passes now._\n"
         );
     }
@@ -470,6 +492,8 @@ Thanks
                 reason: None,
                 answer,
                 tool_call: Some(ItemId::new(call)),
+                always: Vec::new(),
+                allow_once: AllowOnce::Offered,
             })
         };
         let plan = |answer| {
@@ -493,6 +517,7 @@ Thanks
         let denied = AnswerState::Answered(ApprovalAnswer {
             decision: ApprovalDecision::Deny,
             message: Some("Not on main.\nOpen a branch.".to_owned()),
+            always: None,
         });
         let keep_planning = AnswerState::Answered(PlanAnswer {
             decision: PlanDecision::KeepPlanning,
@@ -528,7 +553,7 @@ Thanks
             OlderItems::None,
         );
 
-        let markdown = conversation_markdown(&entry);
+        let markdown = conversation_markdown(&AppState::new(), &entry);
 
         assert_eq!(
             markdown,
@@ -570,15 +595,19 @@ Context usage
                 text: "Which database?".to_owned(),
                 options: Vec::new(),
                 selection: Selection::Single,
+                requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
+                default_answer: None,
             }],
             answer: AnswerState::Answered(vec![QuestionAnswer {
                 selected: Vec::new(),
                 other: Some("SQLite in the tests.\n\n- Postgres in production.".to_owned()),
             }]),
+            decline: Decline::Unavailable,
         };
         let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
 
-        let markdown = conversation_markdown(&entry);
+        let markdown = conversation_markdown(&AppState::new(), &entry);
 
         assert_eq!(
             markdown,
@@ -588,6 +617,68 @@ Context usage
 
 - Question: Which database? SQLite in the tests. - Postgres in production.
 "
+        );
+    }
+
+    #[test]
+    fn a_question_says_that_it_was_left_empty_or_declined() {
+        let empty = QuestionAnswer {
+            selected: Vec::new(),
+            other: None,
+        };
+        let line = |answer, decline| {
+            question_lines(&Question {
+                pending: PendingId::new("request-7".to_owned()),
+                questions: vec![AskedQuestion {
+                    header: "City".to_owned(),
+                    text: "Which city?".to_owned(),
+                    options: Vec::new(),
+                    selection: Selection::Single,
+                    requirement: Requirement::Optional,
+                    free_text: FreeText::Accepted,
+                    default_answer: None,
+                }],
+                answer,
+                decline,
+            })
+        };
+
+        assert_eq!(
+            line(AnswerState::Answered(vec![empty]), Decline::Offered),
+            ["- Question: Which city? left empty"]
+        );
+        assert_eq!(
+            line(AnswerState::Cancelled, Decline::Declined),
+            ["- Question: Which city? declined"]
+        );
+    }
+
+    #[test]
+    fn a_question_of_several_lines_stays_on_its_line() {
+        let question = Question {
+            pending: PendingId::new("request-6".to_owned()),
+            questions: vec![AskedQuestion {
+                header: "City".to_owned(),
+                text: "I need a place.\n\nWhich city?".to_owned(),
+                options: Vec::new(),
+                selection: Selection::Single,
+                requirement: Requirement::Required,
+                free_text: FreeText::Accepted,
+                default_answer: None,
+            }],
+            answer: AnswerState::Answered(vec![QuestionAnswer {
+                selected: Vec::new(),
+                other: Some("Oslo".to_owned()),
+            }]),
+            decline: Decline::Unavailable,
+        };
+        let entry = entry_with(vec![(None, ItemBody::Question(question))], OlderItems::None);
+
+        let markdown = conversation_markdown(&AppState::new(), &entry);
+
+        assert!(
+            markdown.ends_with("\n- Question: I need a place. Which city? Oslo\n"),
+            "{markdown}"
         );
     }
 

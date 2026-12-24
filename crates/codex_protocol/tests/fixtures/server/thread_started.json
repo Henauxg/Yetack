@@ -1,0 +1,25 @@
+{
+  "method": "thread/started",
+  "params": {
+    "thread": {
+      "id": "thread-2",
+      "sessionId": "thread-1",
+      "cliVersion": "0.171.0",
+      "createdAt": 1700000000,
+      "updatedAt": 1700000000,
+      "cwd": "/srv/shop",
+      "ephemeral": false,
+      "modelProvider": "openai",
+      "preview": "Fix the cart",
+      "projectId": null,
+      "source": "appServer",
+      "status": {
+        "type": "idle"
+      },
+      "turns": [],
+      "parentThreadId": "thread-1",
+      "agentNickname": "Heron",
+      "agentRole": "explorer"
+    }
+  }
+}

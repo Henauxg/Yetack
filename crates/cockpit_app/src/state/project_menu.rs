@@ -7,7 +7,7 @@ use super::grouping::{self, GroupKey};
 use super::projects::{self, ProjectKey};
 use super::settings;
 use super::ui_state::Popover;
-use crate::prefs::{AccountColor, GroupBy, ProjectId};
+use crate::prefs::{GroupBy, ProfileColor, ProjectId};
 
 /// Opens the project's menu at the pointer, in the window's pixels.
 pub fn open(state: &mut AppState, project: ProjectKey, x: i32, y: i32) {
@@ -80,7 +80,7 @@ pub fn cancel_rename(state: &mut AppState) {
     state.ui.project_rename = None;
 }
 
-pub fn set_color(state: &mut AppState, project: &ProjectKey, color: AccountColor) {
+pub fn set_color(state: &mut AppState, project: &ProjectKey, color: ProfileColor) {
     close(state);
     if let Some(id) = projects::kept_id(state, project) {
         projects::set_color(state, id, color);
@@ -137,14 +137,14 @@ mod tests {
         };
 
         finish_rename(&mut state, id, "  Calculator ");
-        set_color(&mut state, &ProjectKey::Kept(id), AccountColor::Green);
+        set_color(&mut state, &ProjectKey::Kept(id), ProfileColor::Green);
 
         let kept = projects::kept(&state, id);
         assert_eq!(
             kept.map(|project| project.name.as_str()),
             Some("Calculator")
         );
-        assert_eq!(kept.map(|project| project.color), Some(AccountColor::Green));
+        assert_eq!(kept.map(|project| project.color), Some(ProfileColor::Green));
         assert_eq!(state.ui.project_rename, None);
     }
 

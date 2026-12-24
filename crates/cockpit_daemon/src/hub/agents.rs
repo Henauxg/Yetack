@@ -6,29 +6,30 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use claude_protocol::{ControlRequest, InputLine, OutputLine};
 use cockpit_protocol::{
-    AccountId, AgentId, AgentStatus, AgentSummary, AnswerParams, COMMAND_PREFIX, ClaudeSessionId,
-    CostUsd, EffortSource, ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams,
-    MessageOrigin, PermissionMode, Position, Prompt, PromptDelivery, PromptId, QueuedPromptParams,
-    RenameParams, Repository, ResponseBody, ResponseResult, SessionUse, SetEffortParams,
-    SignInWait, StartParams, TaskId, Timestamp, TranscriptItem, WaitingState,
+    AgentId, AgentStatus, AgentSummary, AnswerParams, COMMAND_PREFIX, CostUsd, EffortSource,
+    ErrorBody, ErrorCode, Event, MAX_TITLE_CHARS, Mark, MarkParams, MessageOrigin, PermissionMode,
+    Position, ProfileId, Prompt, PromptDelivery, PromptId, QueuedPromptParams, RenameParams,
+    Repository, ResponseBody, ResponseResult, SessionId, SessionUse, SetEffortParams, SignInWait,
+    StartParams, TaskId, Timestamp, TranscriptItem, WaitingState,
 };
 use tokio::runtime::Handle;
 use tokio::time;
 
 use crate::blocking::{self, BlockingError, Scope};
+use crate::harness::claude::InterruptedTurn;
+use crate::harness::claude::prompts::TypedSetting;
+use crate::harness::{Harness, HarnessKind, HarnessRequest, HiddenPrompt, Message};
 use crate::hub::closed_choices::{Choices, Found};
 use crate::hub::folders::{PendingMove, Place};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::{Agent, DetailsOut, Hub, QueuedPrompt};
 use crate::hub::{errors, start, state};
-use crate::process::{InterruptedTurn, ProcessEvent, STOP_TIMEOUT, Spawned};
+use crate::process::{ProcessEvent, STOP_TIMEOUT, Spawned};
 use crate::sessions::{FoundSession, SessionPast};
-use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile};
-use crate::transcript::prompts::TypedSetting;
-use crate::transcript::{AgentView, AnswerError, FollowUp, prompts, words};
+use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile, TakenUp};
+use crate::transcript::{AgentView, AnswerError, FollowUp};
 use crate::{repository, sessions};
 
 /// The longest model name a client may set: every summary carries it.
@@ -37,8 +38,6 @@ const MODEL_MAX_CHARS: usize = 100;
 const REPOSITORY_TIME: Duration = Duration::from_secs(10);
 /// The notice of an agent that came stopped from another machine.
 const STOPPED_ELSEWHERE: &str = "moved here while it was stopped";
-/// The notice of an agent stopped while its `claude` started.
-pub(super) const STOPPED_WHILE_STARTING: &str = "stopped before claude started";
 
 impl Hub {
     pub(super) fn start_restored_agents(&mut self) {
@@ -54,9 +53,8 @@ impl Hub {
                 // The first snapshot shows it running, as when `claude` started before the hub
                 // served any client.
                 if let Some(agent) = self.agents.get_mut(&id) {
-                    agent
-                        .view
-                        .process_started(start::process_session(&agent.record));
+                    let session = start::process_session(&agent.record);
+                    agent.harness.process_started(&mut agent.view, session);
                 }
                 self.start_process(id, InterruptedTurn::Resume, AfterStart::Restored);
                 self.publish(id);
@@ -86,8 +84,8 @@ impl Hub {
         origin: Option<MessageOrigin>,
         reply: Reply,
     ) {
-        let account = match self.account(params.account) {
-            Ok(account) => account,
+        let profile = match self.profile(params.profile) {
+            Ok(profile) => profile,
             Err(error) => return respond(reply, Err(error)),
         };
         // A name the client gave goes into the Claude session too, as a rename does, so the
@@ -112,10 +110,14 @@ impl Hub {
             past: None,
             position: Position::default(),
             process: None,
-            account: account.id,
+            profile: profile.id,
+            harness: profile.harness,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task,
+            named,
+            taken_up: None,
+            options: Vec::new(),
         };
         let opening = Opening::Start {
             named,
@@ -147,20 +149,29 @@ impl Hub {
             .values()
             .find(|other| other.record.folder == record.folder)
             .and_then(|other| other.view.summary().repository.clone());
-        let mut view = AgentView::new(summary, self.settings.prompt_cache_ttl());
+        let mut view = AgentView::new(summary);
+        let harness = Harness::new(
+            HarnessKind::from(record.harness),
+            self.settings.prompt_cache_ttl(),
+        );
         if let Some(past) = past {
             view.show_past(past);
         }
+        harness.classify_tool_calls(&mut view);
         self.agents.insert(
             id,
             Agent {
                 record,
+                harness,
                 view,
                 process: None,
+                process_since: None,
                 generation: start::FIRST_GENERATION,
                 starting: spawned.is_some(),
                 queue: VecDeque::new(),
                 moving: None,
+                restarting: None,
+                history_waits: Vec::new(),
                 details_out: DetailsOut::default(),
                 scheduled: ScheduledFile::default(),
             },
@@ -201,8 +212,8 @@ impl Hub {
                 // Before the first message: the session has the name even if the agent stops
                 // before its first turn ends.
                 if named && let Some(started) = self.agents.get_mut(&id) {
-                    let text = prompts::rename_command(&started.record.title);
-                    send_quiet_prompt(started, text);
+                    let rename = started.harness.kind().rename_prompt(&started.record.title);
+                    send_quiet_prompt(started, rename);
                 }
                 if let Some(prompt) = prompt {
                     self.prompt_from(id, prompt, PromptDelivery::Steer, origin)?;
@@ -212,7 +223,7 @@ impl Hub {
                 if let Some(agent) = self.agents.get(&id)
                     && let Some(session) = &agent.record.session
                 {
-                    self.closed_choices.forget(session, agent.record.account);
+                    self.closed_choices.forget(session, agent.record.profile);
                 }
             }
             Opening::Fork(_) | Opening::Import(_) => {}
@@ -222,13 +233,13 @@ impl Hub {
 
     /// Reads the cost Claude Code restores from the session file, in a task, for the first turn's
     /// cost.
-    /// `folder` is the agent's account's, which holds the session file.
+    /// `folder` is the agent's profile's, which holds the session file.
     pub(super) fn read_restored_cost(
         &self,
         id: AgentId,
         generation: u32,
         folder: PathBuf,
-        session: ClaudeSessionId,
+        session: SessionId,
     ) {
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
@@ -314,16 +325,18 @@ impl Hub {
         else {
             return;
         };
-        agent.view.set_restored_cost(cost);
+        let profile = agent.record.profile;
+        if let Some(spent) = agent.harness.set_restored_cost(&mut agent.view, cost) {
+            self.spend_counted(profile, spent);
+        }
         self.publish(id);
     }
 
     pub(super) fn exited_at_start(&mut self, id: AgentId, error: &str) {
         if let Some(agent) = self.agents.get_mut(&id) {
-            tracing::warn!(agent = id.get(), error, "cannot start claude");
-            agent
-                .view
-                .process_exited(format!("cannot start claude: {error}"), state::now());
+            let notice = cannot_start(agent, error);
+            tracing::warn!(agent = id.get(), "{notice}");
+            agent.view.process_exited(notice, state::now());
         }
     }
 
@@ -345,32 +358,25 @@ impl Hub {
             return;
         }
         match event {
-            ProcessEvent::Line(line) => self.claude_line(id, *line),
+            ProcessEvent::Message(message) => self.harness_message(id, message),
             ProcessEvent::ControlAnswer { tag, result } => self.control_answered(id, tag, result),
             ProcessEvent::Exited { notice } => self.process_exited(id, notice),
         }
     }
 
-    fn claude_line(&mut self, id: AgentId, line: OutputLine) {
+    fn harness_message(&mut self, id: AgentId, message: Message) {
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
         };
         let model_before = agent.view.summary().model.clone();
-        let follow_ups = agent.view.apply(line, state::now());
+        let follow_ups = agent.harness.apply(&mut agent.view, message, state::now());
         // A `/model` typed in the composer shows in the next turn's `system/init`: the new model
         // has its own default effort.
         let refresh_effort = model_before.is_some()
             && agent.view.summary().model != model_before
             && agent.record.effort.is_none();
-        let account = agent.record.account;
-        let session = agent.view.summary().session.clone();
-        let session_changed = session.is_some() && session != agent.record.session;
-        if session_changed {
-            agent.record.session = session;
-            // A fork has its own session from now on.
-            agent.record.resume_as = ResumeAs::Same;
-            agent.view.set_session_use(SessionUse::Own);
-        }
+        let profile = agent.record.profile;
+        let mut session_changed = record_session(agent);
         // Claude Code names the session itself after a `/rename` typed in the composer.
         let title_changed = agent.view.summary().title != agent.record.title;
         if title_changed {
@@ -381,18 +387,30 @@ impl Hub {
                 FollowUp::TurnEnded => {
                     self.control(
                         id,
-                        ControlRequest::GetContextUsage,
+                        HarnessRequest::ContextUsage,
                         ControlPurpose::ContextRefresh,
                     );
                     self.send_next_queued(id);
                 }
-                FollowUp::RateLimit(info) => self.plan_usage_reported(account, &info),
+                FollowUp::PlanUsage(report) => self.plan_usage_reported(profile, &report),
+                FollowUp::Spent(cost) => self.spend_counted(profile, cost),
                 FollowUp::SignInNeeded => {
-                    let notice = self.sign_in_notice(account);
+                    let notice = self.sign_in_notice(profile);
                     if let Some(agent) = self.agents.get_mut(&id) {
                         agent.view.add_notice(notice);
                     }
                 }
+                FollowUp::SessionCleared => {
+                    if let Some(agent) = self.agents.get_mut(&id) {
+                        agent.record.session = None;
+                    }
+                    session_changed = true;
+                }
+                FollowUp::McpServersChanged => self.control(
+                    id,
+                    HarnessRequest::McpStatus,
+                    ControlPurpose::McpStatus(None),
+                ),
             }
         }
         if session_changed || title_changed {
@@ -401,11 +419,25 @@ impl Hub {
         if refresh_effort {
             self.control(
                 id,
-                ControlRequest::GetSettings,
+                HarnessRequest::AppliedSettings,
                 ControlPurpose::DefaultEffort,
             );
         }
+        self.send_queued_to_idle(id);
         self.publish(id);
+    }
+
+    /// Sends the prompts queued while a Codex subagent, or work an ACP agent left running, waited
+    /// for the user between the agent's turns: no turn ends then, which would send them.
+    pub(super) fn send_queued_to_idle(&mut self, id: AgentId) {
+        let waits_for_nothing = self.agents.get(&id).is_some_and(|agent| {
+            agent.harness.kind() != HarnessKind::Claude
+                && !agent.view.is_busy()
+                && !agent.queue.is_empty()
+        });
+        if waits_for_nothing {
+            self.send_next_queued(id);
+        }
     }
 
     fn process_exited(&mut self, id: AgentId, notice: String) {
@@ -413,8 +445,12 @@ impl Hub {
             return;
         };
         agent.process = None;
+        agent.harness.process_ended(&mut agent.view, state::now());
         let recorded = agent.record.process.take().is_some();
         agent.queue.clear();
+        if let Some(restart) = agent.restarting.take() {
+            return self.restart_exited(id, restart, notice);
+        }
         agent.view.process_exited(notice, state::now());
         self.publish(id);
         if recorded {
@@ -453,17 +489,28 @@ impl Hub {
         if agent.moving.as_ref().is_some_and(PendingMove::is_stopping) {
             return Err(errors::agent_moving(id));
         }
-        let line = prompts::prompt_line(&prompt)
+        if agent.restarting.is_some() {
+            return Err(errors::agent_restarting(id));
+        }
+        if let Some(why) = agent.harness.refusal_of(&prompt) {
+            return Err(errors::invalid(why.to_owned()));
+        }
+        let harness = agent.harness.kind();
+        let line = harness
+            .prompt_line(&prompt)
             .ok_or_else(|| errors::internal("cannot encode the prompt".to_owned()))?;
         let mark = agent.record.mark.after_prompt();
         let mut record_changed = mark != agent.record.mark;
         agent.record.mark = mark;
         agent.view.set_mark(mark);
         let busy = agent.view.is_busy() || !agent.queue.is_empty();
-        let steers = delivery == PromptDelivery::Steer && !is_slash_command(&prompt.text);
+        let steers = delivery == PromptDelivery::Steer
+            && harness.steers()
+            && !is_slash_command(&prompt.text);
         match process {
             Some(process) if !busy => {
                 agent.view.add_prompt_from(&prompt, origin, state::now());
+                agent.harness.prompt_sent(&mut agent.view, &prompt);
                 process.write(line);
                 record_changed |= record_typed_setting(agent, &prompt.text);
             }
@@ -518,10 +565,11 @@ impl Hub {
                     agent
                         .view
                         .queued_prompt_started(prompt, &queued.prompt, state::now());
+                    agent.harness.prompt_sent(&mut agent.view, &queued.prompt);
                     shown_text = Some(queued.prompt.text);
                     break;
                 }
-                None => agent.view.hidden_prompt_sent(queued.prompt.text),
+                None => agent.harness.hidden_prompt_sent(queued.prompt.text),
             }
         }
         if shown_text.is_some_and(|text| record_typed_setting(agent, &text)) {
@@ -541,6 +589,12 @@ impl Hub {
             .ok_or(errors::agent_not_found(id))?;
         if agent.process.is_none() || !agent.record.running {
             return Err(errors::agent_exited(id));
+        }
+        if !agent.harness.kind().steers() {
+            return Err(errors::invalid(
+                "this agent takes one prompt at a time: the message goes once the turn ends"
+                    .to_owned(),
+            ));
         }
         let waiting = agent
             .queue
@@ -585,7 +639,12 @@ impl Hub {
         if agent.process.is_none() || !agent.record.running {
             return Err(errors::agent_exited(id));
         }
-        let answered = match agent.view.answer(&params.pending, params.answer) {
+        let answered = match agent.harness.answer(
+            &mut agent.view,
+            &params.pending,
+            params.answer,
+            state::now(),
+        ) {
             Ok(answered) => answered,
             // Claude Code has it from the first request.
             Err(AnswerError::AlreadyGiven(_)) => return Ok(ResponseBody::Done),
@@ -597,15 +656,19 @@ impl Hub {
             }
         };
         if let Some(process) = &agent.process {
-            process.write(answered.line);
+            for line in answered.lines {
+                process.write(line);
+            }
         }
         agent.view.note_answer(state::now());
         if let Some(mode) = answered.then_mode {
-            let request = ControlRequest::SetPermissionMode {
-                mode: words::mode_to_claude(mode),
-            };
-            self.control(id, request, ControlPurpose::SetMode { mode, reply: None });
+            self.control(
+                id,
+                HarnessRequest::SetMode(mode),
+                ControlPurpose::SetMode { mode, reply: None },
+            );
         }
+        self.send_queued_to_idle(id);
         self.publish(id);
         Ok(ResponseBody::Done)
     }
@@ -622,15 +685,14 @@ impl Hub {
             agent.generation = agent.generation.wrapping_add(1);
             agent.starting = false;
             agent.queue.clear();
-            agent
-                .view
-                .process_exited(STOPPED_WHILE_STARTING.to_owned(), state::now());
+            let notice = stopped_while_starting(agent.harness.kind());
+            agent.view.process_exited(notice.clone(), state::now());
             agent.record.running = false;
             // Left due, they would make the next tick start the agent again.
             let due = agent.scheduled.due(state::now());
             self.save_agents();
             self.publish(id);
-            self.scheduled_failed(id, &due, STOPPED_WHILE_STARTING);
+            self.scheduled_failed(id, &due, &notice);
             // Its conversation is in the new place already.
             self.move_arrived(id);
             return Ok(ResponseBody::Done);
@@ -695,7 +757,7 @@ impl Hub {
         self.closed_choices
             .keep(&agent.record, Instant::now(), state::now());
         if agent.process.is_some() && agent.view.is_busy() {
-            self.control(id, ControlRequest::Interrupt, ControlPurpose::Closing);
+            self.control(id, HarnessRequest::Interrupt, ControlPurpose::Closing);
         }
         self.discard(id);
         Ok(ResponseBody::Done)
@@ -705,10 +767,16 @@ impl Hub {
     /// for its process gets `NotFound`.
     pub(super) fn discard(&mut self, id: AgentId) {
         self.drop_exports_of(id);
-        if let Some(agent) = self.agents.remove(&id)
-            && let Some(moving) = agent.moving
-        {
-            self.moving_agent_gone(id, agent.record.session, moving);
+        if let Some(agent) = self.agents.remove(&id) {
+            if let Some(restart) = agent.restarting {
+                restart.answer(Err(errors::agent_not_found(id)));
+            }
+            for wait in agent.history_waits {
+                respond(wait.reply, Err(errors::agent_not_found(id)));
+            }
+            if let Some(moving) = agent.moving {
+                self.moving_agent_gone(id, agent.record.session, moving);
+            }
         }
         self.close_agent_terminals(id);
         if let Err(error) = self.logs.remove(LogName::Agent(id)) {
@@ -744,9 +812,12 @@ impl Hub {
             .agents
             .get_mut(&id)
             .ok_or(errors::agent_not_found(id))?;
-        let text = prompts::effort_command(params.effort)
-            .ok_or_else(|| errors::internal("the effort has no word".to_owned()))?;
-        send_hidden_prompt(agent, text);
+        let prompt = agent
+            .harness
+            .kind()
+            .effort_prompt(params.effort)
+            .ok_or_else(|| errors::no_effort(agent.harness.kind(), params.effort))?;
+        send_hidden_prompt(agent, prompt);
         agent.record.effort = Some(params.effort);
         agent.view.set_effort(params.effort);
         self.save_agents();
@@ -763,8 +834,10 @@ impl Hub {
             .agents
             .get_mut(&id)
             .ok_or(errors::agent_not_found(id))?;
-        send_hidden_prompt(agent, prompts::rename_command(&title));
+        let rename = agent.harness.kind().rename_prompt(&title);
+        send_hidden_prompt(agent, rename);
         agent.record.title = title.clone();
+        agent.record.named = true;
         agent.view.set_title(title);
         self.save_agents();
         self.publish(id);
@@ -788,8 +861,8 @@ impl Hub {
     /// Gives the agent's name to its Claude session, whose saved name is another.
     pub(super) fn rename_session(&mut self, id: AgentId) {
         if let Some(agent) = self.agents.get_mut(&id) {
-            let text = prompts::rename_command(&agent.record.title);
-            send_hidden_prompt(agent, text);
+            let rename = agent.harness.kind().rename_prompt(&agent.record.title);
+            send_hidden_prompt(agent, rename);
         }
     }
 
@@ -804,17 +877,17 @@ impl Hub {
         reply: Reply,
     ) {
         let FoundSession { session, past } = found;
-        let account = match self.account(session.account) {
-            Ok(account) => account,
+        let profile = match self.profile(session.profile) {
+            Ok(profile) => profile,
             Err(error) => return respond(reply, Err(error)),
         };
-        if let Some(agent) = self.agent_with_session(&session.id, account.id) {
+        if let Some(agent) = self.agent_with_session(&session.id, profile.id) {
             return self.resume_for_session(agent, reply);
         }
         let starting = self
             .new_agents
             .values_mut()
-            .find(|starting| has_session(&starting.record, &session.id, account.id));
+            .find(|starting| has_session(&starting.record, &session.id, profile.id));
         if let Some(starting) = starting {
             starting.also_waiting.push(reply);
             return;
@@ -825,7 +898,8 @@ impl Hub {
         };
         let place = Place {
             folder,
-            account: account.id,
+            profile: profile.id,
+            harness: profile.harness,
         };
         if self.is_on_its_way(&session.id, &place) {
             return respond(
@@ -836,8 +910,9 @@ impl Hub {
             );
         }
         let folder = place.folder;
-        let kept = self.closed_choices.find(&session.id, account.id, asked_at);
+        let kept = self.closed_choices.find(&session.id, profile.id, asked_at);
         let choices = resumed_choices(kept, &past);
+        let taken_up = past.file.is_none().then_some(TakenUp::ToShow);
         let record = AgentRecord {
             id: self.next_agent,
             title: session.title,
@@ -848,26 +923,30 @@ impl Hub {
             mode: choices.mode,
             running: true,
             started_at: state::now(),
-            past: Some(past.file),
+            past: past.file,
             position: Position::default(),
             process: None,
-            account: account.id,
+            profile: profile.id,
+            harness: profile.harness,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
+            taken_up,
+            options: choices.options,
         };
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
 
-    /// The listed agent that has the session of the account's folder.
+    /// The listed agent that has the session of the profile's folder.
     pub(super) fn agent_with_session(
         &self,
-        session: &ClaudeSessionId,
-        account: AccountId,
+        session: &SessionId,
+        profile: ProfileId,
     ) -> Option<AgentId> {
         self.agents
             .values()
-            .find(|agent| has_session(&agent.record, session, account))
+            .find(|agent| has_session(&agent.record, session, profile))
             .map(|agent| agent.record.id)
     }
 }
@@ -882,10 +961,11 @@ impl Hub {
 /// write lines of its own.
 ///
 /// The bypass permissions mode comes back only for an undo, so that a later resume never skips the
-/// permission checks unasked. From the file, the plan mode gives the default mode too: the file
-/// does not record a plan's approval, after which Claude Code leaves the plan mode. A recorded
-/// mode goes as a flag even when it is the default one: without a flag, `claude` would take the
-/// settings' default mode, which may let more through.
+/// permission checks unasked. Nor do the settings of an ACP agent's program: one of them may do the
+/// same. From the file, the plan mode gives the default mode too: the file does not record a plan's
+/// approval, after which Claude Code leaves the plan mode. A recorded mode goes as a flag even when
+/// it is the default one: without a flag, `claude` would take the settings' default mode, which may
+/// let more through.
 fn resumed_choices(kept: Option<Found>, past: &SessionPast) -> Choices {
     let stop_millis = u64::try_from(STOP_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
     let prompted_after = |closed_at: Timestamp| {
@@ -905,6 +985,11 @@ fn resumed_choices(kept: Option<Found>, past: &SessionPast) -> Choices {
             };
             Choices {
                 mode,
+                options: if kept.undo {
+                    kept.choices.options
+                } else {
+                    Vec::new()
+                },
                 ..kept.choices
             }
         }
@@ -918,18 +1003,32 @@ fn resumed_choices(kept: Option<Found>, past: &SessionPast) -> Choices {
     }
 }
 
-/// Whether the agent of `record` has the session of the account's folder. A fork names the
+/// Whether the agent of `record` has the session of the profile's folder. A fork names the
 /// session it forks until its `claude` reports its own, and does not have it.
-fn has_session(record: &AgentRecord, session: &ClaudeSessionId, account: AccountId) -> bool {
+fn has_session(record: &AgentRecord, session: &SessionId, profile: ProfileId) -> bool {
     record.session.as_ref() == Some(session)
-        && record.account == account
+        && record.profile == profile
         && record.resume_as == ResumeAs::Same
+}
+
+/// Records the session the harness reported. True when it is another one.
+pub(super) fn record_session(agent: &mut Agent) -> bool {
+    let session = agent.view.summary().session.clone();
+    if session.is_none() || session == agent.record.session {
+        return false;
+    }
+    agent.record.session = session;
+    // A fork has its own session from now on.
+    agent.record.resume_as = ResumeAs::Same;
+    agent.record.taken_up = None;
+    agent.view.set_session_use(SessionUse::Own);
+    true
 }
 
 /// Records the setting a prompt typed in the composer changes, as the agent's menus do, once the
 /// prompt goes to `claude`. True when the agent's record changed.
 fn record_typed_setting(agent: &mut Agent, text: &str) -> bool {
-    match TypedSetting::parse(text) {
+    match agent.harness.kind().typed_setting(text) {
         Some(TypedSetting::Effort(effort)) => {
             agent.record.effort = Some(effort);
             agent.view.set_effort(effort);
@@ -964,17 +1063,27 @@ fn take_queued(agent: &mut Agent, prompt: PromptId) -> Result<QueuedPrompt, Erro
         })
 }
 
+/// Why the agent's process did not start, for the user.
+pub(super) fn cannot_start(agent: &Agent, error: &str) -> String {
+    format!("cannot start {}: {error}", agent.harness.kind().program())
+}
+
+/// Why an agent stopped while its process started has none, for the user.
+pub(super) fn stopped_while_starting(harness: HarnessKind) -> String {
+    format!("stopped before {} started", harness.program())
+}
+
 /// Sends a prompt the transcript does not show, such as `/effort high`, now, after the current
 /// turn, or once `claude` runs. An exited agent gets nothing.
-fn send_hidden_prompt(agent: &mut Agent, text: String) {
+fn send_hidden_prompt(agent: &mut Agent, prompt: HiddenPrompt) {
     if agent.process.is_none() && !agent.starting {
         return;
     }
-    let line = InputLine::prompt(text.clone());
+    let HiddenPrompt { line, text } = prompt;
     match &agent.process {
         Some(process) if !agent.view.is_busy() && agent.queue.is_empty() => {
             process.write(line);
-            agent.view.hidden_prompt_sent(text);
+            agent.harness.hidden_prompt_sent(text);
         }
         Some(_) | None => agent.queue.push_back(QueuedPrompt {
             id: None,
@@ -989,13 +1098,13 @@ fn send_hidden_prompt(agent: &mut Agent, text: String) {
 
 /// Sends a hidden prompt whose output shows no notice, now if the agent is idle. Queued behind a
 /// turn, it goes as any hidden prompt does, and its output shows.
-fn send_quiet_prompt(agent: &mut Agent, text: String) {
+fn send_quiet_prompt(agent: &mut Agent, prompt: HiddenPrompt) {
     match &agent.process {
         Some(process) if !agent.view.is_busy() && agent.queue.is_empty() => {
-            process.write(InputLine::prompt(text.clone()));
-            agent.view.quiet_prompt_sent(text);
+            process.write(prompt.line);
+            agent.harness.quiet_prompt_sent(prompt.text);
         }
-        Some(_) | None => send_hidden_prompt(agent, text),
+        Some(_) | None => send_hidden_prompt(agent, prompt),
     }
 }
 
@@ -1029,13 +1138,15 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         session: record.session.clone(),
         session_use: SessionUse::from(record.resume_as),
         position: record.position,
-        account: record.account,
+        profile: record.profile,
+        harness: record.harness,
         sign_in_wait: SignInWait::NotWaiting,
         background_running: 0,
         mark: record.mark,
         // Read off the hub: `read_repository`.
         repository: None,
-        claude_code_version: None,
+        harness_version: None,
+        fork_support: None,
         next_scheduled_at: None,
         task: record.task,
     }
@@ -1092,7 +1203,7 @@ mod tests {
             effort: None,
             mode: None,
             prompt: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
         }
     }
 
@@ -1151,7 +1262,7 @@ mod tests {
                 id: agent,
                 title: "Fix the cart".to_owned(),
                 folder: folder.to_owned(),
-                session: Some(ClaudeSessionId::new(SESSION.to_owned())),
+                session: Some(SessionId::new(SESSION.to_owned())),
                 model: None,
                 effort: None,
                 mode: None,
@@ -1160,10 +1271,14 @@ mod tests {
                 past: None,
                 position: Position::default(),
                 process: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
+                harness: cockpit_protocol::HarnessKind::ClaudeCode,
                 mark: Mark::Unmarked,
                 resume_as: ResumeAs::Same,
                 task: None,
+                named: false,
+                taken_up: None,
+                options: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -1173,7 +1288,7 @@ mod tests {
 
     /// The past session [`SESSION`] in `folder`, found on disk.
     fn past_session(folder: &Path) -> FoundSession {
-        let id = ClaudeSessionId::new(SESSION.to_owned());
+        let id = SessionId::new(SESSION.to_owned());
         FoundSession {
             session: PastSession {
                 id: id.clone(),
@@ -1182,14 +1297,14 @@ mod tests {
                 last_activity: Timestamp::from_unix_millis(0),
                 turns: 1,
                 first_prompt: None,
-                account: AccountId::DEFAULT,
+                profile: ProfileId::DEFAULT,
             },
             past: SessionPast {
                 items: Vec::new(),
-                file: PastFile {
+                file: Some(PastFile {
                     session: id,
                     bytes: 0,
-                },
+                }),
                 mode: None,
                 last_prompt_at: None,
             },
@@ -1262,7 +1377,7 @@ mod tests {
 
         assert_eq!(long_title.unwrap_err().code, ErrorCode::InvalidRequest);
         assert_eq!(long_model.unwrap_err().code, ErrorCode::InvalidRequest);
-        assert_eq!(longest.unwrap_err().code, ErrorCode::ClaudeFailed);
+        assert_eq!(longest.unwrap_err().code, ErrorCode::HarnessFailed);
         assert!(hub.agents.is_empty() && hub.new_agents.is_empty());
         let ResponseResult::Error(refused) = answer.try_recv().unwrap() else {
             panic!("expected the model name to be refused");
@@ -1609,41 +1724,43 @@ mod tests {
         );
     }
 
-    /// `accounts.remove` does not see an agent before it is listed: the new agent's start finds
-    /// its account gone, and nothing is listed.
+    /// `profiles.remove` does not see an agent before it is listed: the new agent's start finds
+    /// its profile gone, and nothing is listed.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_new_agent_whose_account_goes_while_claude_starts_is_not_listed() {
-        use cockpit_protocol::{AccountAddParams, CredentialSource};
+    async fn a_new_agent_whose_profile_goes_while_claude_starts_is_not_listed() {
+        use cockpit_protocol::{CredentialSource, ProfileAddParams};
 
         let temp = tempfile::tempdir().unwrap();
         let (mut hub, mut inputs) = quiet_hub(temp.path());
         let (reply, added) = oneshot::channel();
-        let work = AccountAddParams {
+        let work = ProfileAddParams {
             name: "Work".to_owned(),
             folder: Some(temp.path().join("work-claude")),
             credentials: CredentialSource::SignIn,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
+            program: None,
         };
-        hub.accounts_add(work, reply);
-        let Ok(ResponseResult::Ok(ResponseBody::Account(work))) = added.await else {
-            panic!("expected the account to be added");
+        hub.profiles_add(work, reply);
+        let Ok(ResponseResult::Ok(ResponseBody::Profile(work))) = added.await else {
+            panic!("expected the profile to be added");
         };
         let (reply, mut answered) = oneshot::channel();
         let params = StartParams {
-            account: work.account.id,
+            profile: work.profile.id,
             ..start_params(temp.path())
         };
 
         hub.request(Request::AgentStart(params), reply);
         let start = next_start(&mut hub, &mut inputs).await;
-        let removed = hub.accounts_remove(work.account.id);
+        let removed = hub.profiles_remove(work.profile.id);
         hub.handle(start);
 
         assert_eq!(removed, Ok(ResponseBody::Done));
         let ResponseResult::Error(refused) = answered.try_recv().unwrap() else {
             panic!("expected the start to fail");
         };
-        assert_eq!(refused.code, ErrorCode::ClaudeFailed);
+        assert_eq!(refused.code, ErrorCode::HarnessFailed);
         assert!(
             refused.message.contains("no longer exists"),
             "{}",
@@ -1709,7 +1826,7 @@ mod tests {
         let ResponseResult::Error(failed) = first.try_recv().unwrap() else {
             panic!("expected the first resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
     }
 
     /// The resume answers once its start comes back, and the agent is gone by then.
@@ -1769,7 +1886,7 @@ mod tests {
         let ResponseResult::Error(failed) = &first else {
             panic!("expected the first resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
         assert_eq!(second_answer.try_recv().unwrap(), first);
         assert!(hub.new_agents.is_empty());
     }
@@ -1819,7 +1936,7 @@ mod tests {
             id: AgentId::new(7),
             title: "Fix the cart (fork)".to_owned(),
             folder: folder.clone(),
-            session: Some(ClaudeSessionId::new(SESSION.to_owned())),
+            session: Some(SessionId::new(SESSION.to_owned())),
             model: None,
             effort: None,
             mode: None,
@@ -1828,10 +1945,14 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Fork,
             task: None,
+            named: false,
+            taken_up: None,
+            options: Vec::new(),
         };
         let starting = start::StartingAgent {
             record: fork,
@@ -1853,7 +1974,7 @@ mod tests {
         let ResponseResult::Error(failed) = answered.try_recv().unwrap() else {
             panic!("expected the resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
     }
 
     /// A listed fork names the session it forks until its `claude` reports its own: a resume of
@@ -1878,7 +1999,7 @@ mod tests {
             reply,
         );
         let fork_starts = hub.agents[&fork].starting;
-        let starting: Vec<(Option<ClaudeSessionId>, ResumeAs)> = hub
+        let starting: Vec<(Option<SessionId>, ResumeAs)> = hub
             .new_agents
             .values()
             .map(|starting| (starting.record.session.clone(), starting.record.resume_as))
@@ -1887,13 +2008,13 @@ mod tests {
         hub.handle(start);
 
         assert!(!fork_starts, "the fork stays exited");
-        let session = ClaudeSessionId::new(SESSION.to_owned());
+        let session = SessionId::new(SESSION.to_owned());
         assert_eq!(starting, [(Some(session), ResumeAs::Same)]);
         // The test's `claude` cannot start: the resume got past the fork.
         let ResponseResult::Error(failed) = answered.try_recv().unwrap() else {
             panic!("expected the resume to fail");
         };
-        assert_eq!(failed.code, ErrorCode::ClaudeFailed);
+        assert_eq!(failed.code, ErrorCode::HarnessFailed);
         assert!(hub.agents[&fork].process.is_none());
     }
 
@@ -2043,7 +2164,7 @@ mod tests {
         assert_eq!(
             notices(&stopped.view),
             [
-                (STOPPED_WHILE_STARTING.to_owned(), None),
+                (stopped_while_starting(HarnessKind::Claude), None),
                 (
                     "Message not sent".to_owned(),
                     Some("Then run the tests".to_owned())
@@ -2088,6 +2209,100 @@ mod tests {
                 Some("Fix the cart total".to_owned())
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_agent_takes_no_version_of_claude_code() {
+        use cockpit_protocol::{CredentialSource, HarnessVersion, ProfileAddParams};
+
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, mut inputs) = quiet_hub(temp.path());
+        hub.config.codex_program = hub.config.claude_program.clone();
+        let codex = ProfileAddParams {
+            name: "Codex".to_owned(),
+            folder: Some(temp.path().join("codex")),
+            credentials: CredentialSource::SignIn,
+            harness: cockpit_protocol::HarnessKind::Codex,
+            program: None,
+        };
+        let default_folder = hub.config.claude_config_dir.clone();
+        let profile = hub.settings.profiles.add(codex, None, &default_folder);
+        let params = StartParams {
+            profile: profile.unwrap().id,
+            ..start_params(temp.path())
+        };
+        let start = hub.ask(&mut inputs, Request::AgentStart(params)).await;
+        let Ok(ResponseBody::AgentStarted { agent }) = start else {
+            panic!("the agent did not start: {start:?}");
+        };
+
+        hub.claude_code_is(Ok(HarnessVersion::new("9.9.9".to_owned())));
+
+        assert_eq!(hub.agents[&agent].view.summary().harness_version, None);
+    }
+
+    #[tokio::test]
+    async fn a_codex_agent_that_cannot_start_names_codex() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let folder = temp.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        let agent = state_with_agent(&state_dir, &folder, true);
+        let file = StateDir::create(&state_dir).unwrap().agents_file();
+        let mut saved = AgentsFile::load(&file).unwrap();
+        saved.agents[0].harness = cockpit_protocol::HarnessKind::Codex;
+        saved.save(&file).unwrap();
+        let (mut hub, mut inputs) = Hub::for_tests_with_inputs(&state_dir);
+
+        hub.start_restored_agents();
+        let start = next_start(&mut hub, &mut inputs).await;
+        hub.handle(start);
+
+        let shown = notices(&hub.agents[&agent].view);
+        assert!(
+            shown[0].0.starts_with("cannot start codex: "),
+            "{}",
+            shown[0].0
+        );
+    }
+
+    #[test]
+    fn a_codex_that_does_not_open_in_time_says_so() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let agent = state_with_agent(&state_dir, temp.path(), false);
+        let mut hub = Hub::for_tests(&state_dir);
+        let found = hub.agents.get_mut(&agent).unwrap();
+        found.harness = Harness::new(HarnessKind::Codex, Duration::ZERO);
+
+        let late = Err(crate::process::ControlFailure::TimedOut);
+        hub.control_answered(agent, ControlPurpose::Initialize, late);
+
+        let shown = notices(&hub.agents[&agent].view);
+        assert_eq!(shown, [("Codex did not answer in time".to_owned(), None)]);
+    }
+
+    /// The transcript and the errors name the program the agent runs in.
+    #[test]
+    fn a_codex_agent_never_names_claude() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let agent = state_with_agent(&state_dir, temp.path(), false);
+        let mut hub = Hub::for_tests(&state_dir);
+        let found = hub.agents.get_mut(&agent).unwrap();
+        found.harness = Harness::new(HarnessKind::Codex, Duration::ZERO);
+        found.starting = true;
+
+        hub.stop(agent).unwrap();
+        let (reply, answered) = oneshot::channel();
+        let late = Err(crate::process::ControlFailure::TimedOut);
+        hub.control_answered(agent, ControlPurpose::Done(reply), late);
+
+        let shown = notices(&hub.agents[&agent].view);
+        assert_eq!(shown, [("stopped before codex started".to_owned(), None)]);
+        let error = answered.blocking_recv().unwrap().into_result().unwrap_err();
+        assert_eq!(error.message, "agent 1's codex did not answer in time");
     }
 
     /// A close takes out a running agent at once, with its log, and tells the clients.
@@ -2210,7 +2425,7 @@ mod tests {
             "usage": {"input_tokens": 10, "output_tokens": 20,
                       "cache_creation_input_tokens": 30, "cache_read_input_tokens": 40}
         });
-        hub.claude_line(agent, result.to_string().parse().unwrap());
+        hub.harness_message(agent, Message::claude(&result.to_string()));
         let (reply, _answer) = oneshot::channel();
 
         hub.control_answered(
@@ -2301,10 +2516,14 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
+            taken_up: None,
+            options: Vec::new(),
         };
         let mut logged = initial_summary(&record);
         logged.repository = Some(Repository::from_remote("github.com/acme/app"));
@@ -2372,10 +2591,14 @@ mod tests {
             past: None,
             position: Position::default(),
             process: None,
-            account: AccountId::DEFAULT,
+            profile: ProfileId::DEFAULT,
+            harness: cockpit_protocol::HarnessKind::ClaudeCode,
             mark: Mark::Unmarked,
             resume_as: ResumeAs::Same,
             task: None,
+            named: false,
+            taken_up: None,
+            options: Vec::new(),
         };
         AgentsFile {
             next_agent: AgentId::new(3),

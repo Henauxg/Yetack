@@ -1,0 +1,16 @@
+{
+  "method": "item/completed",
+  "params": {
+    "threadId": "thread-1",
+    "turnId": "turn-1",
+    "completedAtMs": 1700000001500,
+    "item": {
+      "type": "reasoning",
+      "id": "item-3",
+      "summary": [
+        "Looking at the total"
+      ],
+      "content": []
+    }
+  }
+}

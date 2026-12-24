@@ -1,0 +1,625 @@
+/* Floating blocks and badges. */
+
+.blocks {
+  position: absolute;
+  top: 12px;
+  right: 6px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  /* Room for the cards' shadow, which the scrolling box would cut. */
+  padding: 2px 10px 24px;
+}
+
+/* The open badge's card stays open while the user types, so it stays clear of the composer. */
+.blocks.beside-badges {
+  grid-row: 1 / 2;
+  right: 46px;
+}
+
+.block-card {
+  --block-head-height: 40px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 272px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+}
+
+.block-card.wide {
+  width: 380px;
+}
+
+.block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--block-head-height);
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.block-icon {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.running-block .block-icon,
+.badge-icon.running {
+  color: var(--teal);
+}
+
+.block-title {
+  flex: 1 1 auto;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.block-summary {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.alert-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--red);
+}
+
+.block-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+
+.block-note {
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.task-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task.done {
+  color: var(--dim);
+}
+
+.task.doing {
+  font-weight: 600;
+}
+
+.task-mark {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  margin-top: 3px;
+  color: var(--green);
+}
+
+.task-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--faint);
+}
+
+.task.doing .task-dot {
+  border: 0;
+  background: var(--teal);
+}
+
+/* About six rows; past them the list scrolls inside the block, and its end does not scroll
+   the blocks around it. */
+.running-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 340px;
+  margin: 0 -6px;
+  overscroll-behavior: contain;
+}
+
+/* The sent messages on a line of dots, the latest at the bottom. About six rows; past them the
+   list scrolls inside the block and opens on its end. */
+.message-list {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 300px;
+  margin: 0 -6px;
+  overscroll-behavior: contain;
+}
+
+/* In a short window the open cards with a list share the column's height before it has to scroll:
+   each list shrinks down to its first rows and scrolls, the rest of its card keeps its size. The
+   blocks' script sets the lists' and the cards' least heights from the rows it measures. */
+.block-card:has([data-kept-rows]) {
+  flex: 0 1 auto;
+  min-height: var(--block-head-height);
+  overflow: hidden;
+}
+
+.block-card:has([data-kept-rows]) > .block-body {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
+.block-card:has([data-kept-rows]) > *,
+.block-card:has([data-kept-rows]) > .block-body > * {
+  flex: none;
+}
+
+.block-card:has([data-kept-rows]) > .block-body > [data-kept-rows] {
+  flex: 0 1 auto;
+}
+
+[data-kept-rows] {
+  overflow-y: auto;
+}
+
+.message-row {
+  position: relative;
+  flex: none;
+  padding-left: 16px;
+}
+
+.message-row::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line-control);
+}
+
+.message-row:last-child::before {
+  top: 14px;
+}
+
+.message-row:first-child::before {
+  bottom: calc(100% - 14px);
+}
+
+.message-row::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 10px;
+  width: 9px;
+  height: 9px;
+  box-sizing: border-box;
+  border: 2px solid var(--panel);
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.message-row.in-view::after {
+  background: var(--teal);
+}
+
+.message-row.waiting::after {
+  border: 1.5px dashed var(--faint);
+  background: var(--panel);
+}
+
+.message-row.scheduled::after {
+  border: 1.5px dashed var(--teal);
+  background: var(--panel);
+}
+
+.message-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.message-row.in-view .message-entry {
+  background: rgba(45, 212, 191, 0.08);
+  color: var(--text);
+}
+
+.message-row.waiting .message-entry {
+  color: var(--muted);
+}
+
+.message-row.scheduled .message-entry {
+  color: var(--muted);
+}
+
+.message-row.scheduled .message-when {
+  color: var(--teal);
+}
+
+.message-row.scheduled.failed .message-when {
+  color: var(--red);
+}
+
+.message-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Who sent it gives way to when: a task's name can be long. */
+.message-meta > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-meta > :last-child:not(:first-child) {
+  flex: none;
+}
+
+.message-row.in-view .message-meta {
+  color: var(--teal);
+}
+
+.message-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.running-fold {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.background-task {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border-radius: 8px;
+  transition: background var(--motion-hover) var(--ease);
+  --task: var(--teal);
+}
+
+/* A row answers the pointer, and one that opens the agent map takes the click. */
+.background-task:hover {
+  background: var(--hover);
+}
+
+.background-task.opens {
+  cursor: pointer;
+}
+
+/* A press on the stop button makes its row :active too, yet stops the task without opening the
+   map. */
+.background-task.opens:active:not(:has(.stop-button:active)) {
+  background: var(--pressed);
+}
+
+.background-task.stopped {
+  --task: var(--faint);
+}
+
+.background-task.done {
+  --task: var(--green);
+}
+
+.background-task.failed {
+  --task: var(--red);
+}
+
+.task-icon {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: var(--selected);
+  color: #d4d4d4;
+}
+
+.task-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.task-description {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.task-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--task);
+}
+
+/* The stop glyph: a box rather than an SVG, so that its edges fall on device pixels at any
+   scale. Each button centers it on whole CSS pixels. */
+.stop-square {
+  display: block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* Every Stop of the app but the composer's (ui/stop_button.rs): grey at rest, red under the
+   pointer. Alone, the square sits in a ring of 20 pixels. With a word, both sit in a pill. */
+.stop-button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  transition:
+    background-color var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.stop-button.alone {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+}
+
+.stop-button.alone > .stop-ring {
+  width: 20px;
+  height: 20px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+
+.stop-button .stop-square {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+}
+
+.stop-button.with-label {
+  min-height: 32px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--line-control);
+  color: var(--text-soft);
+}
+
+.stop-button.with-label > .stop-ring {
+  display: contents;
+}
+
+/* In place of a call's 7 px status dot while the call runs: a 17 px button that takes the dot's
+   room in a row, and sits on its center in a step's column. */
+.stop-button.dot {
+  width: 17px;
+  height: 17px;
+  margin: 0 -5px;
+}
+
+.stop-button.dot > .stop-ring {
+  width: 13px;
+  height: 13px;
+  box-shadow: inset 0 0 0 1.25px currentColor;
+}
+
+.stop-button.dot .stop-square {
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+}
+
+.step > .stop-button.dot {
+  position: absolute;
+  top: calc(var(--dot-top) - 5px);
+  left: -5px;
+  margin: 0;
+}
+
+.map-call > .stop-button.dot {
+  margin-top: 2px;
+}
+
+.compact-tool > .stop-button.dot {
+  margin: 0 -5px 0 -6px;
+}
+
+.stop-button:hover,
+.stop-button:focus-visible {
+  background: rgba(244, 112, 103, 0.14);
+  color: var(--red);
+}
+
+.stop-button.with-label:hover,
+.stop-button.with-label:focus-visible {
+  box-shadow: inset 0 0 0 1px #713b37;
+}
+
+.stop-button.dot,
+.waiting-call {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.badges {
+  position: absolute;
+  top: 12px;
+  right: 8px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* The button that folds the blocks into badges and back, at the top of the cards' column and of
+   the badges' rail. */
+.blocks-fold-row {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.blocks-fold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--dim);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
+  transition: color var(--motion-hover) var(--ease), background var(--motion-hover) var(--ease);
+}
+
+.blocks-fold:not([aria-disabled="true"]):hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.blocks-fold:not([aria-disabled="true"]):active {
+  transform: scale(var(--press-scale));
+}
+
+/* No room for the cards: the button cannot unfold them, and its tooltip says why. */
+.blocks-fold[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* On the rail, it takes a badge's width. */
+.badges > .blocks-fold {
+  width: 40px;
+  box-shadow: none;
+}
+
+/* The cards' column and the badges' rail fade in and out as the blocks fold and unfold. A switch
+   to another agent draws its blocks at once. */
+
+/* A form a switch or the first measure gave the blocks shows at once: the page marks the root
+   while the app draws it (`CHAT_ROOM_SCRIPT`). An animation of no length is over, and stays over
+   when the mark goes. */
+html[data-blocks-settling] :is(.blocks, .badges) {
+  animation-duration: 0s !important;
+}
+
+html[data-blocks-settling] :is(.chat-scroll, .composer-wrap, .jump-latest) {
+  transition-duration: 0s !important;
+}
+.blocks:not(.beside-badges),
+.badges {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.blocks.instant,
+.badges.instant {
+  animation: none;
+}
+
+.blocks.leaving,
+.badges.leaving {
+  pointer-events: none;
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.badge {
+  position: relative;
+  width: 40px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 10px;
+  border: 0;
+  background: var(--panel);
+  color: var(--text-soft);
+}
+
+.badge.pressed {
+  background: var(--line-divider);
+}
+
+.badge-icon {
+  display: inline-flex;
+}
+
+.badge-text {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge-alert {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
