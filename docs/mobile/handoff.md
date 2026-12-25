@@ -10,8 +10,7 @@ Read first, from `main`: [AGENTS.md](../../AGENTS.md) and [develop.md](../standa
 
 Everything built is on `main`, but for two open branches:
 
-- `feat/phone-profiles-page` holds the mockup of the profiles' pages, in `docs/mockups/phone-profiles/`. Its second round waits for the maintainer's word.
-- `feat/shared-terminal-size` has the shared terminal built in the daemon and both apps. The merge waits for the reviews and the maintainer's agreement.
+- `feat/phone-profiles-page` holds the mockup of the profiles' pages, in `docs/mockups/phone-profiles/`. The maintainer picked its third round. Build it on that branch once `feat/model-server` is on `main`.
 
 The maintainer has never installed the app. They will once the phone's work is done, so no merge waits for a trial on their phone. What to try there is collected [below](#to-try-on-a-real-phone).
 
@@ -40,6 +39,7 @@ On `main` since the last handoff of 2026-12-22:
 | The projects' page and a page for each: name, color, rules, Keep, Delete | `493325b5` |
 | Images and the "/" commands in the new agent form | `39d4d57b` |
 | The chat's "/" list closes once a dictation changes the message | `a9c1252d` |
+| A terminal shown at the size its shell writes for, on both apps | `d7606cc8` |
 
 ## What is left
 
@@ -48,12 +48,12 @@ In the order proposed to the maintainer on 2026-12-25. Ask before a design chang
 | | What | First |
 |---|---|---|
 | 1 | A shared terminal at another device's size | the merge |
-| 2 | A page for the profiles | the answer on its mockup, and the merge of `feat/model-server` |
+| 2 | A page for the profiles | the merge of `feat/model-server` |
 | 3 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
 | 4 | An app lock | ask whether it is still wanted, and where in the order |
 
 1. **A shared terminal.** The maintainer left the choice to the agent, which took layout A: the terminal shows whole, shrunk to fit, with a strip and its button "Use this screen", and a double tap zooms. The daemon tells the size as it changes, and the protocol's version stays. architecture.md on the branch says how, in "Which client leads a terminal".
-2. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones. The maintainer chose layout A: a page for each profile, and the machine as a select menu, as in the agents list. `feat/model-server`, of another session, splits the model servers from the profiles: wait for its merge, then check the mockup against it. The mockup also manages the model servers from the phone, which the maintainer has yet to agree to.
+2. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones. The maintainer chose layout A: a page for each profile, and the machine as a select menu, as in the agents list. `feat/model-server`, of another session, splits the model servers from the profiles: wait for its merge, then check the mockup against it. The phone manages the model servers too: it adds, starts, stops and removes them. The maintainer wants both apps to have the same features and to share as much code as possible.
 3. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
    - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
    - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
