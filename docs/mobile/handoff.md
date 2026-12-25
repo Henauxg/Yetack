@@ -118,7 +118,6 @@ An app signed with one computer's debug key does not update one signed with anot
 - Gradle's daemon keeps the build's output pipe open: a script that waits on that pipe never ends. Check for the APK instead.
 - On Windows:
   - PowerShell may find no `sh`: `just mobile-apk-github` goes through git's. `just mockup-stylesheet` still calls `sh` itself, so run it from Git Bash.
-  - The format, from a plain terminal: `cargo +nightly fmt --all -- --config-path docs/standards/rust/rustfmt.toml`.
   - Two daemon tests that make symlinks fail with OS error 1314 without the right to make them.
   - Python scripts that edit files must keep each file's line endings.
 
