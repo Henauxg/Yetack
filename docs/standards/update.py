@@ -4,8 +4,9 @@
     python update.py --check    says in one line when main has a newer version
 
 `standards/` goes to `docs/standards/` and `skills/` to `.claude/skills/`. A project that keeps
-skills in `.agents/skills/` too, for other agents, gets a link there to each one. The copy is
-staged, for the user to commit. `docs/standards/dev-standards.json` keeps what was copied, so that
+skills in `.agents/skills/` too, for other agents, gets a link there to each one. A `rustfmt.toml`
+at the project's root that is the standard's, a link or a copy, becomes a copy that follows it. The
+copy is staged, for the user to commit. `docs/standards/dev-standards.json` keeps what was copied, so that
 the next update finds what the project changed since, and removes what dev-standards dropped.
 
 It needs git, Python 3.11 or later, and no package. SPDX-License-Identifier: MIT
@@ -23,6 +24,9 @@ MANIFEST = "docs/standards/dev-standards.json"
 FOLDERS = {"standards": "docs/standards", "skills": ".claude/skills"}
 LINKS = ".agents/skills"
 LINK_MODE = "120000"
+# rustfmt reads the root's settings. They are no link: Git on Windows makes none by default.
+SETTINGS = "docs/standards/rust/rustfmt.toml"
+ROOT_SETTINGS = "rustfmt.toml"
 RULES = "docs/standards/develop.md"
 CHECK_SECONDS = 10
 
@@ -51,7 +55,7 @@ def git(*args: str, stdin: str | None = None, timeout: float | None = None) -> s
     return done.stdout.decode()
 
 
-def files_of(commit: str) -> dict[str, list[str]]:
+def files_of(commit: str, copied: dict[str, list[str]]) -> dict[str, list[str]]:
     """Each file the project gets, as its path there, with its mode and its blob."""
     files = {}
     for entry in git("ls-tree", "-r", "-z", commit, "--", *FOLDERS).split("\0"):
@@ -64,7 +68,18 @@ def files_of(commit: str) -> dict[str, list[str]]:
         raise UpdateError(f"{commit} has no standards or skills")
     if git("ls-files", "--", LINKS):
         files.update(links_to(files))
+    if SETTINGS in files and root_settings(copied):
+        files[ROOT_SETTINGS] = files[SETTINGS]
     return files
+
+
+def root_settings(copied: dict[str, list[str]]) -> list[str] | None:
+    """The rustfmt settings at the project's root, unless they are its own."""
+    found = staged_files([ROOT_SETTINGS]).get(ROOT_SETTINGS)
+    link = [LINK_MODE, git("hash-object", "--stdin", stdin=SETTINGS).strip()]
+    if ROOT_SETTINGS in copied or found in (link, copied.get(SETTINGS)):
+        return found
+    return None
 
 
 def links_to(files: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -93,6 +108,9 @@ def places_of(files: dict[str, list[str]]) -> list[str]:
     folders = tuple(f"{folder}/" for folder in (*FOLDERS.values(), LINKS))
     places = set()
     for path in files:
+        if path == ROOT_SETTINGS:
+            places.add(path)
+            continue
         folder = next((folder for folder in folders if path.startswith(folder)), None)
         if folder is None:
             raise UpdateError(f"{MANIFEST} names {path}, which is no copy")
@@ -112,9 +130,9 @@ def read_manifest() -> dict | None:
 def update(source: str, ref: str, force: bool) -> str:
     git("fetch", "-q", "--no-tags", source, ref)
     commit = git("rev-parse", "FETCH_HEAD^{commit}").strip()
-    files = files_of(commit)
     manifest = read_manifest()
     copied = manifest["files"] if manifest else {}
+    files = files_of(commit, copied)
     places = places_of({**copied, **files})
     if not force:
         if changed := git("status", "--porcelain", "--", *places, MANIFEST).rstrip():
@@ -122,9 +140,13 @@ def update(source: str, ref: str, force: bool) -> str:
                 f"These copies have uncommitted changes. Commit or restore them first:\n{changed}"
             )
         staged = staged_files(places)
-        # A file the project added itself is no edit when it is what the copy would put there.
-        new = files.keys() - copied.keys()
-        expected = copied | {path: files[path] for path in new if staged.get(path) == files[path]}
+        # A file the project added itself is no edit when it is what the copy would put there. The
+        # root's settings are in `files` only when they are the standard's.
+        expected = copied | {
+            path: staged[path]
+            for path in (files.keys() - copied.keys()) & staged.keys()
+            if path == ROOT_SETTINGS or staged[path] == files[path]
+        }
         if copied and staged != expected:
             edited = {path for path, _ in _items(staged) ^ _items(expected)}
             raise UpdateError(
@@ -160,13 +182,19 @@ def check(source: str) -> str:
     found = git("ls-remote", source, "refs/heads/main", timeout=CHECK_SECONDS).split()
     if not found:
         raise UpdateError(f"{source} has no main branch")
-    if found[0] == manifest["commit"]:
+    copied = manifest["files"]
+    root = root_settings(copied)
+    # A script that did not know the root's settings leaves the link after it copied this one.
+    linked = root is not None and root[0] == LINK_MODE and ROOT_SETTINGS not in copied
+    if found[0] == manifest["commit"] and not linked:
         return ""
+    if root is not None:
+        copied = {ROOT_SETTINGS: root} | copied
     # Other files of the repository change too: only the copied ones count.
     fetch = ("fetch", "-q", "--no-tags", "--no-write-fetch-head")
     git(*fetch, source, found[0], timeout=CHECK_SECONDS)
-    files = files_of(found[0])
-    changed = {path for path, _ in _items(files) ^ _items(manifest["files"])}
+    files = files_of(found[0], copied)
+    changed = {path for path, _ in _items(files) ^ _items(copied)}
     if not changed:
         return ""
     names = ", ".join(place.rsplit("/", 1)[-1] for place in places_of(dict.fromkeys(changed, [])))
