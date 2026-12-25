@@ -24,6 +24,9 @@ The steps are those of the `implementation` skill, with these of the project's o
 
 ## Rules
 
+- The desktop and the phone have the same features and share as much code as they can.
+  A screen's state, words and logic go in `cockpit_app`. Each app keeps its layout, and what only its device can do.
+  A feature that one app leaves out needs a reason, such as what the device or the screen allows. If it only comes later, add it to [docs/todos.md](docs/todos.md).
 - A protocol change is a design change: ask first.
 - The desktop app's interface follows [crates/cockpit_desktop/AGENTS.md](crates/cockpit_desktop/AGENTS.md): feedback on every control, and animated changes of size, place and presence.
 - Rust code follows [docs/standards/rust/](docs/standards/rust/README.md).
