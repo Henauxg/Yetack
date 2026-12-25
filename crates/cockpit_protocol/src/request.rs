@@ -57,7 +57,8 @@ pub enum Request {
     AgentSendScheduled(ScheduledPromptParams),
     /// Answers an approval, a question or a plan. Answered by `Done`.
     AgentAnswer(AnswerParams),
-    /// Stops the current turn; the process keeps running. Answered by `Done`.
+    /// Stops the current turn; the process keeps running. Between two turns, the subagents that
+    /// wait for the user stop too. Answered by `Done`.
     AgentInterrupt(AgentParams),
     /// Ends the `claude` process; the agent stays listed as exited. Answered by `Done`.
     AgentStop(AgentParams),
@@ -108,7 +109,7 @@ pub enum Request {
     AgentConversation(ConversationParams),
     /// Starts sending the agent's conversation to another machine. A move stops the agent first,
     /// and is refused while it works. Answered by `ExportStarted`. An export left alone for two
-    /// minutes ends as a cancelled one, or for five once its last file was read: the other machine
+    /// minutes ends as a cancelled one, or for seven once its last file was read: the other machine
     /// may take that long to start the conversation.
     AgentExportStart(ExportStartParams),
     /// Reads a part of a file of an export. Answered by `TransferChunk`.
@@ -131,7 +132,8 @@ pub enum Request {
     AgentMove(MoveParams),
     /// Asks Claude Code for the context usage now. Answered by `ContextUsage`.
     AgentContextUsage(AgentParams),
-    /// Answered by `Done`.
+    /// Stops one background task, or one subagent by its task. Answered by `Done`, also when it
+    /// ended meanwhile.
     AgentStopTask(StopTaskParams),
     /// Sends SIGTERM to a process under the agent's `claude`, which the daemon checks at the
     /// moment of the request. Answered by `Done`, or by `NotFound` for any other process.

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use cockpit_app::format;
+use cockpit_app::state::agent_activity::WorkLine;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::RequestAnswer;
 use cockpit_app::state::{AgentEntry, CARD_EXIT, actions};
@@ -18,7 +19,7 @@ use super::icons::{Icon, IconKind};
 use super::images::Thumbnails;
 use super::markdown::Markdown;
 use super::move_bar::MoveBar;
-use super::parts::{AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
+use super::parts::{self, AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
 use super::presence::{use_last, use_presence};
 use super::quotes::{QuoteField, QuoteLayer};
 use super::tabs::TabsButton;
@@ -95,7 +96,7 @@ pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
         place,
         history,
         steps,
-        working,
+        work_line,
         new,
     } = view;
     let status_word = format::status_label(status);
@@ -120,9 +121,7 @@ pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
                     StepView { key: "{step.id.get()}", agent, step, folds }
                 }
                 MessagesOnTheirWay { agent }
-                if working {
-                    WorkingLine { agent }
-                }
+                WorkingLine { line: work_line }
                 QuoteLayer { agent, chat: chat_scroll::scroll_id(agent) }
             }
         }
@@ -156,16 +155,35 @@ fn use_cards_leave(phone: Phone, agent: AgentId) {
     });
 }
 
-/// The line of a turn that works, with its time, which follows the clock.
+/// The line of a turn that works or of a program that starts, with its time, which follows the
+/// clock.
+///
+/// A start folds in and out, since it can end with nothing in its place. A working line comes and
+/// goes at once: the end of its turn takes its place. A start there as the page is drawn shows at
+/// once.
 #[component]
-fn WorkingLine(agent: AgentId) -> Element {
-    let phone: Phone = use_context();
+fn WorkingLine(line: Option<WorkLine>) -> Element {
     let Clock(now) = use_context();
-    let words = chat_view::working_words(&phone.state.read(), agent, now());
+    let there_at_mount = use_hook(|| line.is_some());
+    let starts = |line: &WorkLine| matches!(line, WorkLine::Starting { .. });
+    let drawn = use_presence(line).filter(|shown| !shown.leaving || starts(&shown.value));
+    let Some(shown) = drawn else {
+        return rsx! {};
+    };
+    let fold = if starts(&shown.value) {
+        parts::fold_class(&shown, there_at_mount)
+    } else {
+        "chat-fold instant"
+    };
+    let words = shown.value.text(now());
     rsx! {
-        div { class: "working-line appear",
-            span { class: "spinner", aria_hidden: true }
-            "{words}"
+        div { class: "work-fold {fold}", inert: shown.leaving.then_some(true),
+            div { class: "fold-clip",
+                div { class: "working-line appear",
+                    span { class: "spinner", aria_hidden: true }
+                    "{words}"
+                }
+            }
         }
     }
 }
@@ -556,11 +574,110 @@ fn notice_class(kind: NoticeKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::cell::RefCell;
+    use std::time::{Instant, UNIX_EPOCH};
+
+    use cockpit_app::state::product::Product;
+    use cockpit_protocol::Timestamp;
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
 
     use super::*;
+    use crate::app::STYLESHEET;
     use crate::demo;
     use crate::phone::testing;
+
+    const WORKING: Option<WorkLine> = Some(WorkLine::Working { since: None });
+
+    thread_local! {
+        static CHAT_END: RefCell<Option<Signal<Option<WorkLine>>>> = const { RefCell::new(None) };
+    }
+
+    fn starting() -> Option<WorkLine> {
+        Some(WorkLine::Starting {
+            program: Product::Opencode,
+            since: Timestamp::from_unix_millis(1_000),
+        })
+    }
+
+    /// The end of a chat, first drawn with `at_start`, which the test changes.
+    #[component]
+    fn EndOnScreen(at_start: Option<WorkLine>) -> Element {
+        use_context_provider(|| Clock(Signal::new(UNIX_EPOCH)));
+        let line = use_signal(|| at_start);
+        CHAT_END.with(|slot| slot.replace(Some(line)));
+        rsx! {
+            WorkingLine { line: line() }
+        }
+    }
+
+    /// Draws `lines` one after the other. Returns the class each draw gave the line's fold, `None`
+    /// for a draw that gave it none.
+    fn fold_classes(at_start: Option<WorkLine>, lines: &[Option<WorkLine>]) -> Vec<Option<String>> {
+        let mut dom = VirtualDom::new_with_props(EndOnScreen, EndOnScreenProps { at_start });
+        let mut drawn = vec![fold_class(&dom.rebuild_to_vec())];
+        let mut end = CHAT_END
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        for &line in lines {
+            dom.in_runtime(|| end.set(line));
+            drawn.push(fold_class(&dom.render_immediate_to_vec()));
+        }
+        drawn
+    }
+
+    fn fold_class(mutations: &Mutations) -> Option<String> {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "class",
+                value: AttributeValue::Text(class),
+                ..
+            } => class.strip_prefix("work-fold ").map(str::to_owned),
+            _ => None,
+        })
+    }
+
+    // The line's exit waits on a Tokio timer.
+    #[tokio::test]
+    async fn a_start_folds_in_and_out() {
+        let later = fold_classes(None, &[starting(), None]);
+        let with_the_page = fold_classes(starting(), &[]);
+
+        let class = |class: &str| Some(class.to_owned());
+        assert_eq!(
+            later,
+            [None, class("chat-fold"), class("chat-fold leaving")]
+        );
+        assert_eq!(with_the_page, [class("chat-fold instant")]);
+    }
+
+    #[tokio::test]
+    async fn a_working_line_takes_a_starts_place_at_once() {
+        let classes = fold_classes(None, &[starting(), WORKING]);
+
+        let class = |class: &str| Some(class.to_owned());
+        assert_eq!(
+            classes,
+            [None, class("chat-fold"), class("chat-fold instant")]
+        );
+    }
+
+    /// The chat leaves a gap before each of its parts: the line's gap opens and closes with it, or
+    /// the chat would jump.
+    #[test]
+    fn a_start_folds_the_chats_gap_with_it() {
+        let rule = |head: &str| {
+            STYLESHEET
+                .split_once(head)
+                .and_then(|(_, rest)| rest.split_once("\n}"))
+                .map(|(rule, _)| rule)
+                .unwrap_or_default()
+        };
+        let folds_the_gap = |head| rule(head).contains("margin-top: -8px;");
+
+        assert!(rule("\n.chat {").contains("gap: 8px;"));
+        assert!(folds_the_gap("@keyframes work-unfold {"));
+        assert!(folds_the_gap(".work-fold.leaving {"));
+    }
 
     #[tokio::test]
     async fn an_answered_card_leaves_without_another_event() {

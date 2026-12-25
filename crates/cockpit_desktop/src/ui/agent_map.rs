@@ -84,7 +84,7 @@ pub fn AgentMapPage(view: MapView) -> Element {
         .details
         .loaded()
         .map_or(&[], |details| details.subagents.as_slice());
-    let facts = AgentFacts::of(entry, now);
+    let facts = AgentFacts::of(&state, entry, now);
     let waiting = agent_map_rows::waiting_by_subagent(entry.transcript.items());
     let rows = agent_map::outline(subagents, facts.turn, &view);
     let row_views = agent_map_rows::row_views(&rows, subagents, &facts, &waiting, now);

@@ -1,12 +1,13 @@
 //! What the phone does around a server's session: it stops where the user must act, keeps when it
-//! last saw the server, and shows the server's load on the Machines screen and in an agent's usage.
+//! last saw the server, shows the server's load on the Machines screen and in an agent's usage, and
+//! raises a banner for an agent that needs the user.
 
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::terminals::DockedTerminal;
-use cockpit_app::state::{AppState, MachineState};
+use cockpit_app::state::{Alert, AppState, MachineState};
 use cockpit_client::{LiveOutput, SessionError};
 use cockpit_link::{Shell, TerminalOutput};
 use dioxus::prelude::*;
@@ -92,6 +93,12 @@ impl Shell for ServerShell {
         }
     }
 
+    fn notify(&mut self, alerts: Vec<Alert>, state: &AppState) {
+        if !alerts.is_empty() {
+            self.phone.write().raise_banner(state, alerts);
+        }
+    }
+
     /// The Machines screen shows each server's load, and an agent's usage its own server's.
     fn wants_load(&self, _state: &AppState) -> bool {
         self.phone.peek().loads_shown().includes(self.machine)
@@ -123,7 +130,7 @@ impl Shell for ServerShell {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::Block;
+    use cockpit_app::state::{AlertKind, Block};
     use cockpit_link::Shell;
     use dioxus::dioxus_core::NoOpMutations;
 
@@ -155,6 +162,36 @@ mod tests {
         dom.render_immediate(&mut NoOpMutations);
 
         assert_eq!(picker, (Some(Picker::Mode(agent)), None));
+    }
+
+    #[test]
+    fn an_alert_of_another_agent_raises_a_banner_and_none_changes_nothing() {
+        fn root() -> Element {
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(root);
+        dom.rebuild_in_place();
+        let (state, own, _) = crate::demo::opened();
+        let waiting = crate::demo::waiting_agent();
+        let alert = Alert {
+            agent: waiting,
+            kind: AlertKind::NeedsYou,
+            title: String::new(),
+            body: "Waits for approval: git push".to_owned(),
+        };
+
+        let raised = dom.in_scope(ScopeId::ROOT, || {
+            let phone = Signal::new_in_scope(own, ScopeId::ROOT);
+            let signal = Signal::new_in_scope(AppState::new(), ScopeId::ROOT);
+            let machine = MachineId::of(waiting);
+            let mut shell = ServerShell::new(machine, signal, phone, TerminalFeed::default());
+            [vec![alert], Vec::new()].map(|alerts| {
+                shell.notify(alerts, &state);
+                phone.peek().banner.as_ref().map(|banner| banner.agent)
+            })
+        });
+
+        assert_eq!(raised, [Some(waiting), Some(waiting)]);
     }
 
     #[test]

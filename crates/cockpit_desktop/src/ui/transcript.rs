@@ -11,6 +11,7 @@ use cockpit_app::keymap::Command;
 use cockpit_app::perf::{self, Timed};
 use cockpit_app::prefs::ToolCallDetail;
 use cockpit_app::render::{self, Diff, Found, Language, OutputPart, SearchTool, diff_lines};
+use cockpit_app::state::agent_activity::WorkLine;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
 use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems, waits_for_answer};
@@ -20,7 +21,7 @@ use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
 use cockpit_app::state::tool_shape::{self, ToolAction, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit, WorkSummary};
 use cockpit_app::state::{
-    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, TurnStart, actions,
+    self, AgentEntry, AppState, CARD_EXIT, ChatReveal, HistoryState, Revision, actions,
     chat_images, file_edits, message_origin, profiles, send_later, turn_end,
 };
 use cockpit_app::{format, path_style};
@@ -46,7 +47,7 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::{KeptFold, use_kept_fold};
 use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
-use crate::ui::presence::{Shown, use_presence};
+use crate::ui::presence::{Shown, use_presence, use_screen_presence};
 use crate::ui::profiles::SignInCard;
 use crate::ui::question_card::{CardPlace, QuestionCard};
 use crate::ui::send_later::LimitStopActions;
@@ -315,7 +316,7 @@ struct ChatInputs {
     history: HistoryState,
     folder: PathBuf,
     status: AgentStatus,
-    turn_start: Option<TurnStart>,
+    work_line: Option<WorkLine>,
     quiet_since: Option<Timestamp>,
     sign_in_wait: SignInWait,
     scrolled_up: Option<ScrolledUp>,
@@ -337,7 +338,7 @@ impl ChatInputs {
             history: entry.transcript.history().clone(),
             folder: entry.summary.folder.clone(),
             status: entry.summary.status,
-            turn_start: entry.turn_start(),
+            work_line: WorkLine::of(state, entry),
             quiet_since: entry.summary.quiet_since,
             sign_in_wait: entry.summary.sign_in_wait,
             scrolled_up: ScrolledUp::of(state, agent),
@@ -359,8 +360,7 @@ impl ChatInputs {
 struct ChatView {
     agent: AgentId,
     folder: PathBuf,
-    working: bool,
-    turn_start: Option<TurnStart>,
+    work_line: Option<WorkLine>,
     quiet_since: Option<Timestamp>,
     working_linked: bool,
     shown: ShownRows,
@@ -444,7 +444,8 @@ impl ChatView {
             .iter()
             .take_while(|row| loaded_from.is_some_and(|from| row.first().id < from))
             .count();
-        let links = step_links(&is_step, held, working);
+        let work_line = WorkLine::of(state, entry);
+        let links = step_links(&is_step, held, work_line.is_some());
         let working_linked = held < is_step.len() && is_step.last().copied().unwrap_or(false);
         let firsts: Vec<&TranscriptItem> = top_rows.iter().map(Row::first).collect();
         let notes = older_step_notes(&firsts, &loaded);
@@ -547,8 +548,7 @@ impl ChatView {
         Self {
             agent,
             folder: entry.summary.folder.clone(),
-            working,
-            turn_start: entry.turn_start(),
+            work_line,
             quiet_since: entry.summary.quiet_since,
             working_linked,
             shown,
@@ -793,8 +793,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
     let ChatView {
         agent,
         folder,
-        working,
-        turn_start,
+        work_line,
         quiet_since,
         working_linked,
         shown,
@@ -855,8 +854,12 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
                         }
                     }
                 }
-                if working && shown != ShownRows::Skeleton {
-                    WorkingLine { since: turn_start, quiet_since, linked: working_linked }
+                WorkingLine {
+                    agent,
+                    line: work_line,
+                    hidden: shown == ShownRows::Skeleton,
+                    quiet_since,
+                    linked: working_linked,
                 }
             }
         }
@@ -1181,26 +1184,49 @@ fn step_links(is_step: &[bool], held: usize, working: bool) -> Vec<StepLinks> {
     links
 }
 
-/// The last step of a running turn: a spinner on the steps' line, the time since the turn
-/// started, and how long the agent has written nothing, once the daemon says it is quiet.
+/// The last step of a running turn, or of a program that starts: a spinner on the steps' line, the
+/// time since the start, and how long a turn's agent has written nothing, once the daemon says it is
+/// quiet.
+///
+/// A start folds in and out, since it can end with nothing in its place. A working line goes at
+/// once: the end of its turn takes its place. `hidden` is for the frame that shows the skeleton: the
+/// line comes with its agent all the same, and does not fold in after it.
 #[component]
-fn WorkingLine(since: Option<TurnStart>, quiet_since: Option<Timestamp>, linked: bool) -> Element {
+fn WorkingLine(
+    agent: AgentId,
+    line: Option<WorkLine>,
+    hidden: bool,
+    quiet_since: Option<Timestamp>,
+    linked: bool,
+) -> Element {
     let Clock(now) = use_context::<Clock>();
     let now = now();
-    let text = match since {
-        Some(start) => format!("Working, {}", format::duration(start.elapsed(now))),
-        None => "Working".to_owned(),
+    let shown = use_screen_presence(Some(agent), line);
+    let starts = |line: &WorkLine| matches!(line, WorkLine::Starting { .. });
+    let drawn = shown.filter(|shown| !hidden && (!shown.leaving || starts(&shown.value)));
+    let Some(shown) = drawn else {
+        return rsx! {};
     };
-    let quiet = quiet_since.map(|quiet_since| quiet_text(quiet_since, now));
+    let line = shown.value;
+    let fold = match (starts(&line), shown.leaving) {
+        (true, true) => "work-line start leaving",
+        (true, false) if !shown.instant => "work-line start",
+        (_, _) => "work-line",
+    };
+    let (words, text) = (line.words(), line.text(now));
+    let quiet = quiet_since.filter(|_| matches!(line, WorkLine::Working { .. }));
+    let quiet = quiet.map(|quiet_since| quiet_text(quiet_since, now));
     let link_class = if linked { " linked-above" } else { "" };
     rsx! {
-        div { class: "step working{link_class} {SKIP_CLASS}",
-            span { class: "step-marker",
-                span { class: "spinner", role: "status", aria_label: "Working" }
-            }
-            "{text}"
-            if let Some(quiet) = quiet {
-                span { class: "working-quiet", " · {quiet}" }
+        div { class: fold, inert: shown.leaving.then_some(true),
+            div { class: "step working{link_class} {SKIP_CLASS}",
+                span { class: "step-marker",
+                    span { class: "spinner", role: "status", aria_label: "{words}" }
+                }
+                "{text}"
+                if let Some(quiet) = quiet {
+                    span { class: "working-quiet", " · {quiet}" }
+                }
             }
         }
     }
@@ -2837,13 +2863,117 @@ fn TurnEndView(agent: AgentId, end: TurnEnd) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::time::UNIX_EPOCH;
 
+    use cockpit_app::state::product::Product;
     use cockpit_protocol::{
         CostUsd, EditTexts, FileEdit, MessageOrigin, NoticeKind, TaskId, Timestamp, TokenUsage,
     };
+    use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
 
     use super::*;
+
+    thread_local! {
+        static CHAT_END: RefCell<Option<Signal<ChatEnd>>> = const { RefCell::new(None) };
+    }
+
+    fn starting() -> Option<WorkLine> {
+        Some(WorkLine::Starting {
+            program: Product::Opencode,
+            since: Timestamp::from_unix_millis(1_000),
+        })
+    }
+
+    /// The agent on screen, and how its chat ends.
+    #[derive(Clone, Copy)]
+    struct ChatEnd {
+        agent: AgentId,
+        line: Option<WorkLine>,
+        hidden: bool,
+    }
+
+    /// The chat of `agent`, which ends with `line`.
+    fn chat_end(agent: u32, line: Option<WorkLine>) -> ChatEnd {
+        ChatEnd {
+            agent: AgentId::new(agent),
+            line,
+            hidden: false,
+        }
+    }
+
+    /// The end of the first agent's chat, which a test changes.
+    #[component]
+    fn EndOnScreen() -> Element {
+        use_context_provider(|| Clock(Signal::new(UNIX_EPOCH)));
+        let end = use_signal(|| chat_end(1, None));
+        CHAT_END.with(|slot| slot.replace(Some(end)));
+        let ChatEnd {
+            agent,
+            line,
+            hidden,
+        } = end();
+        rsx! {
+            WorkingLine { agent, line, hidden, quiet_since: None, linked: false }
+        }
+    }
+
+    /// Draws `ends` one after the other. Returns the class each draw gave the line, `None` for a
+    /// draw that gave it none.
+    fn line_classes(ends: &[ChatEnd]) -> Vec<Option<String>> {
+        let mut dom = VirtualDom::new(EndOnScreen);
+        drop(dom.rebuild_to_vec());
+        let mut end = CHAT_END
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        let mut drawn = Vec::new();
+        for &next in ends {
+            dom.in_runtime(|| end.set(next));
+            drawn.push(line_class(&dom.render_immediate_to_vec()));
+        }
+        drawn
+    }
+
+    fn line_class(mutations: &Mutations) -> Option<String> {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "class",
+                value: AttributeValue::Text(class),
+                ..
+            } if class.starts_with("work-line") => Some(class.clone()),
+            _ => None,
+        })
+    }
+
+    // The line's exit waits on a Tokio timer.
+    #[tokio::test]
+    async fn a_start_folds_in_and_out_on_its_agents_screen() {
+        let classes = line_classes(&[chat_end(1, starting()), chat_end(1, None)]);
+
+        assert_eq!(
+            classes,
+            [
+                Some("work-line start".to_owned()),
+                Some("work-line start leaving".to_owned())
+            ]
+        );
+    }
+
+    /// From an agent at work, and to a chat whose first frame is the skeleton.
+    #[tokio::test]
+    async fn a_switch_to_an_agent_that_starts_folds_nothing_in() {
+        let working = Some(WorkLine::Working { since: None });
+        let from_work = line_classes(&[chat_end(1, working), chat_end(2, starting())]);
+        let behind_skeleton = ChatEnd {
+            hidden: true,
+            ..chat_end(2, starting())
+        };
+        let after_skeleton = line_classes(&[behind_skeleton, chat_end(2, starting())]);
+
+        let plain = || Some("work-line".to_owned());
+        assert_eq!(from_work, [plain(), None], "the line stays as it is");
+        assert_eq!(after_skeleton, [None, plain()]);
+    }
 
     #[test]
     fn the_working_line_says_how_long_the_agent_has_been_quiet() {

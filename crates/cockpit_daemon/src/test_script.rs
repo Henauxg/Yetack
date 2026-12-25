@@ -3,7 +3,7 @@
 use std::fs::Permissions;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -28,6 +28,24 @@ pub(crate) fn write_script(path: &Path, text: &str) {
             Ok(_) | Err(_) => return,
         }
     }
+}
+
+/// Runs `work` on a paused clock, which stays still until the script that `work` starts has made
+/// the file `marker`: the clock would otherwise pass a limit before the script answers.
+pub(crate) async fn clock_held_until<T>(marker: PathBuf, work: impl Future<Output = T>) -> T {
+    // The clock does not move on by itself while blocking work runs.
+    let held = tokio::task::spawn_blocking(move || {
+        for _ in 0..1_000 {
+            if std::fs::remove_file(&marker).is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    });
+    let done = work.await;
+    assert!(held.await.unwrap(), "the script did not run");
+    done
 }
 
 /// Whether the process runs: it has not ended, and is no zombie left to reap.

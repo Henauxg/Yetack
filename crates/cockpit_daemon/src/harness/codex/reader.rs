@@ -2,10 +2,10 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use cockpit_protocol::{
-    Answer, BackgroundTaskStatus, ContextUsage, CostUsd, HarnessVersion, ItemBody, ItemId,
-    McpToolId, NoticeKind, PendingId, Prompt, SessionId, SubagentStatus, SubagentToolCall,
-    TaskListItem, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus, TurnEnd,
-    TurnOutcome,
+    Answer, BackgroundTaskId, BackgroundTaskStatus, ContextUsage, CostUsd, HarnessVersion,
+    ItemBody, ItemId, McpToolId, NoticeKind, PendingId, Prompt, SessionId, SubagentStatus,
+    SubagentToolCall, TaskListItem, TaskStatus, Timestamp, TokenUsage, ToolCall, ToolCallStatus,
+    TurnEnd, TurnOutcome,
 };
 use codex_protocol::{
     ClientMessage, CollabTool, ErrorKind, FileChanges, ItemId as CodexItemId, Notification,
@@ -531,6 +531,11 @@ impl Reader {
             && let ItemBody::Subagent(call) = &mut item.body
         {
             call.status = status;
+        }
+        // Several threads of one call show as one subagent, which nothing stops as a whole.
+        if let [thread] = threads.as_slice() {
+            let task = BackgroundTaskId::new(thread.as_str().to_owned());
+            view.set_subagent_task(item, Some(task));
         }
         for thread in threads {
             let subagent = Subagent {

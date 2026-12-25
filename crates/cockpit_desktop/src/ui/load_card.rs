@@ -13,6 +13,7 @@ use cockpit_protocol::{AgentId, AgentLoad, MachineLoad};
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
+use crate::ui::field_help::HelpMark;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::presence::use_presence;
 use crate::ui::stop_button::StopButton;
@@ -337,7 +338,7 @@ fn detail_of(
     let summary = &state.agents.get(&agent)?.summary;
     Some(Detail {
         measured: measured.clone(),
-        facts: machine_load::harness_facts(state, summary, measured.harness),
+        facts: machine_load::harness_facts(summary, measured.harness),
         busy_idle: pill.is_some_and(TurnPill::is_busy_idle),
         ended: !stop_session::can_stop(summary),
     })
@@ -358,36 +359,44 @@ fn AgentDetail(detail: Option<Detail>) -> Element {
         ended,
     } = shown.value;
     let agent = measured.agent;
-    let facts = facts.join(" · ");
-    let process = cockpit.product(agent).process();
+    let has_facts = !facts.is_empty();
+    let facts = facts.join("\n");
+    let product = cockpit.product(agent);
+    let process = product.process();
+    let listed = measured.heaviest.len();
+    let cut_from = machine_load::processes_when_cut(&measured);
     rsx! {
         div {
             class: if shown.leaving { "load-idle-fold leaving" } else { "load-idle-fold" },
             inert: shown.leaving.then_some(true),
             div { class: "load-idle-clip",
                 div { class: "load-detail",
-                    if let Some(load) = measured.harness {
-                        div { class: "load-command load-own-process",
-                            span { class: "load-command-line", "{process}, the agent itself" }
-                            span { class: "load-figure", "{format::cores(load.cpu)} cores" }
-                            span { class: "load-figure", "{format::memory(load.memory_bytes)}" }
-                            span {}
-                        }
-                    }
-                    if !facts.is_empty() || busy_idle {
-                        div { class: "load-process-facts",
-                            "{facts}"
+                    div {
+                        class: "load-command load-own-process",
+                        title: has_facts.then_some(facts),
+                        span { class: "load-command-line",
+                            "{product.name()}"
+                            if has_facts {
+                                HelpMark {}
+                            }
                             if busy_idle {
-                                if !facts.is_empty() {
-                                    " · "
-                                }
                                 span { class: "load-busy-idle", "busy while idle" }
                             }
                         }
+                        if let Some(load) = measured.harness {
+                            span { class: "load-figure", "{format::cores(load.cpu)} cores" }
+                            span { class: "load-figure", "{format::memory(load.memory_bytes)}" }
+                        }
                     }
-                    span { class: "load-detail-title", "Its commands" }
-                    if measured.heaviest.is_empty() {
-                        span { class: "muted small", "It runs no command." }
+                    div { class: "load-detail-title",
+                        if measured.heaviest.is_empty() {
+                            "No other process running"
+                        } else if let Some(count) = cut_from {
+                            "Top processes"
+                            span { class: "load-detail-count", "{listed} of {count}" }
+                        } else {
+                            "Processes"
+                        }
                     }
                     for command in measured.heaviest {
                         div { key: "{command.pid.get()}", class: "load-command",

@@ -9,7 +9,7 @@ use cockpit_app::state::actions::{
     self, CommandMatch, MenuAction, MenuPick, MenuSection, PaletteEntry,
 };
 use cockpit_app::state::agent_options::AgentOptions;
-use cockpit_app::state::composer::{DEFAULT_MODEL, EndButton};
+use cockpit_app::state::composer::{self, DEFAULT_MODEL, EndButton};
 use cockpit_app::state::model_menu::ModelMenu;
 use cockpit_app::state::product::Product;
 use cockpit_app::state::reload::{self, Reload};
@@ -29,6 +29,8 @@ const MENU_ACTIONS: [MenuAction; 3] = [
 pub struct ComposerView {
     pub placeholder: String,
     pub end: EndButton,
+    /// Why Stop can stop nothing, while the button is a Stop that is off.
+    pub stop_refusal: Option<String>,
     /// The button sent a message a moment ago: it shows an inactive Send, so that a second tap
     /// stops nothing.
     pub resting: bool,
@@ -83,6 +85,7 @@ pub fn view(
     Some(ComposerView {
         placeholder: placeholder(status, program),
         end,
+        stop_refusal: composer::stop_refusal(state, agent).filter(|_| end == EndButton::Stop),
         resting,
         can_send: !exited && !holds.attaching && !draft.is_empty(),
         steers: end == EndButton::SendNow && harnesses::steers(summary.harness),
@@ -267,7 +270,8 @@ mod tests {
     use std::time::Duration;
 
     use cockpit_app::state::fixtures::{
-        acp_state, codex_state, codex_state_on_an_older_daemon, state_with, summary,
+        acp_state, acp_state_with_a_waiting_subagent, codex_state, codex_state_on_an_older_daemon,
+        state_with, summary,
     };
     use cockpit_app::state::{self, Loadable, Utf16Offset};
     use cockpit_protocol::{
@@ -442,6 +446,21 @@ mod tests {
         assert!(written.steers);
         assert_eq!(waiting.end, EndButton::Stop);
         assert!(answering.steers);
+    }
+
+    #[test]
+    fn stop_is_off_with_a_reason_only_while_it_shows_and_stops_nothing() {
+        let shown = |task, text: &str| {
+            let state = acp_state_with_a_waiting_subagent(task);
+            let mut drafts = Drafts::default();
+            drafts.draft_mut(agent()).text = text.to_owned();
+            let shown = view(&state, &drafts, agent(), Holds::default()).unwrap();
+            (shown.end, shown.stop_refusal.is_some())
+        };
+
+        assert_eq!(shown(None, ""), (EndButton::Stop, true));
+        assert_eq!(shown(Some("session-2"), ""), (EndButton::Stop, false));
+        assert_eq!(shown(None, "Go on."), (EndButton::SendNow, false));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::parse_error::ParseError;
@@ -62,17 +62,20 @@ pub struct AgentCapabilities {
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionCapabilities {
     /// `session/resume`, which does not repeat the conversation.
-    #[serde(deserialize_with = "is_object")]
+    #[serde(deserialize_with = "wire::is_object")]
     pub resume: bool,
     /// `session/list`.
-    #[serde(deserialize_with = "is_object")]
+    #[serde(deserialize_with = "wire::is_object")]
     pub list: bool,
     /// `session/fork`.
-    #[serde(deserialize_with = "is_object")]
+    #[serde(deserialize_with = "wire::is_object")]
     pub fork: bool,
     /// `session/set_title`.
-    #[serde(deserialize_with = "is_object")]
+    #[serde(deserialize_with = "wire::is_object")]
     pub title: bool,
+    /// `session/close`.
+    #[serde(deserialize_with = "wire::is_object")]
+    pub close: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -87,11 +90,6 @@ pub struct PromptCapabilities {
 pub struct AuthMethod {
     pub id: String,
     pub name: String,
-}
-
-/// The protocol turns such a capability on with an object, empty for now.
-fn is_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(Value::deserialize(deserializer)?.is_object())
 }
 
 impl TryFrom<Value> for InitializeAnswer {

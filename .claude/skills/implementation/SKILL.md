@@ -1,5 +1,5 @@
 ---
-name: implement
+name: implementation
 description: Build a plan the user already agreed to, from the discussion or a written document, and take it through the project's whole flow. Branch, code and tests, checks, the review and review-standard skills with fix, then stop for the user's approval, or with the `auto` argument merge, push and clean up when nothing is left to decide. Ends with a small status table. Use when the user says to implement, build or go ahead with an agreed plan. Not for a plan still being discussed.
 license: MIT, in LICENSE.txt
 ---
@@ -11,7 +11,7 @@ This skill takes a plan from agreed to merged: it builds it, has `/review` and
 
 ## Arguments
 
-`/implement [auto] [plan]`
+`/implementation [auto] [plan]`
 
 - `auto`: merge, push and clean up without asking, when every condition of
   step 6 holds. Only the user gives it: never add it yourself. It covers this
@@ -22,36 +22,38 @@ This skill takes a plan from agreed to merged: it builds it, has `/review` and
 
 ## The scripts
 
-Four scripts do the steps that need no judgment. They need Python 3.11 or later:
+Five scripts do the steps that need no judgment. They need Python 3.11 or later:
 run them with `python3`, or `python` where that is the name. `<skills>` is the
 folder that holds this skill's folder, `.claude/skills` in most projects.
 
-`<skills>/implement-status/status.py` records where the work stands, from the
-plan's worktree, for `/implement-status` to show, in a later conversation too:
+`<skills>/implementation-status/implementation_status.py` records where the work
+stands, from the plan's worktree, for `/implementation-status` to show, in a
+later conversation too:
 
 ```sh
-status.py start "<the plan, in a few words>"        # once its branch exists
-status.py set implement done "4 of 4 points"
-status.py run checks -- just check                  # runs it, and records how it went
-status.py set review done "3 bugs fixed"
-status.py set review-style done "nothing to fix"
-status.py set merge waiting "waits for your answer"
+implementation_status.py start "<the plan, in a few words>"  # once its branch exists
+implementation_status.py set implement done "4 of 4 points"
+implementation_status.py run checks -- just check  # runs it, and records how it went
+implementation_status.py set review done "3 bugs fixed"
+implementation_status.py set review-style done "nothing to fix"
+implementation_status.py set merge waiting "waits for your answer"
 ```
 
 - Record a step when it ends, once its work is committed: the script asks for
   the checks and the reviews again when the code changes after them.
 - Run the checks through `run`, each command in a run of its own, so that the
   table shows what happened. Set `checks` by hand only for a failure that is
-  known (step 5): `status.py set checks done "1 known failure: <test>"`.
+  known (step 5):
+  `implementation_status.py set checks done "1 known failure: <test>"`.
 - The states are `done`, `waiting` and `failed`, and `skip` for a step that does
   not apply. A step that is partly done is `waiting` or `failed`, never `done`.
 - Each point of the plan that is missing is a step of its own, under its own
   name, and so is another step that matters, such as a trial in the app.
 - It follows the merge, the push and CI by itself.
 
-The others are `<skills>/implement/merge.py` (step 6),
-`<skills>/implement/repeat_test.py` (step 5) and `<skills>/review/scope.py`,
-which `/review` uses. Each one's `--help` says what it takes.
+The others are `merge_loop.py` and `merge.py` (step 6) and `repeat_test.py`
+(step 5), in `<skills>/implementation/`, and `<skills>/review/scope.py`, which
+`/review` uses. Each one's `--help` says what it takes.
 
 ## 1. Read how the project works
 
@@ -112,8 +114,9 @@ Read what the reviews changed before you accept it. Sort what they leave open:
 ## 5. Check the final state
 
 Bring the branch up to date with the default branch, then run every check on
-its last commit: a result from before the reviews' fixes does not count. A
-failure counts as known only when it also happens on the default branch.
+its last commit: a result from before the reviews' fixes does not count. With
+`auto`, or once the user agreed to the merge, `merge_loop.py` does both (step 6).
+A failure counts as known only when it also happens on the default branch.
 
 For a Rust test that seems to fail at random,
 `repeat_test.py <crate> <test's whole name> --main` runs it many times, alone and
@@ -134,12 +137,24 @@ when all of this holds:
 
 If one does not hold, stop and ask as without `auto`, and say which one.
 
-Merge with `merge.py <branch>`, from the main checkout. It squash-merges, pushes,
-records the merge, and removes the branch and its worktree. It stops before it
-changes anything when files are uncommitted, when the default branch moved, or
-when a step is not done. Give the message with `-F <file>` when the branch has
-several commits. Pass `--unfinished` only when the user agreed to merge without
-the steps it names.
+Merge with `merge_loop.py <branch>`, from the main checkout. It brings the
+default branch in, runs the checks that are needed, and merges: it squash-merges,
+pushes, records the merge, and removes the branch and its worktree. It starts
+again when the default branch moved meanwhile.
+
+- Run it in the background: it can take as long as the checks do.
+- Name the project's command for every check with `--check` when it is not
+  `just check`, and give the message with `-F <file>` when the branch has several
+  commits.
+- When it stops, nothing was merged. Fix the conflict or the failure it names,
+  commit, and run it again: it then runs every check. If the default branch kept
+  moving, tell the user.
+- `merge.py <branch>` merges without running a check. It is for a branch whose
+  checks have a known failure, where the loop would stop. Pass it `--unfinished`
+  only when the user agreed to merge without the steps it names.
+- The branch's worktree goes with the merge, and what git ignores in it too. When
+  worktrees share a build folder, such as one `CARGO_TARGET_DIR`, keep it outside
+  all of them.
 
 A plan with a pull request is merged the same way, not with GitHub's button or
 `gh pr merge`: then close the pull request with a comment that names the commit,
@@ -163,9 +178,10 @@ asks.
 
 First what the user needs to know, in a few lines: what they can do now that
 they could not before, what the reviews found that mattered, what was not
-checked, and the questions left, each with your recommendation.
+checked, and the questions left, each with your recommendation. Say which tests
+ran only on an earlier default branch, as the table's Checks row shows.
 
-Then what `/implement-status` shows: its table, and its line about a newer
+Then what `/implementation-status` shows: its table, and its line about a newer
 version of the skills when there is one.
 
 A question for the user comes last, under the table.

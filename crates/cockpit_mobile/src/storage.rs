@@ -1,15 +1,18 @@
 //! What the app keeps in its own folder: the servers, the host keys the user confirmed, the
-//! messages not sent yet, the agent whose page is open, and the choices for dictation.
+//! messages not sent yet, the new agent form that holds one, the agent whose page is open, the
+//! preferences, and the choices for dictation.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use cockpit_app::prefs::Prefs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::dictation::DictationSettings;
 use crate::private_file;
 use crate::saved_agent::SavedAgent;
+use crate::saved_form::SavedForm;
 use crate::server::Server;
 use crate::unsent::Unsent;
 
@@ -17,6 +20,7 @@ const SERVERS_FILE: &str = "servers.json";
 const UNSENT_FILE: &str = "unsent.json";
 const OPEN_PAGE_FILE: &str = "open_page.json";
 const DICTATION_FILE: &str = "dictation.json";
+const PREFS_FILE: &str = "prefs.json";
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,9 +63,11 @@ struct Saved {
 }
 
 /// The file of the messages not sent yet.
-#[derive(Default, Serialize, Deserialize)]
-struct SavedUnsent {
-    messages: Vec<Unsent>,
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SavedUnsent {
+    pub messages: Vec<Unsent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_agent: Option<SavedForm>,
 }
 
 /// The file of the open page.
@@ -99,13 +105,12 @@ impl Storage {
     }
 
     /// A missing file holds no message.
-    pub fn unsent(&self) -> Result<Vec<Unsent>, StorageError> {
-        let saved: SavedUnsent = read(self.folder.join(UNSENT_FILE))?;
-        Ok(saved.messages)
+    pub fn unsent(&self) -> Result<SavedUnsent, StorageError> {
+        read(self.folder.join(UNSENT_FILE))
     }
 
-    pub fn save_unsent(&self, messages: Vec<Unsent>) -> Result<(), StorageError> {
-        write(self.folder.join(UNSENT_FILE), &SavedUnsent { messages })
+    pub fn save_unsent(&self, unsent: &SavedUnsent) -> Result<(), StorageError> {
+        write(self.folder.join(UNSENT_FILE), unsent)
     }
 
     /// The agent whose page was open last. A missing file names none.
@@ -116,6 +121,16 @@ impl Storage {
 
     pub fn save_open_page(&self, agent: Option<SavedAgent>) -> Result<(), StorageError> {
         write(self.folder.join(OPEN_PAGE_FILE), &SavedPage { agent })
+    }
+
+    /// The shared preferences, `None` until the app saves some.
+    pub fn prefs(&self) -> Result<Option<Prefs>, StorageError> {
+        let saved: Option<Prefs> = read(self.folder.join(PREFS_FILE))?;
+        Ok(saved.map(Prefs::checked))
+    }
+
+    pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), StorageError> {
+        write(self.folder.join(PREFS_FILE), prefs)
     }
 
     /// A missing file holds no choice.
@@ -187,8 +202,11 @@ mod tests {
     fn a_kept_message_reads_back_from_its_pinned_form() {
         let temp = tempfile::tempdir().unwrap();
         let storage = Storage::open(temp.path().to_owned()).unwrap();
-        assert_eq!(storage.unsent().unwrap(), []);
+        assert_eq!(storage.unsent().unwrap(), SavedUnsent::default());
         let file = temp.path().join("unsent.json");
+        std::fs::write(&file, r#"{"messages":[]}"#).unwrap();
+        let without_a_form = storage.unsent().unwrap();
+        assert_eq!(without_a_form, SavedUnsent::default());
         let saved = serde_json::json!({ "messages": [{
             "host": "atlas.example.org",
             "port": 22,
@@ -206,10 +224,22 @@ mod tests {
                     "comment": "Which one?",
                 }],
             },
-        }] });
+        }], "new_agent": {
+            "host": "atlas.example.org",
+            "port": 22,
+            "user": "ops",
+            "folder": "/home/dev/tides",
+            "name": "Tides",
+            "message": "Fix the tides",
+            "model": "opus",
+            "effort": "high",
+            "mode": "plan",
+            "profile": 2,
+            "project": "kept:3",
+        } });
         std::fs::write(&file, saved.to_string()).unwrap();
 
-        storage.save_unsent(storage.unsent().unwrap()).unwrap();
+        storage.save_unsent(&storage.unsent().unwrap()).unwrap();
 
         let text = std::fs::read_to_string(&file).unwrap();
         let again: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -260,6 +290,30 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             saved
         );
+    }
+
+    #[test]
+    fn the_preferences_read_back_from_their_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        let unset = storage.prefs().unwrap();
+        let file = temp.path().join("prefs.json");
+        std::fs::write(
+            &file,
+            r#"{"file_view":{"wrap":true},"sidebar":{"width":1}}"#,
+        )
+        .unwrap();
+
+        let read = storage.prefs().unwrap().unwrap();
+        storage.save_prefs(&read).unwrap();
+
+        assert_eq!(unset, None);
+        assert!(read.file_view.wrap);
+        assert_eq!(
+            read.sidebar.width, None,
+            "a value no window can use is dropped"
+        );
+        assert_eq!(storage.prefs().unwrap(), Some(read));
     }
 
     #[test]

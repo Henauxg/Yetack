@@ -831,7 +831,7 @@ mod tests {
     use crate::state::app_state::{AgentEntry, Loadable};
     use crate::state::docks::Dock;
     use crate::state::drafts::Drafts;
-    use crate::state::fixtures::{codex_state, state_with, summary};
+    use crate::state::fixtures::{codex_state_on_an_older_daemon, state_with, summary};
 
     const TURN: u32 = 3;
 
@@ -1351,7 +1351,7 @@ mod tests {
     #[test]
     fn a_program_that_stops_no_task_offers_no_stop() {
         let mut state = map_state(vec![subagent(1, None, Running)]);
-        let codex = codex_state(vec![summary(1, AgentStatus::Working)]);
+        let codex = codex_state_on_an_older_daemon(vec![summary(1, AgentStatus::Working)]);
         state.machines = codex.machines;
         if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
             entry.summary.harness = HarnessKind::Codex;

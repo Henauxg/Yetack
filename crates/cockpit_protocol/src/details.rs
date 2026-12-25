@@ -169,7 +169,8 @@ pub struct Subagent {
     ///
     /// [`AgentSummary::turns`]: crate::AgentSummary::turns
     pub turn: u32,
-    /// Its background task, which `agent.stop_task` stops. `None` while Claude Code reports none.
+    /// What `agent.stop_task` stops it by. `None` while Claude Code reports no background task of
+    /// it, and for a program that cannot stop one subagent.
     pub task: Option<BackgroundTaskId>,
 }
 

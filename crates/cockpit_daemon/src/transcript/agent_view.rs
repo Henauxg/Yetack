@@ -217,6 +217,7 @@ impl AgentView {
         view.stop_subagents(None);
         view.drop_waiting_prompts();
         view.summary.activity = None;
+        view.summary.starting_since = None;
         // The log does not say when a turn the previous daemon cut off last did something: the
         // later of its start and the last activity logged stands for it.
         let turn_started = view.summary.turn_started_at.take();
@@ -260,6 +261,7 @@ impl AgentView {
             repository: None,
             harness_version: None,
             fork_support: None,
+            starting_since: None,
             next_scheduled_at: None,
             task: None,
         };
@@ -728,6 +730,7 @@ impl AgentView {
         self.stop_background_tasks(Some(now));
         self.stop_subagents(Some(now));
         self.summary.activity = None;
+        self.summary.starting_since = None;
         self.push_item(
             None,
             ItemBody::Notice {
@@ -945,6 +948,15 @@ impl AgentView {
         }
     }
 
+    /// The agent's program starts, and does nothing until it answers.
+    pub(crate) fn set_starting(&mut self, now: Timestamp) {
+        self.summary.starting_since = Some(now);
+    }
+
+    pub(crate) fn set_started(&mut self) {
+        self.summary.starting_since = None;
+    }
+
     pub(crate) fn set_activity(&mut self, activity: Option<String>) {
         self.summary.activity = activity;
     }
@@ -1138,6 +1150,9 @@ impl AgentView {
         if let Some(item) = self.item_mut(waiting) {
             cancel_answer(&mut item.body);
         }
+        if self.pending.is_empty() {
+            self.summary.activity = None;
+        }
     }
 
     pub(crate) fn cancel_all_pending(&mut self) {
@@ -1291,6 +1306,52 @@ impl AgentView {
             subagent.error = None;
             self.details_changed = true;
         }
+    }
+
+    /// What stops the subagent alone, `None` once nothing does.
+    pub(crate) fn set_subagent_task(&mut self, item: ItemId, task: Option<BackgroundTaskId>) {
+        if let Some(subagent) = subagents::find_mut(&mut self.details.subagents, item)
+            && subagent.task != task
+        {
+            subagent.task = task;
+            self.details_changed = true;
+        }
+    }
+
+    /// The subagents that wait for the user between two turns, by what stops each one. During a
+    /// turn, a stop is of the turn alone.
+    pub(crate) fn waiting_subagents(&self) -> Vec<BackgroundTaskId> {
+        if self.working {
+            return Vec::new();
+        }
+        self.waiting_tasks().cloned().collect()
+    }
+
+    fn waiting_tasks(&self) -> impl Iterator<Item = &BackgroundTaskId> {
+        let subagents = self.details.subagents.iter();
+        subagents
+            .filter(|subagent| subagent.status == SubagentStatus::NeedsYou)
+            .filter_map(|subagent| subagent.task.as_ref())
+    }
+
+    /// Whether the subagent that `task` stops waits for the user.
+    pub(crate) fn waits_in_task(&self, task: &BackgroundTaskId) -> bool {
+        self.waiting_tasks().any(|waiting| waiting == task)
+    }
+
+    /// Whether `task`, a subagent's or another one, ran and does no more. False for one the view
+    /// does not know.
+    pub(crate) fn has_task_ended(&self, task: &BackgroundTaskId) -> bool {
+        let subagents = self.details.subagents.iter();
+        let subagents = subagents
+            .filter(|subagent| subagent.task.as_ref() == Some(task))
+            .map(|subagent| subagent.status.is_running());
+        let others = self.details.background_tasks.iter();
+        let others = others
+            .filter(|other| other.id == *task)
+            .map(|other| other.status == BackgroundTaskStatus::Running);
+        let mut running = subagents.chain(others).peekable();
+        running.peek().is_some() && !running.any(|runs| runs)
     }
 
     /// The program gives the subagent of `item` another name.

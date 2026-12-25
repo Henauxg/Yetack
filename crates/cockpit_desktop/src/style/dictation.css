@@ -725,7 +725,7 @@
   border-radius: 2.5px;
 }
 
-.send-button.stop:hover {
+.send-button.stop:not(.resting):hover {
   color: #c4372e;
 }
 

@@ -7,7 +7,7 @@ use acp_protocol::{
     ChildSession, ChildStatus, OpenWord, Patch, PermissionRequest, SessionId, SubagentActivity,
     SubagentState, SubagentStop, SubagentUpdate,
 };
-use cockpit_protocol::{BackgroundTaskStatus, ItemId, Timestamp};
+use cockpit_protocol::{BackgroundTaskId, BackgroundTaskStatus, ItemId, Timestamp};
 
 use crate::harness::acp::calls;
 use crate::harness::acp::track::Track;
@@ -20,6 +20,15 @@ pub(super) const TOKENS_SPENT: &str = "the model reached the most tokens it may 
 pub(super) const REQUESTS_SPENT: &str = "the agent reached the most requests of a turn";
 pub(super) const REFUSED: &str = "the agent refused to go on";
 
+/// How one subagent stops, and no other work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopWay {
+    /// The protocol's own way.
+    Cancel,
+    /// opencode's: it takes no cancel of a subagent's session.
+    Close,
+}
+
 /// What a program tells of a subagent. The first word on it makes it known.
 #[derive(Debug, PartialEq)]
 pub(crate) struct ToldSubagent {
@@ -28,6 +37,7 @@ pub(crate) struct ToldSubagent {
     pub(super) parent: SessionId,
     title: Patch<String>,
     description: Patch<String>,
+    pub(super) stop: Patch<StopWay>,
     state: Option<ToldState>,
 }
 
@@ -52,6 +62,11 @@ impl ToldSubagent {
             parent,
             title: update.title,
             description: update.description,
+            stop: match update.capabilities {
+                Patch::Set(can) if can.cancel => Patch::Set(StopWay::Cancel),
+                Patch::Set(_) | Patch::Cleared => Patch::Cleared,
+                Patch::Unchanged => Patch::Unchanged,
+            },
             state: match update.state {
                 Patch::Set(state) => ToldState::new(state),
                 Patch::Cleared => Some(ToldState::Lost),
@@ -60,9 +75,10 @@ impl ToldSubagent {
         }
     }
 
-    /// In opencode's form.
+    /// In opencode's form. `closes` says whether the program can end the work of one session.
     pub(super) fn of_opencode(
         child: ChildSession,
+        closes: bool,
         status: &OpenWord<ChildStatus>,
         error: Option<String>,
     ) -> Self {
@@ -72,6 +88,11 @@ impl ToldSubagent {
             parent: child.parent,
             title: child.title.map_or(Patch::Unchanged, Patch::Set),
             description: Patch::Unchanged,
+            stop: if closes {
+                Patch::Set(StopWay::Close)
+            } else {
+                Patch::Unchanged
+            },
             state: match status {
                 OpenWord::Known(ChildStatus::Created) => Some(ToldState::Made),
                 OpenWord::Known(ChildStatus::Running) => Some(ToldState::Works),
@@ -83,6 +104,15 @@ impl ToldSubagent {
                 OpenWord::Unknown(_) => None,
             },
         }
+    }
+
+    /// Whether it works no more, however it ended.
+    pub(super) fn has_ended(&self) -> bool {
+        matches!(&self.state, Some(ToldState::Ended { .. }))
+    }
+
+    pub(super) fn works(&self) -> bool {
+        self.state == Some(ToldState::Works)
     }
 
     /// Whether what the subagent asked needs no answer any more.
@@ -171,6 +201,7 @@ impl Subagents {
             parent,
             title,
             description,
+            stop,
             state,
         } = told;
         let mut subagent = match self.0.remove(&session) {
@@ -192,6 +223,12 @@ impl Subagents {
                 Subagent::start(view, above, own_title, own_description, now)
             }
         };
+        let task = || BackgroundTaskId::new(session.as_str().to_owned());
+        match stop {
+            Patch::Set(_) => view.set_subagent_task(subagent.item, Some(task())),
+            Patch::Cleared => view.set_subagent_task(subagent.item, None),
+            Patch::Unchanged => {}
+        }
         let waits_for_work = state == Some(ToldState::Made);
         match state {
             None | Some(ToldState::Made) => {}

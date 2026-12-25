@@ -598,6 +598,9 @@ impl Hub {
         let generation = agent.generation;
         let session = process_session(&agent.record);
         agent.harness.process_started(&mut agent.view, session);
+        if agent.harness.must_open() {
+            agent.view.set_starting(state::now());
+        }
         if agent.harness.kind() == HarnessKind::Claude {
             if let Some(version) = self.claude_code.version() {
                 agent.view.assume_harness_version(version);

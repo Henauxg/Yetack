@@ -21,7 +21,19 @@ pub struct SubagentUpdate {
     #[serde(default)]
     pub description: Patch<String>,
     #[serde(default)]
+    pub capabilities: Patch<SubagentCapabilities>,
+    #[serde(default)]
     pub state: Patch<SubagentState>,
+}
+
+/// What the client may do to a subagent. Each update of it replaces the last one as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct SubagentCapabilities {
+    /// [`ClientMessage::cancel`](crate::ClientMessage::cancel) with the subagent's session stops
+    /// its work, and that of no other.
+    #[serde(deserialize_with = "wire::is_object")]
+    pub cancel: bool,
 }
 
 /// What a subagent does now. One that is idle can work again.

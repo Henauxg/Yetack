@@ -54,10 +54,11 @@ Ideas and fixes noted for later. None of them is planned yet.
   - Between two turns, each piece of a message sends the whole message again to the apps.
   - The apps know a program by any word of its command, so a folder named `goose` gives the profile goose's name and logo.
   - The list of agents to move or fork says "an ACP agent" in place of the program's name, and the new agent page shows a copied agent's model by its id.
+  - A profile whose command is corrected while its old program is asked for its past sessions waits until that one gives up, up to 4 and a half minutes, before the new program is asked. To do: end that run when the profile's program changes.
   - A command the daemon refuses is called a "Claude command" in the error, whatever the program.
   - A fork whose agent does not start, or whose daemon stops meanwhile, stays among the program's past sessions. Left on purpose: the user can still resume it from there.
   - The daemon hears nothing of a subagent that a session had before its program started again, unless the program tells of it anew.
-  - A stop leaves the subagents to the program, and the agent map has no Stop for one.
+  - A stop during a turn leaves the subagents to the program. The agent map stops one alone only where the program can.
   - The message of a denied approval goes to the agent, also when one of its subagents asked. Left on purpose: the protocol has no way to write to a subagent.
   - A form that opencode shows for a subagent shows as the agent's own, since it names no subagent. Its text begins with the subagent's title.
   - A form that asks for more choices than it has options can only be declined.
@@ -77,7 +78,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **An idle Codex agent keeps its old login.** After a sign-in, the daemon restarts the agents that wait for one. An idle agent that has not failed yet, such as one started before the sign-in and never prompted, may still fail its next turn, and the profile then needs another sign-in or the agent a restart. To check with the real Codex: whether it reads `auth.json` again by itself. If not, restart every idle Codex agent of the profile.
 - **A code that another device replaced stays on screen.** When a second device starts or cancels a sign-in by code to the same profile, the first one keeps the dead code with "Waiting for your sign-in", since the daemon says nothing of a sign-in given up. To do: send `ProfileSignInEnded` with a reason.
 - **Copy profiles leaves the letters behind.** "Copy to another machine" copies a profile's color, and not the letters chosen for its badge.
-- **Refreshing many plans at once.** "Refresh every plan" starts a short `claude` for each subscription profile of the machine, and at most 4 such `claude` run at once across the daemon, shared with `claude.defaults` (module `hub::claude_probe`). The short `codex` that reads the limits or the models of a Codex profile takes one of the same places, and waits for it without a limit. Each keeps its place until it exits, and each request gives up 15 seconds after it came, its wait included. So with more than about a dozen subscription profiles the last refreshes time out, and the new agent page's defaults wait behind them. Two refreshes of one profile also run two `claude`. Ideas: give the refreshes a smaller share of the places, let a second refresh of a profile join the one under way, or give a refresh's wait a limit of its own.
+- **Refreshing many plans at once.** "Refresh every plan" starts a short `claude` for each subscription profile of the machine, and at most 4 such `claude` run at once across the daemon, shared with `claude.defaults` (module `hub::claude_probe`). The short `codex` that reads the limits or the models of a Codex profile takes one of the same places, and waits for it without a limit. So does the run of an ACP program that forks an agent, and of any program that lists its past sessions: one that hangs keeps its place for up to 4 and a half minutes. Each keeps its place until it exits, and each request gives up 15 seconds after it came, its wait included. So with more than about a dozen subscription profiles the last refreshes time out, and the new agent page's defaults wait behind them. Two refreshes of one profile also run two `claude`. Ideas: give the refreshes a smaller share of the places, let a second refresh of a profile join the one under way, or give a refresh's wait a limit of its own.
 - **Smaller fixes, not done:**
   - `settings.set` takes a value of any size. Give it a limit.
   - `sessions.resume` copies nothing, but when the session's recorded folder is in the project of a fork of that session waiting for its first message, the resumed agent writes into the file that fork starts from.
@@ -107,9 +108,9 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **A shared terminal looks scattered where the user does not type.** The shell writes for the size of the client typed on last, and another client that shows the terminal draws that output at its own size. Lines of text wrap, but a full-screen program is scattered until a key is typed there. That client could draw the terminal at the shell's size, smaller than its pane or with a scroll, which needs a mockup and an update that says the size changed.
 - **What the phone's dictation lacks.** It gives Android's recognizer no speech hints, as the desktop gives Whisper, so names from the project may come out wrong. Not tried on a real phone.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
-- **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait. The desktop's row menu also sets an agent's notifications: the phone raises none, and its menu gets that row with them.
+- **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
 - **The phone cannot change a project.** It makes one and moves agents to it, and has no page to rename, color or delete it, or to give it rules. Its projects are its own, apart from the desktop's.
-- **What the phone's new agent form lacks.** Its first message takes no image and lists no commands on "/", and the profile menu has no "Manage profiles", since the phone has no page for them. A message typed there is lost when Android ends the app, unlike one typed in an agent's chat.
+- **What the phone's new agent form lacks.** Its first message takes no image and lists no commands on "/", and the profile menu has no "Manage profiles", since the phone has no page for them.
 
 ## Not checked yet
 

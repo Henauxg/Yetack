@@ -6,10 +6,10 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress, PastSession,
-    PermissionMode, Profile, ProfileId, ProfileState, Repository, Request, ResponseBody,
-    ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand, Snapshot, TaskId,
-    TerminalId, Timestamp, TransferAction, TransferId,
+    AgentId, BackgroundTaskId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress,
+    PastSession, PermissionMode, Profile, ProfileId, ProfileState, Repository, Request,
+    ResponseBody, ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand, Snapshot,
+    TaskId, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -290,10 +290,14 @@ pub(crate) enum ControlPurpose {
     /// The effort Claude Code applies to an agent that was given none, after a start or a model
     /// change.
     DefaultEffort,
-    /// A request answered by `Done`.
-    Done(Reply),
     /// The user's stop, answered by `Done`. Its answer lists the prompts Claude Code still holds.
     Interrupt(Reply),
+    /// The stop of one task, answered by `Done`. `reply` is `None` for a subagent that waited for
+    /// the user, which the stop of its agent stops too.
+    StopTask {
+        task: BackgroundTaskId,
+        reply: Option<Reply>,
+    },
     SetModel {
         model: String,
         reply: Reply,

@@ -2,6 +2,7 @@
 //! keys. None of them needs a window, so they are tested on their own.
 
 pub mod actions;
+pub mod agent_activity;
 pub mod agent_badge;
 pub mod agent_map;
 pub mod agent_map_rows;

@@ -8,8 +8,9 @@ use cockpit_protocol::{
     AgentStatus, ItemBody, ItemId, Subagent, SubagentRun, SubagentStatus, Timestamp, TranscriptItem,
 };
 
+use super::agent_activity::WorkLine;
 use super::agent_map::{self, MapRow, OutlineRow, RowKind};
-use super::app_state::AgentEntry;
+use super::app_state::{AgentEntry, AppState};
 use super::chat_rows;
 use crate::format;
 
@@ -184,18 +185,30 @@ pub struct AgentFacts<'facts> {
     /// Its dot's classes, which say the background work of an idle agent too.
     pub status_class: String,
     pub turn: u32,
-    pub turn_time: Option<Duration>,
+    /// How long its program has been starting, else how long its turn has run.
+    pub time: Option<Duration>,
+    /// "Starting opencode", while its program starts.
+    pub starting: Option<String>,
 }
 
 impl<'facts> AgentFacts<'facts> {
-    pub fn of(entry: &'facts AgentEntry, now: SystemTime) -> Self {
+    pub fn of(state: &AppState, entry: &'facts AgentEntry, now: SystemTime) -> Self {
         let summary = &entry.summary;
+        let (starting, time) = match WorkLine::of(state, entry) {
+            Some(line @ WorkLine::Starting { since, .. }) => {
+                (Some(line.words()), Some(format::since(since, now)))
+            }
+            Some(WorkLine::Working { .. }) | None => {
+                (None, entry.turn_start().map(|start| start.elapsed(now)))
+            }
+        };
         Self {
             title: &summary.title,
             status: summary.status,
             status_class: format::agent_status_class(summary),
             turn: agent_map::current_turn(summary),
-            turn_time: entry.turn_start().map(|start| start.elapsed(now)),
+            time,
+            starting,
         }
     }
 }
@@ -266,7 +279,7 @@ pub fn row_views(
             };
             match row.kind {
                 RowKind::Agent => {
-                    let time = duration(agent.turn_time);
+                    let time = duration(agent.time);
                     let tokens = agent_map::total_tokens(in_turn.iter().copied())
                         .map(format::tokens)
                         .unwrap_or_default();
@@ -274,11 +287,12 @@ pub fn row_views(
                         status: Some(agent.status_class.clone()),
                         title: agent.title.to_owned(),
                         tags: vec![THIS_AGENT.to_owned()],
-                        second: Some(SecondLine::Plain(agent_line(
-                            agent.status,
-                            agent.turn,
-                            running,
-                        ))),
+                        second: Some(SecondLine::Plain(
+                            agent
+                                .starting
+                                .clone()
+                                .unwrap_or_else(|| agent_line(agent.status, agent.turn, running)),
+                        )),
                         numbers: row_numbers(None, &time, &tokens),
                         time,
                         tokens,
@@ -331,9 +345,11 @@ pub fn row_views(
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::SubagentToolCall;
+    use cockpit_protocol::{AgentId, SubagentToolCall};
 
     use super::*;
+    use crate::state::agent_map::MapView;
+    use crate::state::fixtures::{acp_state, summary};
 
     /// A narrow dock shows a row's numbers under its name, with their units, as the columns'
     /// headers would name them.
@@ -346,6 +362,32 @@ mod tests {
         assert_eq!(row_numbers(Some(1), "", ""), "1 call");
         assert_eq!(row_numbers(None, "3 min", "180k"), "3 min · 180k tokens");
         assert_eq!(row_numbers(None, "", ""), "");
+    }
+
+    #[test]
+    fn the_agents_row_names_a_program_that_starts() {
+        let mut starting = summary(1, AgentStatus::Working);
+        starting.starting_since = Some(Timestamp::from_unix_millis(1_000));
+        starting.turn_started_at = Some(Timestamp::from_unix_millis(9_000));
+        let mut state = acp_state("opencode acp", vec![starting]);
+        let agent = AgentId::new(1);
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(13);
+        let shown = |state: &AppState| {
+            let facts = AgentFacts::of(state, &state.agents[&agent], now);
+            let view = MapView::new(agent);
+            let rows = agent_map::outline(&[], facts.turn, &view);
+            let row = row_views(&rows, &[], &facts, &BTreeMap::new(), now).remove(0);
+            (row.second, row.time)
+        };
+        let plain = |words: &str| Some(SecondLine::Plain(words.to_owned()));
+
+        let named = (plain("Starting opencode"), "12 s".to_owned());
+        assert_eq!(shown(&state), named, "not the time of the turn that waits");
+        let entry = state.agents.get_mut(&agent).unwrap();
+        entry.summary.starting_since = None;
+        let (second, time) = shown(&state);
+        assert_ne!(second, plain("Starting opencode"));
+        assert_eq!(time, "4 s");
     }
 
     fn subagent(item: u32, status: SubagentStatus) -> Subagent {

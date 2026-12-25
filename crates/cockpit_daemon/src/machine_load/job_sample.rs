@@ -224,6 +224,8 @@ fn agent_sample(earlier: Option<&AgentFigures>, now: &AgentFigures, since: Since
             .total_cmp(&left.cpu.get())
             .then(right.memory_bytes.cmp(&left.memory_bytes))
     });
+    // An npm `claude` and its `cmd.exe` count as one process, as their figures do.
+    let processes = heavy.len() + claude.processes.min(1);
     heavy.truncate(MAX_HEAVIEST);
     AgentSample {
         agent: now.agent,
@@ -233,7 +235,7 @@ fn agent_sample(earlier: Option<&AgentFigures>, now: &AgentFigures, since: Since
             .iter()
             .map(|process| process.memory_bytes)
             .sum(),
-        processes: u32::try_from(now.processes.len()).unwrap_or(u32::MAX),
+        processes: u32::try_from(processes).unwrap_or(u32::MAX),
         heaviest: heavy,
         harness: claude.load(now.root, since),
     }
@@ -460,8 +462,10 @@ mod tests {
 
         let sample = pair(vec![before], vec![after]);
 
+        let agent = sample.agents.first().unwrap();
+        assert_eq!(agent.processes, 2, "claude and the build");
         assert_eq!(
-            sample.agents.first().unwrap().harness,
+            agent.harness,
             Some(HarnessLoad {
                 cpu: Cores::new(2.0),
                 memory_bytes: 2_000_000,

@@ -22,10 +22,11 @@ use crate::harness::codex::launch::CodexServer;
 use crate::harness::codex::thread_files::{
     self, Before, PlacedThread, Rollout, Shown, Staged, ThreadFileError,
 };
+use crate::process::START_TIMEOUT;
 use crate::session_copy::{self, COPY_TIME, CopyCount, CopyTicket, Source};
 
-/// How long Codex has to start, and to answer each request: opening a thread starts the MCP servers
-/// of its folder.
+/// How long Codex has to answer each request: opening a thread starts the MCP servers of its
+/// folder. An archive has this for Codex's start too.
 const WORK_TIME: Duration = Duration::from_secs(90);
 /// How long Codex has to archive what a copy leaves behind, once the copy ended.
 pub(crate) const CLEAN_UP_TIME: Duration = Duration::from_secs(15);
@@ -106,7 +107,9 @@ impl ProfileThreads {
         folder: &Path,
         name: &str,
     ) -> Result<SessionId, HelperError> {
-        let mut codex = self.codex(Instant::now() + WORK_TIME).await?;
+        let mut codex = self
+            .codex(Instant::now() + START_TIMEOUT + WORK_TIME)
+            .await?;
         let forked = codex.fork(thread, folder, name).await;
         codex.helper.end().await;
         forked
@@ -341,11 +344,8 @@ impl ProfileThreads {
 
     /// Starts a Codex for the work that ends at `deadline`.
     async fn codex(&self, deadline: Instant) -> Result<TimedCodex, HelperError> {
-        let start = async {
-            helper::make_home(&self.server).await?;
-            Helper::start(&self.server, self.start_in.as_deref()).await
-        };
-        let helper = helper::in_time(until(deadline, WORK_TIME), start).await?;
+        let limit = until(deadline, START_TIMEOUT);
+        let helper = Helper::start_within(limit, &self.server, self.start_in.as_deref()).await?;
         Ok(TimedCodex { helper, deadline })
     }
 }
@@ -487,25 +487,46 @@ mod tests {
         PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\findstr.exe")
     }
 
-    #[tokio::test]
-    async fn a_codex_that_never_answers_holds_no_copy() {
-        let temp = tempfile::tempdir().unwrap();
-        let [home, from] = ["home", "from"].map(|name| temp.path().join(name));
-        let records = temp.path().join("records");
-        std::fs::create_dir(&records).unwrap();
-        let threads = ProfileThreads {
+    /// The threads of a profile in `folder/home`, whose Codex never answers.
+    fn silent_threads(folder: &Path) -> ProfileThreads {
+        ProfileThreads {
             profile: ProfileId::new(1),
             server: CodexServer {
-                program: silent_program(temp.path()),
+                program: silent_program(folder),
                 env: CodexEnv {
-                    home: home.clone(),
+                    home: folder.join("home"),
                     credentials: FromEnvironment::Remove,
                 },
             },
             start_in: None,
             copies: Arc::default(),
-            records: records.clone(),
-        };
+            records: folder.join("records"),
+        }
+    }
+
+    /// The clock is paused: it moves on once nothing but a timer is left to wait for. On Windows,
+    /// a read of the program's output holds it.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_fork_leaves_codex_the_time_to_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let threads = silent_threads(temp.path());
+        let asked = Instant::now();
+
+        let thread = SessionId::new(THREAD.to_owned());
+        let forked = threads.fork(&thread, temp.path(), "Cart (fork)").await;
+
+        assert!(matches!(forked, Err(HelperError::NotStarted)), "{forked:?}");
+        assert!(asked.elapsed() >= START_TIMEOUT, "{:?}", asked.elapsed());
+    }
+
+    #[tokio::test]
+    async fn a_codex_that_never_answers_holds_no_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let threads = silent_threads(temp.path());
+        let from = temp.path().join("from");
+        let (home, records) = (threads.server.env.home.clone(), threads.records.clone());
+        std::fs::create_dir(&records).unwrap();
         let name = format!("rollout-2026-01-02T03-04-05-{THREAD}.jsonl");
         let folder = from.join("sessions/2026/01/02");
         std::fs::create_dir_all(&folder).unwrap();
@@ -530,7 +551,7 @@ mod tests {
 
         let refused = taken.expect("it waits for ever").err().unwrap();
         assert!(
-            matches!(refused, ThreadError::Codex(HelperError::TimedOut)),
+            matches!(refused, ThreadError::Codex(HelperError::NotStarted)),
             "{refused:?}"
         );
         let day = home.join("sessions/2026/01/02");

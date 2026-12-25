@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
-use cockpit_protocol::MCP_SERVER_NAME;
+use cockpit_protocol::{BackgroundTaskId, MCP_SERVER_NAME};
 use codex_protocol::{
     Answer, ApprovalDecision, ClientInfo, ClientMessage, ClientRequest, CollabTool,
     InitializeAnswer, InitializeParams, ItemEvent, McpServerListParams, McpStartup,
@@ -36,8 +36,8 @@ const PAST_NOT_READ: &str = "Codex did not give the conversation so far";
 const NOT_CLEARED: &str = "Codex did not start a new conversation";
 /// How many turns the daemon asks for at once.
 const TURNS_PER_PAGE: u32 = 20;
-/// How long the opening waits for the turns from before the agent. The hub gives up on it after a
-/// minute.
+/// How long the opening waits for the turns from before the agent. The hub gives up on the whole
+/// opening after three minutes.
 const PAST_TIME: Duration = Duration::from_secs(30);
 /// How long a prompt that starts with `/` waits for the skills.
 const SKILLS_TIME: Duration = Duration::from_secs(30);
@@ -50,6 +50,7 @@ const LEFT_THREAD: &str = "The user left this conversation";
 const NO_SECRETS: &str = "Yetack does not pass secrets";
 /// What Codex says to a stop that comes as the turn ends. Its code is that of any refusal.
 const NO_ACTIVE_TURN: &str = "no active turn";
+const NO_SUCH_SUBAGENT: &str = "Codex has no such subagent";
 
 #[derive(Debug)]
 enum Phase {
@@ -78,6 +79,18 @@ enum Turn {
     },
 }
 
+/// The turn of a subagent's thread.
+#[derive(Debug, PartialEq, Eq)]
+enum SubagentTurn {
+    /// The thread is new, and Codex has not named its turn yet.
+    Awaited {
+        /// Stop the turn once it has a name.
+        interrupt: bool,
+    },
+    Running(TurnId),
+    Ended,
+}
+
 /// What one of the daemon's requests to Codex is for.
 #[derive(Debug)]
 enum Purpose {
@@ -100,6 +113,7 @@ enum Purpose {
     Clear(NextTurn),
     /// Stops the turn. The hub waits for the answer.
     Interrupt(TurnId),
+    StopSubagent,
     McpServers(McpListing),
     ReloadMcpServers,
     ReloadSkills,
@@ -183,8 +197,8 @@ pub(crate) struct Wire {
     model: Option<String>,
     /// The thread's name, as far as the daemon knows.
     thread_name: Option<String>,
-    /// The subagents' threads, each with the turn that runs there.
-    subagents: HashMap<ThreadId, Option<TurnId>>,
+    /// The subagents' threads.
+    subagents: HashMap<ThreadId, SubagentTurn>,
     /// The threads a `/clear` left. The reader hears nothing more of them.
     left: HashSet<ThreadId>,
     /// The word for the effort in force, `None` when the daemon does not know it.
@@ -259,6 +273,7 @@ impl Wire {
                 Requested::Waits(RequestId::new(OPEN_ID.to_owned()))
             }
             HarnessRequest::Interrupt => self.stop(out).map_or_else(done, Requested::Waits),
+            HarnessRequest::StopTask(task) => self.stop_subagent(&task, out),
             HarnessRequest::SetMode(mode) => match Permissions::of(mode) {
                 Some(permissions) => {
                     self.next.permissions = Some(permissions);
@@ -292,7 +307,6 @@ impl Wire {
             | HarnessRequest::McpSignIn { .. }
             | HarnessRequest::McpSignInCallback { .. }
             | HarnessRequest::SetOption(_)
-            | HarnessRequest::StopTask(_)
             | HarnessRequest::ReloadPlugins => refused(NOT_FOR_CODEX),
         }
     }
@@ -533,10 +547,14 @@ impl Wire {
                 self.send_held(out);
             }
             Notification::TurnStarted { thread, turn } => {
-                self.subagents.insert(thread.clone(), Some(turn.id.clone()));
+                let running = SubagentTurn::Running(turn.id.clone());
+                let before = self.subagents.insert(thread.clone(), running);
+                if before == Some(SubagentTurn::Awaited { interrupt: true }) {
+                    self.interrupt_in(thread.clone(), turn.id.clone(), Purpose::Quiet, out);
+                }
             }
             Notification::TurnCompleted { thread, .. } => {
-                self.subagents.insert(thread.clone(), None);
+                self.subagents.insert(thread.clone(), SubagentTurn::Ended);
             }
             Notification::ItemCompleted(event) => {
                 if let ThreadItem::UserMessage(message) = &event.item
@@ -546,7 +564,9 @@ impl Wire {
                         .retain(|steered| message.tag.as_ref() != Some(&steered.tag));
                 }
                 for thread in spawned(event) {
-                    self.subagents.entry(thread.clone()).or_default();
+                    self.subagents
+                        .entry(thread.clone())
+                        .or_insert(SubagentTurn::Awaited { interrupt: false });
                 }
             }
             _ => {}
@@ -674,6 +694,16 @@ impl Wire {
             Purpose::Interrupt(turn) => Received::Answer {
                 id: request_id(number),
                 result: result.or_else(|error| self.stop_refused(&turn, error)),
+            },
+            Purpose::StopSubagent => Received::Answer {
+                id: request_id(number),
+                result: result.or_else(|error| {
+                    if error.contains(NO_ACTIVE_TURN) {
+                        Ok(Value::Null)
+                    } else {
+                        Err(error)
+                    }
+                }),
             },
             Purpose::McpServers(listing) => self.mcp_servers_read(number, listing, result, out),
             Purpose::ReloadMcpServers => {
@@ -859,6 +889,24 @@ impl Wire {
         Received::Message(CodexMessage::Skills(list).into())
     }
 
+    /// A subagent is its thread, whose turn stops. One whose turn ended has nothing to stop.
+    fn stop_subagent(&mut self, task: &BackgroundTaskId, out: &mut Vec<Outgoing>) -> Requested {
+        let thread = ThreadId::new(task.as_str().to_owned());
+        match self.subagents.get_mut(&thread) {
+            Some(SubagentTurn::Running(turn)) => {
+                let turn = turn.clone();
+                let number = self.interrupt_in(thread, turn, Purpose::StopSubagent, out);
+                Requested::Waits(request_id(number))
+            }
+            Some(SubagentTurn::Awaited { interrupt }) => {
+                *interrupt = true;
+                Requested::Answered(Ok(Value::Null))
+            }
+            Some(SubagentTurn::Ended) => Requested::Answered(Ok(Value::Null)),
+            None => Requested::Answered(Err(NO_SUCH_SUBAGENT.to_owned())),
+        }
+    }
+
     /// A refused stop is done all the same when `turn` ended by itself.
     fn stop_refused(&self, turn: &TurnId, error: String) -> Result<Value, String> {
         let runs = matches!(&self.turn, Turn::Running { id, .. } if id == turn);
@@ -994,7 +1042,11 @@ impl Wire {
     fn cleared(&mut self, answer: ThreadAnswer, out: &mut Vec<Outgoing>) -> Received {
         let started = self.clearing_ended();
         for (thread, turn) in std::mem::take(&mut self.subagents) {
-            self.leave(thread, turn, out);
+            let running = match turn {
+                SubagentTurn::Running(turn) => Some(turn),
+                SubagentTurn::Awaited { .. } | SubagentTurn::Ended => None,
+            };
+            self.leave(thread, running, out);
         }
         if let Phase::Open(thread) = &self.phase {
             self.leave(thread.clone(), started, out);
@@ -1938,6 +1990,32 @@ mod tests {
             talk.written(),
             ["thread/start gpt-example on-request clear"]
         );
+    }
+
+    #[test]
+    fn a_subagent_stopped_before_its_turn_has_a_name_stops_once_it_has() {
+        let mut talk = Talk::open();
+        let stop = |talk: &mut Talk| {
+            let task = BackgroundTaskId::new("child-1".to_owned());
+            talk.request(HarnessRequest::StopTask(task))
+        };
+        let refused = |requested| matches!(requested, Requested::Answered(Err(_)));
+        assert!(refused(stop(&mut talk)), "no such subagent");
+        talk.spawns("child-1");
+
+        assert!(matches!(stop(&mut talk), Requested::Answered(Ok(_))));
+        assert!(talk.written().is_empty());
+        talk.turn_in("child-1", "turn/started", "turn-of-child");
+        assert_eq!(talk.written(), ["turn/interrupt child-1 turn-of-child"]);
+
+        // It ended: a stop too late is not one of its next turn.
+        talk.turn_in("child-1", "turn/completed", "turn-of-child");
+        assert!(matches!(stop(&mut talk), Requested::Answered(Ok(_))));
+        talk.turn_in("child-1", "turn/started", "next-turn");
+        assert!(talk.written().is_empty());
+
+        assert!(matches!(stop(&mut talk), Requested::Waits(_)));
+        assert_eq!(talk.written(), ["turn/interrupt child-1 next-turn"]);
     }
 
     /// The old thread's subagents, and a turn Codex started there as the new thread opened.

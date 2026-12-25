@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::Prefs;
 use cockpit_app::sample::terminals::{Answered, SampleTerminals};
 use cockpit_app::sample::{self, SampleAgent, agent_changes};
 use cockpit_app::state::machine_load::LoadView;
@@ -24,17 +25,16 @@ use crate::dictation::{Dictation, DictationSettings, Phase};
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
 use crate::new_agent::FormScreen;
-use crate::phone_state::{KeyState, PhoneState, Screen};
+use crate::phone_state::{KeyState, MAX_SCREENS, PhoneState, Screen};
 use crate::platform::Platform;
 use crate::saved_agent::SavedAgent;
 use crate::server::{ConfirmedKey, Server};
 use crate::server_link::{Command, Listener, ServerLink};
 use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
-use crate::storage::Storage;
+use crate::storage::{SavedUnsent, Storage};
 use crate::terminal_feed::{Output, TerminalFeed};
-use crate::unsent::{self, Unsent};
-use crate::{demo, demo_close, demo_move, demo_new_agent};
+use crate::{demo, demo_close, demo_move, demo_new_agent, saved_form, unsent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
 const THIS_DEVICE: &str = "this phone";
@@ -64,7 +64,9 @@ pub struct Phone {
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
     /// The messages not sent yet, as the file has them.
-    kept_unsent: CopyValue<Vec<Unsent>>,
+    kept_unsent: CopyValue<SavedUnsent>,
+    /// The preferences, as the file has them, or as the app started without one.
+    kept_prefs: CopyValue<Prefs>,
     link: Coroutine<ToLinks>,
     /// A signal of its own: each word heard changes it alone.
     pub dictation: Signal<Dictation>,
@@ -175,6 +177,23 @@ impl Phone {
         }
     }
 
+    /// Opens the chat of the agent a banner names, once every screen is left as back leaves it: a
+    /// form keeps its message.
+    pub fn open_from_banner(&self, agent: AgentId) {
+        // A menu and an image each take one more.
+        for _ in 0..MAX_SCREENS + 2 {
+            let is_home = {
+                let phone = self.phone.peek();
+                phone.screens.is_empty() && !phone.is_covered()
+            };
+            if is_home {
+                break;
+            }
+            self.back();
+        }
+        self.update(|state, phone| phone.open_agent(state, agent));
+    }
+
     /// Adds the server the form names, and connects to it.
     pub fn add_server(&self) {
         let storage = self.storage.read();
@@ -239,6 +258,7 @@ impl Phone {
             self.keep_dictation();
         }
         self.keep_unsent();
+        self.keep_prefs();
     }
 
     pub fn save_dictation(&self, settings: &DictationSettings) {
@@ -266,13 +286,36 @@ impl Phone {
         let Some(storage) = storage.as_ref() else {
             return;
         };
-        let messages = unsent::collect(&self.drafts.peek(), &self.phone.peek().servers);
+        let unsent = {
+            let (drafts, phone) = (self.drafts.peek(), self.phone.peek());
+            SavedUnsent {
+                messages: unsent::collect(&drafts, &phone.servers),
+                new_agent: saved_form::collect(&self.state.peek(), &drafts, &phone.servers),
+            }
+        };
         let mut kept = self.kept_unsent;
-        if *kept.peek() == messages {
+        if *kept.peek() == unsent {
             return;
         }
-        match storage.save_unsent(messages.clone()) {
-            Ok(()) => kept.set(messages),
+        match storage.save_unsent(&unsent) {
+            Ok(()) => kept.set(unsent),
+            Err(error) => tracing::warn!("{}", state::error_chain(&error)),
+        }
+    }
+
+    /// Saves the preferences, when they changed since the last time.
+    fn keep_prefs(&self) {
+        let storage = self.storage.peek();
+        let Some(storage) = storage.as_ref() else {
+            return;
+        };
+        let prefs = self.state.peek().prefs.clone();
+        let mut kept = self.kept_prefs;
+        if *kept.peek() == prefs {
+            return;
+        }
+        match storage.save_prefs(&prefs) {
+            Ok(()) => kept.set(prefs),
             Err(error) => tracing::warn!("{}", state::error_chain(&error)),
         }
     }
@@ -310,8 +353,15 @@ pub fn use_phone(startup: Startup) -> Phone {
         kept.unwrap_or_default()
     });
     let kept_unsent = use_hook(|| CopyValue::new(kept.clone()));
-    let drafts = use_signal(|| unsent::restore(kept, &initial_phone.servers));
-    let state = use_signal(move || initial);
+    let kept_prefs = use_hook(|| CopyValue::new(initial.prefs.clone()));
+    let (state, drafts) = use_hook(|| {
+        let mut state = initial;
+        let mut drafts = unsent::restore(kept.messages, &initial_phone.servers);
+        if let Some(form) = kept.new_agent {
+            saved_form::restore(form, &mut state, &mut drafts, &initial_phone.servers);
+        }
+        (Signal::new(state), Signal::new(drafts))
+    });
     let phone = use_signal(move || initial_phone);
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
@@ -347,12 +397,14 @@ pub fn use_phone(startup: Startup) -> Phone {
         feed: provided_feed,
         storage: stored,
         kept_unsent,
+        kept_prefs,
         link,
         dictation,
         speech,
         is_in_front,
     });
     use_unsent_kept(provided);
+    use_prefs_kept(provided);
     use_page_kept(provided);
     use_started_shown(provided);
     use_moved_shown(provided);
@@ -406,20 +458,43 @@ fn use_git_shown(phone: Phone) {
     });
 }
 
-/// How long the typing pauses before the message is saved.
+/// How long the typing, or the changes of the preferences, pause before the app saves.
 const KEPT_AFTER: Duration = Duration::from_secs(1);
 
 /// Keeps the messages not sent yet, for an app that ends without a word.
 fn use_unsent_kept(phone: Phone) {
+    let form = use_memo(move || saved_form::choices(&phone.state.read()));
+    use_kept(
+        move || {
+            phone.drafts.read();
+            form.read();
+        },
+        move || phone.keep_unsent(),
+    );
+}
+
+/// Keeps the preferences, for an app that ends without a word.
+fn use_prefs_kept(phone: Phone) {
+    let prefs = use_memo(move || phone.state.read().prefs.clone());
+    use_kept(
+        move || {
+            prefs.read();
+        },
+        move || phone.keep_prefs(),
+    );
+}
+
+/// Runs `keep` once what `follow` reads stays the same for `KEPT_AFTER`.
+fn use_kept(follow: impl Fn() + 'static, keep: impl Fn() + Copy + 'static) {
     let mut change = use_hook(|| CopyValue::new(0_u32));
     use_effect(move || {
-        phone.drafts.read();
+        follow();
         let this = change.peek().wrapping_add(1);
         change.set(this);
         spawn(async move {
             tokio::time::sleep(KEPT_AFTER).await;
             if *change.peek() == this {
-                phone.keep_unsent();
+                keep();
             }
         });
     });
@@ -898,7 +973,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use cockpit_app::state::{Loadable, actions};
-    use cockpit_protocol::{AgentDetails, TranscriptItem};
+    use cockpit_protocol::{AgentDetails, PermissionMode, TranscriptItem};
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
@@ -1013,6 +1088,70 @@ mod tests {
         type_text(&dom, phone, "");
         dom.in_scope(ScopeId::APP, || phone.behind());
         assert!(!holds("tide"), "a message sent or emptied is not kept");
+    }
+
+    #[tokio::test]
+    async fn a_new_agents_message_is_there_when_the_app_starts_again_until_it_is_cancelled() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("unsent.json");
+        let holds = |text: &str| {
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            kept.contains(text)
+        };
+        let open = |dom: &VirtualDom, phone: Phone| {
+            dom.in_scope(ScopeId::APP, || {
+                phone.update_form(|own, state, drafts| own.open_new_agent(state, drafts));
+            });
+        };
+
+        let (mut dom, phone) = live(temp.path());
+        open(&dom, phone);
+        dom.in_scope(ScopeId::APP, || {
+            let mut drafts = phone.drafts;
+            drafts.write().new_agent.prompt.text = "Fix the tides".to_owned();
+        });
+        run_until(&mut dom, || holds("Fix the tides")).await;
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, _| {
+                actions::with_new_agent_form(state, |form| form.mode = Some(PermissionMode::Plan));
+            });
+        });
+        run_until(&mut dom, || holds("plan")).await;
+        drop(dom);
+
+        let (mut dom, phone) = live(temp.path());
+        open(&dom, phone);
+        let message = phone.drafts.peek().new_agent.prompt.text.clone();
+        let mode = phone.state.peek().ui.pages.new_agent().unwrap().mode;
+        assert_eq!(message, "Fix the tides");
+        assert_eq!(mode, Some(PermissionMode::Plan));
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, own| own.cancel_new_agent(state));
+        });
+        run_until(&mut dom, || !holds("tides")).await;
+    }
+
+    #[tokio::test]
+    async fn a_change_of_the_preferences_is_saved_soon_and_as_the_app_goes_behind() {
+        let temp = tempfile::tempdir().unwrap();
+        let saved = || {
+            let storage = Storage::open(temp.path().to_owned()).unwrap();
+            storage.prefs().unwrap().map(|prefs| prefs.file_view.wrap)
+        };
+        let (mut dom, phone) = live(temp.path());
+        let toggle = |dom: &VirtualDom| {
+            dom.in_scope(ScopeId::APP, || {
+                phone.update(|state, _| actions::toggle_wrap(state));
+            });
+        };
+
+        toggle(&dom);
+        run_until(&mut dom, || saved() == Some(false)).await;
+        toggle(&dom);
+        dom.in_scope(ScopeId::APP, || phone.behind());
+
+        assert_eq!(saved(), Some(true), "saved at once as the app goes behind");
     }
 
     #[tokio::test]

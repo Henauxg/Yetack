@@ -26,9 +26,9 @@ use cockpit_protocol::{
     Notes, PastSession, PermissionMode, PlaceParams, PlanUsage, ProfileAddParams, ProfileId,
     ProfileParams, ProfileState, Prompt, PromptDelivery, PromptParams, QuestionAnswer,
     RenameParams, Request, ResponseBody, SessionId, SessionResumeParams, SessionUse,
-    SessionsOlderParams, SetEffortParams, SetModeParams, SignIn, StartParams, SubagentStatus,
-    TaskStatus, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction, TransferFile,
-    TransferId, TransferParams, TransferPart, TurnOutcome, UsageWindow,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SignIn, StartParams, StopTaskParams,
+    SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction,
+    TransferFile, TransferId, TransferParams, TransferPart, TurnOutcome, UsageWindow,
 };
 use serde_json::{Value, json};
 
@@ -681,6 +681,43 @@ async fn a_subagent_waits_for_its_answer_between_the_agents_turns() {
         .await;
     let statuses: Vec<ToolCallStatus> = codex.calls().iter().map(|call| call.status).collect();
     assert_eq!(statuses, [ToolCallStatus::Done, ToolCallStatus::Done]);
+}
+
+/// The agent's own turn has ended: its Stop is the subagent's, and so is the one in the agent map.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_that_waits_between_two_turns_stops() {
+    for from_the_map in [false, true] {
+        let mut codex = Daemon::agent("delegate the cleanup").await;
+        codex.until_turns(1).await;
+        codex
+            .until("the subagent asks", |codex| {
+                let subagents = codex.details.subagents.iter();
+                subagents
+                    .map(|subagent| subagent.status)
+                    .eq([SubagentStatus::NeedsYou])
+            })
+            .await;
+        let agent = codex.agent;
+        let stop = if from_the_map {
+            let task = codex.details.subagents[0].task.clone().unwrap();
+            Request::AgentStopTask(StopTaskParams { agent, task })
+        } else {
+            Request::AgentInterrupt(AgentParams { agent })
+        };
+
+        codex.ask(stop).await.unwrap();
+        codex
+            .until("the subagent stopped", |codex| {
+                codex.details.subagents[0].status == SubagentStatus::Stopped
+                    && codex.status() == Some(AgentStatus::Idle)
+            })
+            .await;
+        assert_eq!(codex.summary().activity, None, "nothing waits any more");
+
+        codex.prompt("Go on", PromptDelivery::Queue).await;
+        codex.until_turns(2).await;
+        assert_eq!(codex.said().last().unwrap(), "Echo: Go on");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -12,6 +12,8 @@
 //! - `plan`: a task list of two steps, then answers.
 //! - `subagent <task>`: starts a subagent and ends its turn, then the subagent runs a command and
 //!   answers its task, as opencode tells it. A client that did not ask to hear of it hears nothing.
+//! - `delegate <task>`: the same, but the subagent asks for permission to run its command, and works
+//!   until its session is closed.
 //! - `tokens`: says how full its context is and what the session cost, then answers.
 //! - `slow`: starts a command and waits until it is stopped. `stubborn` then fails instead of
 //!   saying that it was stopped.
@@ -122,6 +124,8 @@ struct Fake {
     forms: bool,
     /// Whether it reads what opencode tells of subagents.
     subagents: bool,
+    /// The task of the subagent that works until its session is closed.
+    delegated: String,
     turn: Option<Turn>,
     last_request: i64,
     last_call: u32,
@@ -184,6 +188,7 @@ fn run() -> io::Result<()> {
         web: None,
         forms: false,
         subagents: false,
+        delegated: String::new(),
         turn: None,
         last_request: 0,
         last_call: 0,
@@ -344,6 +349,13 @@ impl Fake {
             "session/fork" => self.fork(&asked, text_of(params, "/cwd")),
             "session/list" if self.past => {
                 list_sessions(text_of(params, "/cursor"), self.same_page)
+            }
+            "session/close" if asked == self.subagent() => {
+                write(json!({"method": "$/cancel_request",
+                    "params": {"requestId": self.last_request}}))?;
+                let task = std::mem::take(&mut self.delegated);
+                self.tell_subagent(&task, &json!({"type": "status", "status": "interrupted"}))?;
+                Ok(json!({}))
             }
             "session/set_title" if self.age == Age::Current => {
                 Ok(json!({"title": text_of(params, "/title")}))
@@ -624,6 +636,7 @@ impl Fake {
                 self.say("Planned.")?;
             }
             "subagent" => return self.run_subagent(rest),
+            "delegate" => return self.delegate(rest),
             "tokens" => {
                 self.update(
                     &json!({"sessionUpdate": "usage_update", "used": 5000, "size": 20000,
@@ -703,7 +716,7 @@ impl Fake {
         self.end(&json!({"stopReason": "end_turn"}))
     }
 
-    fn run_subagent(&mut self, task: &str) -> io::Result<()> {
+    fn start_subagent(&mut self, task: &str) -> io::Result<()> {
         self.last_call += 1;
         self.update(
             &json!({"sessionUpdate": "tool_call", "toolCallId": self.call(), "name": "subagent",
@@ -718,7 +731,29 @@ impl Fake {
         self.end_command("completed", "It works in the background.")?;
         self.tell_subagent(task, &json!({"type": "status", "status": "running"}))?;
         self.say("Started.")?;
-        self.end(&json!({"stopReason": "end_turn"}))?;
+        self.end(&json!({"stopReason": "end_turn"}))
+    }
+
+    fn delegate(&mut self, task: &str) -> io::Result<()> {
+        task.clone_into(&mut self.delegated);
+        self.start_subagent(task)?;
+        let subagent = self.subagent();
+        let call = format!("{subagent}:call-1");
+        let meta = json!({"opencode/child-session":
+            {"id": subagent, "parentID": self.session, "title": task}});
+        let params = json!({"sessionId": self.session, "options": once_or_not(),
+            "toolCall": {"toolCallId": call, "title": format!("{task}: cargo test"),
+                "kind": "execute", "status": "pending", "rawInput": {"command": "cargo test"},
+                "_meta": meta}});
+        self.last_request += 1;
+        write(
+            json!({"id": self.last_request, "method": "session/request_permission",
+            "params": params}),
+        )
+    }
+
+    fn run_subagent(&mut self, task: &str) -> io::Result<()> {
+        self.start_subagent(task)?;
         for update in [
             json!({"sessionUpdate": "tool_call", "toolCallId": "sub:call-1", "kind": "execute",
                 "title": format!("{task}: cargo test"), "status": "completed",
@@ -730,12 +765,17 @@ impl Fake {
         self.tell_subagent(task, &json!({"type": "status", "status": "completed"}))
     }
 
+    /// The session of its one subagent.
+    fn subagent(&self) -> String {
+        format!("{}-sub", self.session)
+    }
+
     fn tell_subagent(&self, task: &str, event: &Value) -> io::Result<()> {
         if !self.subagents {
             return Ok(());
         }
         let mut params = json!({"rootSessionId": self.session, "parentSessionId": self.session,
-            "childSessionId": format!("{}-sub", self.session), "depth": 1, "title": task});
+            "childSessionId": self.subagent(), "depth": 1, "title": task});
         if let (Value::Object(params), Value::Object(event)) = (&mut params, event) {
             params.extend(event.clone());
         }

@@ -7,6 +7,7 @@ use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::render::{DiffRow, Language};
+use cockpit_app::state::agent_activity::WorkLine;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::{RequestAnswer, RequestDetail};
 use cockpit_app::state::chat_rows::{self, CardLeaves, Row, TopItems};
@@ -39,8 +40,8 @@ pub struct ChatView {
     pub place: String,
     pub history: HistoryLine,
     pub steps: Vec<Step>,
-    /// A turn runs: the working line ends the chat.
-    pub working: bool,
+    /// A turn runs, or the agent's program starts: the line that says so ends the chat.
+    pub work_line: Option<WorkLine>,
     /// How many new entries came while the chat is scrolled up, a run counting once. `None` at
     /// its end.
     pub new: Option<usize>,
@@ -76,14 +77,6 @@ pub fn source(state: &AppState, agent: AgentId, now: SystemTime) -> Option<ChatS
         answers_refused: entry.answers_refused.clone(),
         day: format::local_day(now).to_string(),
     })
-}
-
-/// "Working, 3 min 12 s" while `agent`'s turn runs.
-pub fn working_words(state: &AppState, agent: AgentId, now: SystemTime) -> String {
-    match state.agents.get(&agent).and_then(AgentEntry::turn_start) {
-        Some(start) => format!("Working, {}", format::duration(start.elapsed(now))),
-        None => "Working".to_owned(),
-    }
 }
 
 /// What the top of the chat says of the messages before the first one it holds.
@@ -349,8 +342,11 @@ pub fn view(
         })
         .collect();
     let mut steps = linked(steps);
+    let work_line = WorkLine::of(state, entry);
     // The steps' line goes down to the working line's spinner.
-    if working && let Some(step) = steps.last_mut() {
+    if work_line.is_some()
+        && let Some(step) = steps.last_mut()
+    {
         step.linked_below = is_step(step);
     }
     Some(ChatView {
@@ -360,7 +356,7 @@ pub fn view(
         place: format!("{machine} · {folder}"),
         history: history_line(entry.transcript.history()),
         steps,
-        working,
+        work_line,
         new: state
             .ui
             .chat_scrolled_up
@@ -713,8 +709,8 @@ mod tests {
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
     use cockpit_protocol::{
-        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, TokenUsage,
-        TurnEnd,
+        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, Timestamp,
+        TokenUsage, TurnEnd,
     };
 
     use super::*;
@@ -805,7 +801,7 @@ mod tests {
             "a message links to nothing"
         );
         assert_eq!(shown.history, HistoryLine::Older);
-        assert!(!shown.working);
+        assert_eq!(shown.work_line, None);
     }
 
     #[test]
@@ -873,12 +869,34 @@ mod tests {
             shown.steps[0].shape,
             StepShape::Run { opens: true, .. }
         ));
-        assert!(shown.working);
+        assert!(shown.work_line.is_some());
         assert_eq!(
             links(&shown.steps),
             [true],
             "the line goes down to the working line"
         );
+    }
+
+    #[test]
+    fn a_chat_without_a_message_ends_with_the_line_of_the_program_that_starts() {
+        let since = Timestamp::from_unix_millis(1_000);
+        let mut starting = state(AgentStatus::Idle, Vec::new());
+        let entry = starting.agents.get_mut(&AgentId::new(AGENT)).unwrap();
+        entry.summary.starting_since = Some(since);
+
+        let shown = view(
+            &starting,
+            AgentId::new(AGENT),
+            SystemTime::now(),
+            &mut CountedEdits::new(),
+        )
+        .unwrap();
+
+        assert!(shown.steps.is_empty());
+        assert!(matches!(
+            shown.work_line,
+            Some(WorkLine::Starting { since: counted, .. }) if counted == since
+        ));
     }
 
     #[test]

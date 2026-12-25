@@ -9,6 +9,7 @@ mod agents;
 mod app;
 mod ask_sheet;
 mod attachments;
+mod banner;
 mod blocks;
 mod cards;
 mod chat_scroll;

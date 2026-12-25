@@ -430,6 +430,31 @@
   place-items: center;
 }
 
+/* A program that starts has its line fold, with the column's gap above it. The line's marker and its
+   link reach past its left edge. */
+.work-line {
+  --fold-gap: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+}
+
+.work-line > .step {
+  min-height: 0;
+}
+
+.work-line.start {
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.work-line.start.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.work-line.leaving > .step {
+  overflow-y: clip;
+}
+
 .step.working.linked-above::before {
   height: calc(var(--dot-top) - 6px);
 }

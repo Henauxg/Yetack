@@ -30,6 +30,7 @@ use crate::hub::input::{HubInput, Reply};
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors, state};
+use crate::process::START_TIMEOUT;
 use crate::session_copy::{
     self, COPY_TIME, CopyCount, CopyTicket, SessionPlace, SideFiles, Source,
 };
@@ -40,9 +41,12 @@ use crate::store::{AgentRecord, ResumeAs, TakenUp};
 /// How long a transfer waits for the app's next request before it ends.
 const LEASE: Duration = Duration::from_secs(120);
 /// How long an export that is all read waits. It is longer than the other machine may take to put
-/// the conversation in place, [`COPY_TIME`] whatever the program, and to start the agent: the agent
-/// must not go back to work here while it starts there.
-const ARRIVAL_LEASE: Duration = Duration::from_secs(300);
+/// the conversation in place, [`COPY_TIME`] whatever the program, and to start the agent,
+/// [`START_TIMEOUT`]: the agent must not go back to work here while it starts there. The rest is
+/// for its folder's check and the way there and back.
+const ARRIVAL_LEASE: Duration = COPY_TIME
+    .saturating_add(START_TIMEOUT)
+    .saturating_add(Duration::from_secs(120));
 /// The most exports and imports at once, each.
 const MAX_TRANSFERS: usize = 4;
 /// How long reading or writing a chunk may take.
@@ -1013,6 +1017,7 @@ mod tests {
     use tokio::time;
 
     use super::*;
+    use crate::hub::start::FOLDER_TIME;
     use crate::test_script::write_script;
 
     const SESSION: &str = "11111111-2222-3333-4444-555555555555";
@@ -1509,16 +1514,16 @@ done
         }
     }
 
-    /// Putting the conversation in place and starting Claude Code there may take longer than the
-    /// time an export waits for its next read.
+    /// The other machine may take all the time it has to put the conversation in place and to
+    /// start the agent's program.
     #[tokio::test]
     async fn an_export_that_is_all_read_waits_for_the_other_machine() {
         let temp = tempfile::tempdir().unwrap();
         let (mut here, mut there, agent) = two_machines(temp.path()).await;
         let Sides { export: from, .. } = arrived_whole(&mut here, &mut there, agent).await;
 
-        here.hub
-            .end_idle_transfers(Instant::now() + LEASE + Duration::from_secs(1));
+        let there_at_most = COPY_TIME + FOLDER_TIME + START_TIMEOUT;
+        here.hub.end_idle_transfers(Instant::now() + there_at_most);
         assert!(here.hub.agents[&agent].moving.is_some(), "it waits");
         let ended = here.ask(end(from, ExportOutcome::Arrived)).await;
 

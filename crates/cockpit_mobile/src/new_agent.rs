@@ -154,7 +154,8 @@ impl PhoneState {
     }
 }
 
-fn holds_text(drafts: &Drafts) -> bool {
+/// Whether the form holds a message or a name, which closing it would lose.
+pub fn holds_text(drafts: &Drafts) -> bool {
     let draft = &drafts.new_agent;
     !draft.prompt.text.trim().is_empty() || !draft.name.trim().is_empty()
 }

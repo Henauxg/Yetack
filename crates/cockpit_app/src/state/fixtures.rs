@@ -4,13 +4,15 @@ use std::path::PathBuf;
 
 use cockpit_client::{SessionUpdate, Welcome};
 use cockpit_protocol::{
-    AcpProgram, AgentId, AgentStatus, AgentSummary, BuildCommit, Capability, Catchup,
-    ClaudeCommandLine, CostUsd, CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind,
-    Mark, PermissionMode, Position, Profile, ProfileId, ReleaseVersion, SessionUse, SignInWait,
-    Timestamp,
+    AcpProgram, AgentDetails, AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval,
+    BackgroundTaskId, BuildCommit, Capability, Catchup, ClaudeCommandLine, CostUsd,
+    CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind, ItemBody, ItemId, Mark,
+    PendingId, PermissionMode, Position, Profile, ProfileId, ReleaseVersion, SessionUse,
+    SignInWait, Subagent, SubagentRun, SubagentStatus, Timestamp, TranscriptItem,
 };
+use serde_json::Value;
 
-use super::app_state::{AgentEntry, AppState, MachineState};
+use super::app_state::{AgentEntry, AppState, Loadable, MachineState};
 use super::update_offer::ProgramBuild;
 use crate::daemon_label::DaemonLabel;
 use crate::machine::MachineId;
@@ -47,6 +49,7 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
         repository: None,
         harness_version: None,
         fork_support: None,
+        starting_since: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -96,6 +99,7 @@ pub fn codex_state(summaries: Vec<AgentSummary>) -> AppState {
             Capability::McpServers,
             Capability::ReloadSkills,
             Capability::SlashCommands,
+            Capability::StopTask,
             Capability::CodeSignIn,
             Capability::ModelList,
         ],
@@ -104,7 +108,7 @@ pub fn codex_state(summaries: Vec<AgentSummary>) -> AppState {
 }
 
 /// As `codex_state`, on an older daemon, which has neither commands nor past sessions for Codex, and
-/// neither forks nor moves its agents.
+/// neither forks nor moves its agents, nor stops their subagents.
 pub fn codex_state_on_an_older_daemon(summaries: Vec<AgentSummary>) -> AppState {
     let mut state = codex_state(summaries);
     for harness in &mut the_machine_mut(&mut state).harnesses {
@@ -117,6 +121,7 @@ pub fn codex_state_on_an_older_daemon(summaries: Vec<AgentSummary>) -> AppState 
                     | Capability::PastSessions
                     | Capability::ReloadSkills
                     | Capability::SlashCommands
+                    | Capability::StopTask
             )
         });
     }
@@ -147,12 +152,67 @@ pub fn acp_state(command: &str, summaries: Vec<AgentSummary>) -> AppState {
             Capability::Fork,
             Capability::PastSessions,
             Capability::SlashCommands,
+            Capability::StopTask,
         ],
     }];
     machine.profiles = vec![Profile {
         program: Some(program),
         ..profile_of(HarnessKind::Acp, ProfileId::DEFAULT.get(), "Local")
     }];
+    state
+}
+
+/// The question whether a command may run, of the subagent whose call is `parent` or of the agent.
+pub fn approval_item(id: u32, parent: Option<u32>) -> TranscriptItem {
+    TranscriptItem {
+        id: ItemId::new(id),
+        parent: parent.map(ItemId::new),
+        body: ItemBody::Approval(Approval {
+            pending: PendingId::new(format!("ask-{id}")),
+            tool: "Shell".to_owned(),
+            summary: "cargo test".to_owned(),
+            input: Value::Null,
+            edit: None,
+            reason: None,
+            answer: AnswerState::Waiting,
+            tool_call: None,
+            allow_once: AllowOnce::default(),
+            always: Vec::new(),
+        }),
+    }
+}
+
+/// Agent 1, of opencode, between two turns: its one subagent waits for the user, and stops by
+/// `task`, if it can.
+pub fn acp_state_with_a_waiting_subagent(task: Option<&str>) -> AppState {
+    let waits = AgentSummary {
+        pending_count: 1,
+        ..summary(1, AgentStatus::NeedsYou)
+    };
+    let mut state = acp_state("opencode acp", vec![waits]);
+    let subagent = Subagent {
+        item: ItemId::new(1),
+        parent: None,
+        description: "Check the rates".to_owned(),
+        agent_type: None,
+        run: SubagentRun::Background,
+        status: SubagentStatus::NeedsYou,
+        started_at: Timestamp::from_unix_millis(1_000),
+        ended_at: None,
+        tokens: None,
+        tool_calls: 1,
+        last_tool: None,
+        error: None,
+        turn: 1,
+        task: task.map(|task| BackgroundTaskId::new(task.to_owned())),
+    };
+    if let Some(entry) = state.agents.get_mut(&AgentId::new(1)) {
+        entry.details = Loadable::Loaded(AgentDetails {
+            subagents: vec![subagent],
+            ..AgentDetails::default()
+        });
+        entry.transcript.append(approval_item(2, Some(1)));
+    }
     state
 }
 

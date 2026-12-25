@@ -158,6 +158,7 @@ fn summary() -> AgentSummary {
         repository: None,
         harness_version: Some(HarnessVersion::new("9.9.9".to_owned())),
         fork_support: Some(ForkSupport::Unsupported),
+        starting_since: Some(at(1_700_000_050_000)),
         next_scheduled_at: Some(at(1_700_010_060_000)),
         task: Some(TaskId::new(2)),
     }
@@ -195,6 +196,7 @@ fn idle_summary() -> AgentSummary {
         repository: None,
         harness_version: None,
         fork_support: None,
+        starting_since: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -4284,6 +4286,7 @@ fn an_agent_update_on_the_wire() {
                 "mark": "to_handle",
                 "harness_version": "9.9.9",
                 "fork_support": "unsupported",
+                "starting_since": 1_700_000_050_000_u64,
                 "next_scheduled_at": 1_700_010_060_000_u64,
                 "task": 2,
             },
@@ -4550,6 +4553,8 @@ fn a_summary_says_whether_its_program_forks_only_once_known() {
     assert_eq!(words::<ForkSupport>(), ["supported", "unsupported"]);
     assert_eq!(unknown.get("fork_support"), None);
     assert_eq!(read.fork_support, None);
+    assert_eq!(unknown.get("starting_since"), None);
+    assert_eq!(read.starting_since, None);
 }
 
 /// An event log of an older daemon names the version and the default effort after Claude Code.

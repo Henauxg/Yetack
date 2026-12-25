@@ -840,7 +840,11 @@ pub fn submit(state: &mut AppState, drafts: &Drafts, agent: AgentId) -> Vec<Outg
         state.transfer = Some(run);
         return transfer::needed_requests(state);
     }
-    state.local_moves.push(LocalRun { to, progress: None });
+    state.local_moves.push(LocalRun {
+        to,
+        progress: None,
+        step_since: None,
+    });
     let params = PlaceParams {
         agent,
         folder,

@@ -6,6 +6,7 @@
 
 use std::mem;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use cockpit_protocol::{
     AgentId, AgentParams, Base64, Conversation, ExportEndParams, ExportOutcome, ExportReadParams,
@@ -58,6 +59,8 @@ pub struct TransferRun {
     pub(super) stops: bool,
     /// The last step under way, which a failure or a cancel stopped.
     at: StepKind,
+    /// The step the page shows, and when it started.
+    started: (StepKind, Instant),
     /// The messages to send later that the other machine did not take, which went to its composer.
     to_composer: usize,
     /// The messages to send later that could not go here, which went to its composer unscheduled.
@@ -202,6 +205,7 @@ impl TransferRun {
             carried: Carried::default(),
             stops: true,
             at: StepKind::Stop,
+            started: (StepKind::Stop, Instant::now()),
             to_composer: 0,
             not_sent: 0,
         }
@@ -223,6 +227,11 @@ impl TransferRun {
     /// The step under way, or the one a failure or a cancel stopped.
     pub(super) fn at(&self) -> StepKind {
         live_kind(&self.step, self.action).unwrap_or(self.at)
+    }
+
+    /// When the step under way started.
+    pub(super) fn step_since(&self) -> Instant {
+        self.started.1
     }
 
     /// The user gave it up.
@@ -432,6 +441,10 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     }
     if run.asked {
         return Vec::new();
+    }
+    let shown = move_progress::shown_step(run);
+    if run.started.0 != shown {
+        run.started = (shown, Instant::now());
     }
     if run.step == Step::Export {
         run.id = next_run;
@@ -735,6 +748,8 @@ fn arrived(state: &mut AppState, ended: Result<(), String>) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use cockpit_protocol::{
         AgentDetails, AgentStatus, Event, EventRecord, HarnessKind, Image, ImageMediaType, Mark,
         Method, Seq, SessionId, TransferFile, TransferPart,
@@ -1097,6 +1112,28 @@ mod tests {
         let run = state.transfer.as_ref().unwrap();
         assert_eq!((run.sent, run.total()), (8, Some(8)));
         assert!(!run.can_cancel(), "it may run there already");
+    }
+
+    /// The end of a fork's export shows as the start there.
+    #[test]
+    fn the_time_starts_again_at_each_step_that_shows() {
+        let mut state = state(RelocateAction::Fork);
+        let mut drafts = Drafts::default();
+        let mut restarts = Vec::new();
+        while state.transfer.is_some() {
+            let long_ago = Instant::now().checked_sub(Duration::from_secs(75)).unwrap();
+            state.transfer.as_mut().unwrap().started.1 = long_ago;
+            let (request, _, run) = next(&mut state);
+            if state.transfer.as_ref().unwrap().step_since() > long_ago {
+                restarts.push(request.method());
+            }
+            answered(&mut state, &mut drafts, run, Ok(answer(&request)));
+        }
+
+        assert_eq!(
+            restarts,
+            [Method::AgentExportStart, Method::SessionsImportFinish]
+        );
     }
 
     #[test]

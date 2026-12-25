@@ -1420,6 +1420,7 @@ mod tests {
             background_running: 0,
             harness_version: None,
             fork_support: None,
+            starting_since: None,
             next_scheduled_at: None,
             task: None,
         };
@@ -4347,6 +4348,26 @@ mod tests {
             .unwrap();
 
         assert_eq!(view.summary().activity, None);
+    }
+
+    #[test]
+    fn the_waiting_activity_goes_with_the_last_withdrawn_request() {
+        let mut view = view();
+        for (request, call) in [("req-1", "t1"), ("req-2", "t2")] {
+            let asks = can_use_tool(request, call, "Bash", json!({"command": "ls"}));
+            apply(&mut view, asks);
+        }
+        let mut withdraw = |request: &str| {
+            let cancel = json!({"type": "control_cancel_request", "request_id": request});
+            apply(&mut view, cancel);
+            view.summary().activity.clone()
+        };
+
+        let one_left = withdraw("req-1");
+        let none_left = withdraw("req-2");
+
+        assert_eq!(one_left.as_deref(), Some("Waiting for you: Bash"));
+        assert_eq!(none_left, None);
     }
 
     #[test]

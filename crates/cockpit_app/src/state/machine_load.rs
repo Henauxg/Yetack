@@ -11,7 +11,6 @@ use cockpit_protocol::{
 };
 
 use super::app_state::AppState;
-use super::product::Product;
 use super::requests::Outgoing;
 use super::ui_state::Popover;
 use super::{actions, profiles, stop_session, title_emoji};
@@ -31,6 +30,9 @@ const HEAVY_AGENT_SHARE: f64 = 0.25;
 pub(crate) const IDLE_CORES: f64 = 0.05;
 /// The idle agents' list orders them by their memory in steps of this many bytes.
 const IDLE_ORDER_STEP_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The daemon lists this many of an agent's processes, the heaviest.
+const LISTED_PROCESSES: u32 = 3;
 
 /// The card folds idle agents into one line from this many.
 const MIN_FOLDED: usize = 2;
@@ -232,23 +234,28 @@ fn turn_pill(summary: &AgentSummary, measured: &AgentLoad, now: SystemTime) -> O
     }
 }
 
-/// What the card says of an agent's own process: "Claude Code 2.1.322", "running 5 h 20 min",
-/// "39 min of CPU". Each part the daemon does not give is left out.
-pub fn harness_facts(
-    state: &AppState,
-    summary: &AgentSummary,
-    load: Option<HarnessLoad>,
-) -> Vec<String> {
+/// What the tooltip says of an agent's own process: "Version 2.1.322", "Running for 5 h 20 min",
+/// "39 min of CPU time". Each part the daemon does not give is left out.
+pub fn harness_facts(summary: &AgentSummary, load: Option<HarnessLoad>) -> Vec<String> {
     let mut facts = Vec::new();
     if let Some(version) = &summary.harness_version {
-        let program = Product::of_summary(state, summary);
-        facts.push(format!("{} {version}", program.name()));
+        facts.push(format!("Version {version}"));
     }
     if let Some(load) = load {
-        facts.push(format!("running {}", to_the_minute(load.running_seconds)));
-        facts.push(format!("{} of CPU", to_the_minute(load.cpu_seconds)));
+        let running = to_the_minute(load.running_seconds);
+        facts.push(format!("Running for {running}"));
+        facts.push(format!("{} of CPU time", to_the_minute(load.cpu_seconds)));
     }
     facts
+}
+
+/// How many processes the agent runs beside its own, when the daemon lists only the heaviest.
+/// `None` when the list has them all.
+pub fn processes_when_cut(load: &AgentLoad) -> Option<u32> {
+    // Not a comparison with the list's length: the count may also have the `cmd.exe` of an npm
+    // `claude`, and processes that ended, which the list leaves out.
+    let started = load.processes.saturating_sub(1);
+    (started > LISTED_PROCESSES && !load.heaviest.is_empty()).then_some(started)
 }
 
 /// "40 s" under a minute, then "5 h 20 min": seconds would change at every sample.
@@ -379,11 +386,12 @@ pub fn stop_process(agent: AgentId, pid: ProcessId) -> Vec<Outgoing> {
 #[cfg(test)]
 pub(crate) mod tests {
     use cockpit_protocol::{
-        ErrorBody, ErrorCode, HarnessVersion, LoadAverage, LoadHistory, ResourceUse, Timestamp,
+        CommandLoad, ErrorBody, ErrorCode, HarnessVersion, LoadAverage, LoadHistory, ResourceUse,
+        Timestamp,
     };
 
     use super::*;
-    use crate::state::fixtures::{MACHINE, acp_state, codex_state};
+    use crate::state::fixtures::MACHINE;
     use crate::state::{state_with, summary};
 
     const GIB: u64 = 1 << 30;
@@ -653,22 +661,46 @@ pub(crate) mod tests {
         agent.harness_version = Some(HarnessVersion::new("2.1.322".to_owned()));
         let facts = |state: &AppState, load| {
             let entry = &state.agents[&AgentId::new(1)];
-            harness_facts(state, &entry.summary, load)
+            harness_facts(&entry.summary, load)
         };
 
         assert_eq!(
             facts(&state_with(vec![agent.clone()]), Some(claude)),
-            ["Claude Code 2.1.322", "running 5 h 20 min", "40 s of CPU"]
+            [
+                "Version 2.1.322",
+                "Running for 5 h 20 min",
+                "40 s of CPU time"
+            ]
         );
         assert_eq!(
-            facts(&codex_state(vec![agent.clone()]), None),
-            ["Codex 2.1.322"],
+            facts(&state_with(vec![agent]), None),
+            ["Version 2.1.322"],
             "an older daemon"
         );
-        assert_eq!(
-            facts(&acp_state("opencode acp", vec![agent]), None),
-            ["opencode 2.1.322"]
-        );
+    }
+
+    #[test]
+    fn the_process_count_shows_only_when_the_list_is_cut() {
+        let running = |processes, listed: u32| {
+            let command = |pid| CommandLoad {
+                pid: ProcessId::new(pid),
+                command: "cargo build".to_owned(),
+                cpu: Cores::new(0.5),
+                memory_bytes: GIB,
+            };
+            processes_when_cut(&AgentLoad {
+                processes,
+                heaviest: (0..listed).map(command).collect(),
+                ..measured(1, 2.0, 8)
+            })
+        };
+
+        assert_eq!(running(12, 3), Some(11));
+        assert_eq!(running(4, 3), None);
+        assert_eq!(running(3, 1), None, "an npm claude and its cmd.exe");
+        assert_eq!(running(1, 0), None);
+        assert_eq!(running(0, 0), None);
+        assert_eq!(running(6, 0), None, "only ended processes are left");
     }
 
     #[test]

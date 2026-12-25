@@ -1,8 +1,8 @@
 //! The daemon's requests to an agent's harness, and their answers.
 
 use cockpit_protocol::{
-    AgentId, AgentOptionValue, ErrorBody, ErrorCode, ResponseBody, SetModeParams, SetModelParams,
-    SetOptionParams,
+    AgentId, AgentOptionValue, BackgroundTaskId, ErrorBody, ErrorCode, ResponseBody, SetModeParams,
+    SetModelParams, SetOptionParams,
 };
 use serde_json::Value;
 
@@ -18,8 +18,10 @@ impl ControlPurpose {
     /// Answers the client waiting for this request, if any, with `error`.
     pub(super) fn fail(self, error: ErrorBody) {
         match self {
-            Self::Done(reply)
-            | Self::Interrupt(reply)
+            Self::Interrupt(reply)
+            | Self::StopTask {
+                reply: Some(reply), ..
+            }
             | Self::SetModel { reply, .. }
             | Self::SetOption { reply, .. }
             | Self::ContextUsage(reply)
@@ -36,6 +38,7 @@ impl ControlPurpose {
             Self::Initialize
             | Self::ContextRefresh
             | Self::DefaultEffort
+            | Self::StopTask { reply: None, .. }
             | Self::Closing
             | Self::SetMode { reply: None, .. }
             | Self::McpStatus(None) => {}
@@ -63,6 +66,27 @@ impl Hub {
         if let Err(purpose) = process.control(request, purpose) {
             purpose.fail(errors::agent_exited(id));
         }
+    }
+
+    /// Stops the agent's turn. Between two turns, the subagents that wait for the user stop too.
+    pub(super) fn interrupt(&mut self, id: AgentId, reply: Reply) {
+        let agent = self.agents.get(&id);
+        let waiting = agent
+            .map(|agent| agent.view.waiting_subagents())
+            .unwrap_or_default();
+        self.control(
+            id,
+            HarnessRequest::Interrupt,
+            ControlPurpose::Interrupt(reply),
+        );
+        for task in waiting {
+            self.stop_task(id, task, None);
+        }
+    }
+
+    pub(super) fn stop_task(&mut self, id: AgentId, task: BackgroundTaskId, reply: Option<Reply>) {
+        let request = HarnessRequest::StopTask(task.clone());
+        self.control(id, request, ControlPurpose::StopTask { task, reply });
     }
 
     pub(super) fn control_answered(
@@ -96,6 +120,7 @@ impl Hub {
                     Err(ControlFailure::Exited) => None,
                     Err(failure) => Some(Err(errors::control_failed(id, kind, failure.clone()))),
                 };
+                view.set_started();
                 rename_session = harness.opened(view);
                 refresh_effort = agent.record.effort.is_none();
                 // The process's exit tells its own notice.
@@ -140,12 +165,6 @@ impl Hub {
                     }
                 }
             }
-            ControlPurpose::Done(reply) => {
-                let result = result
-                    .map(|_| ResponseBody::Done)
-                    .map_err(|failure| errors::control_failed(id, kind, failure));
-                agents::respond(reply, result);
-            }
             ControlPurpose::Interrupt(reply) => {
                 // When Claude Code holds no prompt, no turn reads a sent prompt the daemon missed
                 // in an echo. Releasing it lets the agent go idle.
@@ -160,6 +179,27 @@ impl Hub {
                     .map(|_| ResponseBody::Done)
                     .map_err(|failure| errors::control_failed(id, kind, failure));
                 agents::respond(reply, result);
+            }
+            ControlPurpose::StopTask { task, reply } => {
+                // The process's exit tells its own notice.
+                let exited = matches!(result, Err(ControlFailure::Exited));
+                let result = match result {
+                    Ok(_) => {
+                        rests = harness.task_stopped(view, &task);
+                        Ok(ResponseBody::Done)
+                    }
+                    // It ended while the stop was on its way.
+                    Err(_) if view.has_task_ended(&task) => Ok(ResponseBody::Done),
+                    Err(failure) => Err(errors::control_failed(id, kind, failure)),
+                };
+                match (reply, result) {
+                    (Some(reply), result) => agents::respond(reply, result),
+                    (None, Err(error)) if !exited && view.waits_in_task(&task) => {
+                        let error = error.message;
+                        view.add_notice(format!("A subagent did not stop: {error}"));
+                    }
+                    (None, _) => {}
+                }
             }
             ControlPurpose::SetModel { model, reply } => match result {
                 Ok(body) => {

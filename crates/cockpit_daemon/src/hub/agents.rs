@@ -1147,6 +1147,7 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         repository: None,
         harness_version: None,
         fork_support: None,
+        starting_since: None,
         next_scheduled_at: None,
         task: record.task,
     }
@@ -1180,16 +1181,20 @@ fn check_length(what: &str, text: &str, max_chars: usize) -> Result<(), ErrorBod
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentParams, ItemBody, PastSession, Request, Timestamp};
+    use cockpit_protocol::{
+        AgentParams, BackgroundTaskId, ItemBody, PastSession, PendingId, Request, Timestamp,
+    };
     #[cfg(unix)]
     use cockpit_protocol::{ClaudeCommandParams, McpRemoveParams, McpScope};
     use tokio::sync::{mpsc, oneshot};
 
     use crate::hub::folders::Target;
+    use crate::process::ControlFailure;
     use crate::sessions::SessionPast;
     use crate::store::{AgentsFile, PastFile, StateDir};
     #[cfg(unix)]
     use crate::test_script;
+    use crate::transcript::{Asked, SubagentStart};
 
     use super::*;
 
@@ -2276,7 +2281,7 @@ mod tests {
         let found = hub.agents.get_mut(&agent).unwrap();
         found.harness = Harness::new(HarnessKind::Codex, Duration::ZERO);
 
-        let late = Err(crate::process::ControlFailure::TimedOut);
+        let late = Err(ControlFailure::TimedOut);
         hub.control_answered(agent, ControlPurpose::Initialize, late);
 
         let shown = notices(&hub.agents[&agent].view);
@@ -2296,13 +2301,114 @@ mod tests {
 
         hub.stop(agent).unwrap();
         let (reply, answered) = oneshot::channel();
-        let late = Err(crate::process::ControlFailure::TimedOut);
-        hub.control_answered(agent, ControlPurpose::Done(reply), late);
+        let late = Err(ControlFailure::TimedOut);
+        let purpose = ControlPurpose::StopTask {
+            task: BackgroundTaskId::new("child-1".to_owned()),
+            reply: Some(reply),
+        };
+        hub.control_answered(agent, purpose, late);
 
         let shown = notices(&hub.agents[&agent].view);
         assert_eq!(shown, [("stopped before codex started".to_owned(), None)]);
         let error = answered.blocking_recv().unwrap().into_result().unwrap_err();
         assert_eq!(error.message, "agent 1's codex did not answer in time");
+    }
+
+    /// A Codex agent between two turns, whose subagent `child-1` waits for the user under the
+    /// request `ask-1`.
+    fn agent_with_waiting_subagent(state_dir: &Path, folder: &Path) -> (Hub, AgentId) {
+        let agent = state_with_agent(state_dir, folder, false);
+        let mut hub = Hub::for_tests(state_dir);
+        let found = hub.agents.get_mut(&agent).unwrap();
+        found.harness = Harness::new(HarnessKind::Codex, Duration::ZERO);
+        let words = |text: &str| ItemBody::Thinking {
+            text: text.to_owned(),
+        };
+        let view = &mut found.view;
+        view.process_started();
+        let item = view.push_item(None, words("Check the rates"));
+        let start = SubagentStart {
+            item,
+            parent: None,
+            summary: "Check the rates".to_owned(),
+            description: String::new(),
+            agent_type: None,
+            background: true,
+        };
+        view.start_subagent(start, state::now());
+        view.set_subagent_task(item, Some(child_task()));
+        let asked = Asked {
+            parent: Some(item),
+            replaces: None,
+            tool: "Shell".to_owned(),
+        };
+        let pending = PendingId::new("ask-1".to_owned());
+        view.ask(pending, words("May it run?"), asked, state::now());
+        view.take_events();
+        assert_eq!(view.waiting_subagents(), [child_task()]);
+        (hub, agent)
+    }
+
+    fn child_task() -> BackgroundTaskId {
+        BackgroundTaskId::new("child-1".to_owned())
+    }
+
+    /// The stop of an agent stops its waiting subagents, and one can end by itself meanwhile.
+    #[test]
+    fn a_subagent_that_does_not_stop_is_told_only_while_it_waits() {
+        let refused = || ControlFailure::Refused("busy".to_owned());
+        for (waits, failure, told) in [
+            (true, refused(), true),
+            (false, refused(), false),
+            (true, ControlFailure::Exited, false),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let state_dir = temp.path().join("state");
+            let (mut hub, agent) = agent_with_waiting_subagent(&state_dir, temp.path());
+            if !waits {
+                let view = &mut hub.agents.get_mut(&agent).unwrap().view;
+                view.cancel_pending(&PendingId::new("ask-1".to_owned()));
+                view.take_events();
+            }
+
+            let purpose = ControlPurpose::StopTask {
+                task: child_task(),
+                reply: None,
+            };
+            hub.control_answered(agent, purpose, Err(failure));
+
+            let notice = ("A subagent did not stop: busy".to_owned(), None);
+            let expected = if told { vec![notice] } else { Vec::new() };
+            assert_eq!(notices(&hub.agents[&agent].view), expected);
+        }
+    }
+
+    #[test]
+    fn a_refused_stop_of_a_subagent_that_ended_is_done() {
+        for ended in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let state_dir = temp.path().join("state");
+            let (mut hub, agent) = agent_with_waiting_subagent(&state_dir, temp.path());
+            if ended {
+                let view = &mut hub.agents.get_mut(&agent).unwrap().view;
+                view.clear_conversation(state::now());
+            }
+
+            let (reply, answered) = oneshot::channel();
+            let purpose = ControlPurpose::StopTask {
+                task: child_task(),
+                reply: Some(reply),
+            };
+            let refused = ControlFailure::Refused("no such session".to_owned());
+            hub.control_answered(agent, purpose, Err(refused));
+
+            let answer = answered.blocking_recv().unwrap().into_result();
+            if ended {
+                assert_eq!(answer, Ok(ResponseBody::Done));
+            } else {
+                assert_eq!(answer.unwrap_err().message, "no such session");
+            }
+        }
     }
 
     /// A close takes out a running agent at once, with its log, and tells the clients.

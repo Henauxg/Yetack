@@ -19,12 +19,14 @@ use crate::harness::codex::wire;
 use crate::harness::codex::words::effort_from_word;
 use crate::harness::helper_process::HelperProcess;
 use crate::harness::kept_session::{self, KeptSession, MAX_LISTED};
+use crate::process::START_TIMEOUT;
 use crate::profiles::AuthStatus;
 
 /// How long Codex has to start and answer a question. It answers within a second, and a question
 /// about the plan goes to OpenAI.
 const ANSWER_TIME: Duration = Duration::from_secs(15);
-/// How long Codex has to start and list the threads it keeps, however many they are.
+/// How long Codex has to list the threads it keeps, however many they are, once it has started
+/// within [`START_TIMEOUT`].
 const LIST_TIME: Duration = Duration::from_secs(90);
 /// A page holds the first prompt of each thread, whole, and has to fit in a line.
 const THREADS_PER_PAGE: u32 = 25;
@@ -38,6 +40,8 @@ pub(crate) enum HelperError {
     NotRun(#[from] io::Error),
     #[error("codex exited before it answered")]
     Exited,
+    #[error("codex did not start in time")]
+    NotStarted,
     #[error("codex did not answer in time")]
     TimedOut,
     #[error("nobody typed the code in time")]
@@ -71,6 +75,21 @@ impl Helper {
             .await?;
         helper.write(&ClientMessage::initialized()).await?;
         Ok(helper)
+    }
+
+    /// Starts Codex within `limit`. Makes the profile's folder when it is missing.
+    pub(super) async fn start_within(
+        limit: Duration,
+        server: &CodexServer,
+        folder: Option<&Path>,
+    ) -> Result<Self, HelperError> {
+        let starting = async {
+            make_home(server).await?;
+            Self::start(server, folder).await
+        };
+        time::timeout(limit, starting)
+            .await
+            .unwrap_or(Err(HelperError::NotStarted))
     }
 
     pub(super) async fn end(self) {
@@ -159,7 +178,7 @@ pub(crate) async fn models(
     .await
 }
 
-pub(super) async fn make_home(server: &CodexServer) -> Result<(), HelperError> {
+async fn make_home(server: &CodexServer) -> Result<(), HelperError> {
     let server = server.clone();
     tokio::task::spawn_blocking(move || server.make_home())
         .await
@@ -175,15 +194,10 @@ pub(crate) async fn past_sessions(
     folder: Option<&Path>,
     profile: ProfileId,
 ) -> Result<Vec<PastSession>, HelperError> {
-    let threads = in_time(LIST_TIME, async {
-        make_home(server).await?;
-        let mut helper = Helper::start(server, folder).await?;
-        let read = read_threads(&mut helper).await;
-        helper.end().await;
-        read
-    })
-    .await?;
-    let threads = threads.into_iter().map(kept_session);
+    let mut helper = Helper::start_within(START_TIMEOUT, server, folder).await?;
+    let threads = in_time(LIST_TIME, read_threads(&mut helper)).await;
+    helper.end().await;
+    let threads = threads?.into_iter().map(kept_session);
     Ok(kept_session::past_sessions(threads, profile))
 }
 
@@ -352,19 +366,59 @@ mod tests {
 
     use super::*;
 
+    fn silent_codex(folder: &Path) -> CodexServer {
+        codex_script(folder, "")
+    }
+
+    /// A Codex that runs `first`, then reads what it is sent and says nothing.
+    fn codex_script(folder: &Path, first: &str) -> CodexServer {
+        let program = folder.join("codex");
+        let script = format!("#!/bin/sh\n{first}\nwhile read -r line; do :; done\n");
+        test_script::write_script(&program, &script);
+        CodexServer {
+            program,
+            env: CodexEnv {
+                home: folder.to_owned(),
+                credentials: FromEnvironment::Remove,
+            },
+        }
+    }
+
     /// The clock is paused: it moves on once nothing but a timer is left to wait for.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_of_threads_leaves_codex_the_time_to_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = silent_codex(temp.path());
+        let asked = time::Instant::now();
+
+        let listed = past_sessions(&server, None, ProfileId::new(1)).await;
+
+        assert!(matches!(listed, Err(HelperError::NotStarted)), "{listed:?}");
+        assert!(asked.elapsed() >= START_TIMEOUT, "{:?}", asked.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_that_starts_and_lists_nothing_is_given_up() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join("answered");
+        let first = format!(
+            r#"read -r line || exit; echo '{{"id":1,"result":{{}}}}'; touch '{}'"#,
+            marker.display()
+        );
+        let server = codex_script(temp.path(), &first);
+        let asked = time::Instant::now();
+
+        let listing = past_sessions(&server, None, ProfileId::new(1));
+        let listed = test_script::clock_held_until(marker, listing).await;
+
+        assert!(matches!(listed, Err(HelperError::TimedOut)), "{listed:?}");
+        assert!(asked.elapsed() >= LIST_TIME, "{:?}", asked.elapsed());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_codex_that_never_answers_is_given_up() {
         let temp = tempfile::tempdir().unwrap();
-        let program = temp.path().join("codex");
-        test_script::write_script(&program, "#!/bin/sh\nwhile read -r line; do :; done\n");
-        let server = CodexServer {
-            program,
-            env: CodexEnv {
-                home: temp.path().to_owned(),
-                credentials: FromEnvironment::Remove,
-            },
-        };
+        let server = silent_codex(temp.path());
 
         let models = models(&server, None).await;
 
