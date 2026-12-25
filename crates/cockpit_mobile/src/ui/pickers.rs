@@ -14,7 +14,7 @@ use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_protocol::{AgentId, AgentOption, CommandKind, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
-use super::agent_menu::{AgentMenu, AgentRowMenu, RenameForm};
+use super::agent_menu::{self, AgentMenu, AgentRowMenu, RenameForm};
 use super::agent_project::{self, AgentProjects, NewProjectForm};
 use super::ask_sheet::{AskClose, AskStop, CLOSE_TITLE};
 use super::dictation::{self, AskDownload, AskService, DictationLanguages};
@@ -23,6 +23,7 @@ use super::mcp::McpServerMenu;
 use super::new_agent_sheets::{self, FormChoices};
 use super::parts::{Button, ButtonKind};
 use super::presence::{use_last, use_presence};
+use super::projects::{self, AskDeleteProject, NewRule};
 use super::relocate_sheets::{self, RelocateChoices};
 use super::subagent_page::SubagentMenu;
 use super::working_folder::{self, WorkingFolder};
@@ -30,7 +31,7 @@ use super::{attachments, composer};
 use crate::agents_view;
 use crate::composer_view::{self, MenuRow};
 use crate::phone::Phone;
-use crate::phone_state::{Grouping, Picker};
+use crate::phone_state::{Grouping, Picker, Screen};
 use crate::platform::Platform;
 
 #[component]
@@ -58,6 +59,8 @@ pub fn PickerSheet() -> Element {
         Picker::StopSession(_) => STOP,
         Picker::CloseAgent(_) => CLOSE_TITLE,
         Picker::Rename(_) => "Rename",
+        Picker::ProjectRule(_) => projects::RULE_TITLE,
+        Picker::DeleteProject(_) => projects::DELETE_TITLE,
         Picker::WorkingFolder(_) => working_folder::TITLE,
         Picker::Relocate(_, menu) => relocate_sheets::title(menu),
         Picker::McpServer(_) => "Server",
@@ -98,6 +101,8 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                 Picker::StopSession(agent) => rsx! { AskStop { agent } },
                 Picker::CloseAgent(agent) => rsx! { AskClose { agent } },
                 Picker::Rename(agent) => rsx! { RenameForm { agent } },
+                Picker::ProjectRule(id) => rsx! { NewRule { id } },
+                Picker::DeleteProject(id) => rsx! { AskDeleteProject { id } },
                 Picker::WorkingFolder(agent) => rsx! { WorkingFolder { agent } },
                 Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
                 Picker::Subagent(agent, item) => rsx! { SubagentMenu { agent, item } },
@@ -125,6 +130,8 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             | Picker::StopSession(_)
                             | Picker::CloseAgent(_)
                             | Picker::Rename(_)
+                            | Picker::ProjectRule(_)
+                            | Picker::DeleteProject(_)
                             | Picker::WorkingFolder(_)
                             | Picker::McpServer(_)
                             | Picker::Subagent(..)
@@ -157,6 +164,12 @@ fn ProjectChoices() -> Element {
                     own.picker = None;
                 }),
             }
+        }
+        div { class: "sheet-divider" }
+        agent_menu::MenuRow {
+            icon: IconKind::Pencil,
+            label: "Edit the projects",
+            onclick: move |()| phone.open(Screen::Projects),
         }
     }
 }

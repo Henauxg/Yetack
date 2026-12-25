@@ -37,6 +37,7 @@ mod phone;
 mod phone_state;
 mod platform;
 mod private_file;
+mod project_places;
 mod quotes_view;
 mod relocate;
 mod saved_agent;

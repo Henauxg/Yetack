@@ -78,6 +78,7 @@ pub mod product;
 pub mod profile_copy;
 pub mod profile_usage;
 pub mod profiles;
+pub mod project_cards;
 pub mod project_menu;
 pub mod projects;
 pub mod prompt_box;

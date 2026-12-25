@@ -344,7 +344,11 @@ pub fn view(state: &AppState, phone: &PhoneState) -> AgentsView {
     let shown = !state.agents.is_empty();
     AgentsView {
         chips: chips(state),
-        project: (shown && (project.is_some() || projects::shown_projects(state).len() > 1))
+        // Its menu also leads to the projects, one without an agent included.
+        project: (shown
+            && (project.is_some()
+                || !state.prefs.projects.list.is_empty()
+                || projects::shown_projects(state).len() > 1))
             .then(|| pill(project.map(|project| projects::look(state, &project).name))),
         machine: (shown && (machine.is_some() || state.machines.several()))
             .then(|| pill(machine.map(|machine| MachineName::of(state, machine).name))),
@@ -659,6 +663,25 @@ mod tests {
         assert_eq!(names(&view), ["Tide charts", "Ledger"]);
         assert_eq!(view.project.unwrap().chosen, None);
         assert_eq!(view.machine.unwrap().chosen, None);
+    }
+
+    /// The menu is the way to the projects' page.
+    #[test]
+    fn the_project_menu_shows_for_a_kept_project_without_an_agent() {
+        let (mut state, phone) = demo::agents();
+        state
+            .agents
+            .retain(|agent, _| MachineId::of(*agent) == MachineId::new(3));
+        let orchard = view(&state, &phone);
+        state.prefs.projects.list.clear();
+        let temporary = view(&state, &phone);
+
+        assert_eq!(names(&orchard), ["Orchard ML"]);
+        assert!(orchard.project.is_some());
+        assert_eq!(
+            temporary.project, None,
+            "one temporary project, and nothing to edit"
+        );
     }
 
     #[test]

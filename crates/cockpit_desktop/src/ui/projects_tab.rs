@@ -2,12 +2,11 @@
 //! A kept project's card renames it, colors it, edits its rules and deletes it. A temporary
 //! project's card shows its repository and keeps it.
 
-use std::collections::HashMap;
-
 use cockpit_app::format;
 use cockpit_app::prefs::{GroupBy, ProfileColor, ProjectId, ProjectRule};
+use cockpit_app::state::project_cards::{self, NO_RULE, ProjectCard, kind_label, rule_text};
 use cockpit_app::state::projects::{self, ProjectKey, RuleKind};
-use cockpit_app::state::{AppState, SettingsView, grouping, settings};
+use cockpit_app::state::{SettingsView, grouping, settings};
 use cockpit_protocol::Repository;
 use dioxus::prelude::*;
 
@@ -21,80 +20,12 @@ use crate::ui::profiles::{self, Swatches};
 const NAME_FIELD_ID: &str = "project-name-field";
 const RULE_FIELD_ID: &str = "project-rule-field";
 
-/// A project's card, read as the tab renders.
-#[derive(Debug, Clone, PartialEq)]
-struct ProjectCard {
-    key: ProjectKey,
-    name: String,
-    color: ProfileColor,
-    temporary: bool,
-    rules: Vec<ProjectRule>,
-    agents: usize,
-}
-
-/// The cards: the kept projects in their order, then the temporary ones by name.
-fn project_cards(state: &AppState) -> Vec<ProjectCard> {
-    let mut agents: HashMap<ProjectKey, usize> = HashMap::new();
-    for entry in state.agents.values() {
-        *agents
-            .entry(projects::project_of(state, entry))
-            .or_default() += 1;
-    }
-    let count = |key: &ProjectKey| agents.get(key).copied().unwrap_or(0);
-    let mut cards: Vec<ProjectCard> = state
-        .prefs
-        .projects
-        .list
-        .iter()
-        .map(|project| {
-            let key = ProjectKey::Kept(project.id);
-            ProjectCard {
-                agents: count(&key),
-                key,
-                name: project.name.clone(),
-                color: project.color,
-                temporary: false,
-                rules: project.rules.clone(),
-            }
-        })
-        .collect();
-    for key in projects::shown_projects(state) {
-        let ProjectKey::Repository(repository) = &key else {
-            continue;
-        };
-        let look = projects::look(state, &key);
-        cards.push(ProjectCard {
-            agents: count(&key),
-            name: look.name,
-            color: look.color.unwrap_or(ProfileColor::Blue),
-            temporary: true,
-            rules: vec![ProjectRule::Repository(repository.clone())],
-            key,
-        });
-    }
-    cards
-}
-
-fn rule_text(rule: &ProjectRule) -> &str {
-    match rule {
-        ProjectRule::Repository(repository) => repository.as_str(),
-        ProjectRule::Folder(text) => text,
-    }
-}
-
 /// The style that colors a project's swatch, from the color's CSS value. Empty for "No project",
 /// which has no color.
 pub fn swatch_style(color: Option<&str>) -> String {
     color
         .map(|color| format!("--project: {color}"))
         .unwrap_or_default()
-}
-
-fn kind_label(kind: RuleKind) -> &'static str {
-    match kind {
-        RuleKind::Repository => "Repository",
-        RuleKind::Folder => "Folder",
-    }
 }
 
 fn kind_icon(kind: RuleKind) -> IconKind {
@@ -109,7 +40,7 @@ pub fn ProjectsTab(view: SettingsView) -> Element {
     let cockpit: Cockpit = use_context();
     let (cards, group_by) = {
         let state = cockpit.state.read();
-        (project_cards(&state), state.prefs.sidebar.group_by)
+        (project_cards::cards(&state), state.prefs.sidebar.group_by)
     };
     rsx! {
         div { class: "page-body",
@@ -162,6 +93,7 @@ fn ProjectCardView(
     fresh: bool,
 ) -> Element {
     let cockpit: Cockpit = use_context();
+    let summary = card.summary();
     let ProjectCard {
         key,
         name,
@@ -171,7 +103,6 @@ fn ProjectCardView(
         agents,
     } = card;
     let agents = format::count(agents, "agent", "agents");
-    let summary = rules.iter().map(rule_text).collect::<Vec<_>>().join(" · ");
     let toggled = key.clone();
     let style = profiles::color_style(color);
     rsx! {
@@ -188,10 +119,10 @@ fn ProjectCardView(
                             span { class: "default-tag", "Temporary" }
                         }
                     }
-                    if summary.is_empty() {
-                        span { class: "acct-card-folder", "No rule: only the agents moved to it" }
-                    } else {
+                    if let Some(summary) = summary {
                         span { class: "acct-card-folder mono", title: "{summary}", "{summary}" }
+                    } else {
+                        span { class: "acct-card-folder", "{NO_RULE}" }
                     }
                 }
                 span { class: "acct-card-agents", "{agents}" }
