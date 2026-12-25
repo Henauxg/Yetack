@@ -14,6 +14,7 @@ use cockpit_app::{format, path_style};
 use cockpit_protocol::MAX_TITLE_CHARS;
 use dioxus::prelude::*;
 
+use super::attachments::{AttachButton, AttachmentList};
 use super::composer;
 use super::dictation::{self, ListeningBar, MicButton, SpokenText};
 use super::icons::{Icon, IconKind};
@@ -21,7 +22,9 @@ use super::parts::{AppBar, Button, ButtonKind, Lead};
 use super::pickers::{Mark, MarkView};
 use super::presence::use_last;
 use super::resume_session::ResumeSession;
+use super::slash_list::{FirstSlashButton, FirstSlashList};
 use crate::dictation::Field;
+use crate::message_images::MessageTo;
 use crate::new_agent;
 use crate::phone::Phone;
 use crate::phone_state::Screen;
@@ -191,7 +194,9 @@ fn StartForm(form: NewAgentForm) -> Element {
             known.map_or_else(String::new, |known| known.daemon.machine.clone()),
         )
     };
-    let can_start = new_agent::can_start(&form, &folder.read());
+    // The message would leave without the images the page still reads.
+    let attaching = phone.phone.read().is_attaching(MessageTo::NewAgent);
+    let can_start = new_agent::can_start(&form, &folder.read()) && !attaching;
     let starting = form.starting;
     let dictated = dictation::use_dictated(phone, &Field::FirstMessage);
     rsx! {
@@ -200,45 +205,52 @@ fn StartForm(form: NewAgentForm) -> Element {
                 class: if starting { "form resting" } else { "form" },
                 // The start took what the form holds: a change would be lost.
                 inert: starting.then_some(true),
-                FormTarget { form: form.clone() }
-                if !projects.targets.is_empty() {
-                    ProjectField { projects }
-                }
-                div { class: "fl",
-                    span { class: "l", aria_hidden: true, "Folder on {machine}" }
-                    button {
-                        class: if form.error.is_some() { "text-field pick-field wrong" } else { "text-field pick-field" },
-                        r#type: "button",
-                        onclick: move |_| phone.open(Screen::NewAgentFolder),
-                        span { class: "visually-hidden", "Folder on {machine}: " }
-                        if folder.read().is_empty() {
-                            span { class: "pick-text none", "Pick a folder" }
-                        } else {
-                            FolderPath { folder: PathBuf::from(folder()) }
+                div { class: "form-fields",
+                    FormTarget { form: form.clone() }
+                    if !projects.targets.is_empty() {
+                        ProjectField { projects }
+                    }
+                    div { class: "fl",
+                        span { class: "l", aria_hidden: true, "Folder on {machine}" }
+                        button {
+                            class: if form.error.is_some() { "text-field pick-field wrong" } else { "text-field pick-field" },
+                            r#type: "button",
+                            onclick: move |_| phone.open(Screen::NewAgentFolder),
+                            span { class: "visually-hidden", "Folder on {machine}: " }
+                            if folder.read().is_empty() {
+                                span { class: "pick-text none", "Pick a folder" }
+                            } else {
+                                FolderPath { folder: PathBuf::from(folder()) }
+                            }
+                            Icon { kind: IconKind::ChevronRight, size: 14 }
                         }
-                        Icon { kind: IconKind::ChevronRight, size: 14 }
+                        if let Some(error) = &form.error {
+                            p { class: "form-error", role: "alert", "{error}" }
+                        }
                     }
-                    if let Some(error) = &form.error {
-                        p { class: "form-error", role: "alert", "{error}" }
+                    label { class: "fl",
+                        span { class: "l", "Name" }
+                        input {
+                            class: "text-field",
+                            r#type: "text",
+                            maxlength: "{MAX_TITLE_CHARS}",
+                            placeholder: "{name}",
+                            initial_value: "{typed.0}",
+                            oninput: move |event: FormEvent| {
+                                let mut drafts = phone.drafts;
+                                drafts.write().new_agent.name = event.value();
+                            },
+                        }
                     }
-                }
-                label { class: "fl",
-                    span { class: "l", "Name" }
-                    input {
-                        class: "text-field",
-                        r#type: "text",
-                        maxlength: "{MAX_TITLE_CHARS}",
-                        placeholder: "{name}",
-                        initial_value: "{typed.0}",
-                        oninput: move |event: FormEvent| {
-                            let mut drafts = phone.drafts;
-                            drafts.write().new_agent.name = event.value();
-                        },
+                    // A command picked there would change the text the words go into.
+                    if !dictated.tools {
+                        FirstSlashList {}
                     }
                 }
                 div {
                     class: "composer",
                     class: if dictated.tools { "listening" },
+                    AttachmentList { to: MessageTo::NewAgent }
                     textarea {
                         id: Field::FirstMessage.id(),
                         class: "composer-input first-message",
@@ -302,6 +314,8 @@ fn PromptTools(form: NewAgentForm) -> Element {
     let mode_icon = composer::mode_icon(shown_mode.unwrap_or_default());
     rsx! {
         div { class: "composer-tools",
+            AttachButton { to: MessageTo::NewAgent }
+            FirstSlashButton {}
             button {
                 class: "menu-button model",
                 r#type: "button",

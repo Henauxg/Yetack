@@ -5749,7 +5749,32 @@ button.map-row:active {
   animation: fade-out var(--motion-out) var(--ease-in) forwards;
 }
 
+/* Over the fields above the first message, and no taller than they are: nothing scrolls to what
+   stands over the form's top. */
+.slash-list.first {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-height: min(290px, 40vh, 100%);
+}
+.slash-note {
+  padding: 8px 16px 10px;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.choice + .slash-note {
+  border-top: 1px solid var(--line-divider);
+}
+
 /* The new agent form. */
+
+.form-fields {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 
 .form.resting {
   opacity: 0.7;

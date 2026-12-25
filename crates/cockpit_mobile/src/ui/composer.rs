@@ -16,6 +16,7 @@ use super::quotes::QuoteRows;
 use super::slash_list::SlashList;
 use crate::composer_view::{self, ComposerView, Holds};
 use crate::dictation::Field;
+use crate::message_images::MessageTo;
 use crate::phone::Phone;
 use crate::phone_state::Picker;
 use crate::quotes_view;
@@ -94,7 +95,7 @@ pub fn Composer(agent: AgentId) -> Element {
         agent,
         Holds {
             just_sent: just_sent().is_some(),
-            attaching: phone.phone.read().is_attaching(agent),
+            attaching: phone.phone.read().is_attaching(MessageTo::Agent(agent)),
         },
     );
     let Some(ComposerView {
@@ -182,7 +183,7 @@ pub fn Composer(agent: AgentId) -> Element {
                     class: if exited { "exited" },
                     class: if dictated.tools { "listening" },
                     QuoteRows { agent }
-                    AttachmentList { agent }
+                    AttachmentList { to: MessageTo::Agent(agent) }
                     textarea {
                         id: "{field_id}",
                         class: "composer-input",
@@ -223,7 +224,7 @@ pub fn Composer(agent: AgentId) -> Element {
                     }
                     // Hidden, the tools go on reading the images picked.
                     div { class: "composer-tools", hidden: dictated.tools,
-                        AttachButton { agent, disabled: exited }
+                        AttachButton { to: MessageTo::Agent(agent), disabled: exited }
                         button {
                             class: "tap",
                             r#type: "button",

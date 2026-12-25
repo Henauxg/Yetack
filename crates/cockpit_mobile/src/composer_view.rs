@@ -15,7 +15,7 @@ use cockpit_app::state::product::Product;
 use cockpit_app::state::reload::{self, Reload};
 use cockpit_app::state::resume::{self, Resume};
 use cockpit_app::state::{AppState, Draft, Drafts, PaletteOrigin, Popover, harnesses, profiles};
-use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode};
+use cockpit_protocol::{AgentId, AgentStatus, CommandKind, PermissionMode, SlashCommand};
 
 /// The actions the slash button's menu lists before the commands. The others are the desktop's
 /// alone, or wait for the phone's files.
@@ -157,6 +157,14 @@ pub enum MenuRow {
 }
 
 impl MenuRow {
+    pub fn command(command: &SlashCommand) -> Self {
+        Self::Command {
+            name: command.name.clone(),
+            description: command.description.clone(),
+            kind: command.kind,
+        }
+    }
+
     /// What a tap on the row does.
     pub fn pick(&self) -> Option<MenuPick> {
         match self {
@@ -211,11 +219,7 @@ fn row(listed: PaletteEntry<'_>, exited: bool) -> MenuRow {
             action,
             disabled: exited && (action.needs_running_agent() || action == MenuAction::AttachImage),
         },
-        PaletteEntry::Command(command) => MenuRow::Command {
-            name: command.name.clone(),
-            description: command.description.clone(),
-            kind: command.kind,
-        },
+        PaletteEntry::Command(command) => MenuRow::command(command),
         PaletteEntry::Reload(reload) => MenuRow::Reload {
             reload,
             disabled: exited,

@@ -27,6 +27,7 @@ use crate::banner::Banner;
 use crate::blocks_places::AskedBlock;
 use crate::key::PhoneKey;
 use crate::map_view;
+use crate::message_images::MessageTo;
 use crate::needs_user::NeedsUser;
 use crate::project_places::EditedProject;
 use crate::server::{ConfirmedKey, Server};
@@ -210,8 +211,8 @@ pub struct PhoneState {
     pub banners: u32,
     /// The image shown over the whole screen.
     pub viewed_image: Option<Arc<Image>>,
-    /// How many picks of images the page still reads, by the agent whose message gets them.
-    pub attaching: BTreeMap<AgentId, u32>,
+    /// How many picks of images the page still reads, by the message that gets them.
+    pub attaching: BTreeMap<MessageTo, u32>,
     pub servers: BTreeMap<MachineId, Server>,
     /// The servers that wait for the user.
     pub stops: BTreeMap<MachineId, NeedsUser>,
@@ -252,21 +253,21 @@ pub struct PhoneState {
 }
 
 impl PhoneState {
-    /// The page reads images picked for `agent`'s message.
-    pub fn is_attaching(&self, agent: AgentId) -> bool {
-        self.attaching.contains_key(&agent)
+    /// The page reads images picked for the message.
+    pub fn is_attaching(&self, to: MessageTo) -> bool {
+        self.attaching.contains_key(&to)
     }
 
-    pub fn attaching_started(&mut self, agent: AgentId) {
-        let picks = self.attaching.entry(agent).or_default();
+    pub fn attaching_started(&mut self, to: MessageTo) {
+        let picks = self.attaching.entry(to).or_default();
         *picks = picks.saturating_add(1);
     }
 
-    pub fn attaching_ended(&mut self, agent: AgentId) {
-        if let Some(picks) = self.attaching.get_mut(&agent) {
+    pub fn attaching_ended(&mut self, to: MessageTo) {
+        if let Some(picks) = self.attaching.get_mut(&to) {
             *picks = picks.saturating_sub(1);
             if *picks == 0 {
-                self.attaching.remove(&agent);
+                self.attaching.remove(&to);
             }
         }
     }
@@ -852,16 +853,16 @@ mod tests {
     #[test]
     fn an_agents_picks_are_read_until_the_last_one_ends() {
         let mut phone = PhoneState::default();
-        let agent = AgentId::new(1);
+        let to = MessageTo::Agent(AgentId::new(1));
 
-        phone.attaching_started(agent);
-        phone.attaching_started(agent);
-        phone.attaching_ended(agent);
-        let one_left = phone.is_attaching(agent);
-        phone.attaching_ended(agent);
+        phone.attaching_started(to);
+        phone.attaching_started(to);
+        phone.attaching_ended(to);
+        let one_left = phone.is_attaching(to);
+        phone.attaching_ended(to);
 
         assert!(one_left);
-        assert!(!phone.is_attaching(agent));
+        assert!(!phone.is_attaching(to));
     }
 
     #[test]

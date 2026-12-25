@@ -3,10 +3,11 @@
 
 use std::time::{Duration, Instant};
 
-use cockpit_app::state::{Drafts, Utf16Offset, actions, quotes};
+use cockpit_app::state::{Drafts, Utf16Offset, actions, field_palette, quotes};
 use dioxus::prelude::*;
 
 use crate::dictation::{Dictation, Effect, Field, Landed, Phase, REFUSED};
+use crate::first_message::FIRST_MESSAGE;
 use crate::phone::Phone;
 use crate::speech::{FromSpeech, ToSpeech};
 use crate::ui;
@@ -168,6 +169,7 @@ impl Phone {
                 let prompt = &mut drafts.new_agent.prompt;
                 let written = landed.in_text(&prompt.text);
                 prompt.text = written.0.clone();
+                field_palette::close(&mut drafts, FIRST_MESSAGE);
                 Some(written)
             }
         }
@@ -425,6 +427,36 @@ mod tests {
 
         let drafts = phone.drafts.peek();
         assert_eq!(drafts.question(&question).other[0], "Now run it");
+    }
+
+    /// The list hides while the phone listens, and the words then change the text it is about.
+    #[test]
+    fn the_words_close_the_list_of_a_slash_word_in_the_first_message() {
+        let (mut state, mut own) = demo::agents();
+        let mut drafts = Drafts::default();
+        own.open_new_agent(&mut state, &mut drafts);
+        let (dom, phone) = app(state, own);
+        let is_listed = || field_palette::open(&phone.drafts.peek(), FIRST_MESSAGE).is_some();
+
+        let listed = dom.in_scope(ScopeId::APP, || {
+            let mut drafts = phone.drafts;
+            drafts.write().new_agent.prompt.text = "/rev".to_owned();
+            let caret = Utf16Offset::end_of("/rev");
+            field_palette::typed(
+                &phone.state.peek(),
+                &mut drafts.write(),
+                FIRST_MESSAGE,
+                "/rev",
+                caret,
+            );
+            let listed = is_listed();
+            talk(phone, Field::FirstMessage);
+            phone.keep_dictation();
+            listed
+        });
+
+        assert!(listed);
+        assert!(!is_listed());
     }
 
     #[test]

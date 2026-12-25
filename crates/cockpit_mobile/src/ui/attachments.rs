@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use cockpit_app::render;
 use cockpit_app::state::actions;
-use cockpit_protocol::{AgentId, Base64, Image, ImageMediaType, MAX_PROMPT_IMAGE_BYTES};
+use cockpit_app::state::prompt_box::{self, PromptField};
+use cockpit_protocol::{Base64, Image, ImageMediaType, MAX_PROMPT_IMAGE_BYTES};
 use dioxus::dioxus_core::spawn_forever;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ use super::icons::{Icon, IconKind};
 use super::images::{Thumbnail, ThumbnailSize};
 use super::parts::Fold;
 use super::presence::EXIT;
-use crate::message_images::{Attachment, Attachments};
+use crate::message_images::{self, Attachment, Attachments, MessageTo};
 use crate::phone::Phone;
 
 /// Opens the system's file chooser, then reads the images picked. What Claude does not read as it
@@ -63,8 +64,8 @@ enum PickReport {
     Done,
 }
 
-/// Lets the user choose images, and attaches them to `agent`'s message.
-pub fn choose_images(phone: Phone, agent: AgentId) {
+/// Lets the user choose images, and attaches them to the message.
+pub fn choose_images(phone: Phone, to: MessageTo) {
     // The menu that asks for it closes, which would end a task of its own.
     spawn_forever(async move {
         let mut script = document::eval(PICK_SCRIPT);
@@ -85,13 +86,13 @@ pub fn choose_images(phone: Phone, agent: AgentId) {
             match script.recv::<PickReport>().await {
                 Ok(PickReport::Reading) => {
                     reading = true;
-                    phone.change_phone(|own| own.attaching_started(agent));
+                    phone.change_phone(|own| own.attaching_started(to));
                 }
                 Ok(PickReport::Image {
                     name,
                     media_type,
                     data,
-                }) => attach(phone, agent, &name, Image { media_type, data }),
+                }) => attach(phone, to, &name, Image { media_type, data }),
                 Ok(PickReport::Unreadable { name, reason }) => {
                     tracing::warn!("cannot read an image: {reason}");
                     report(
@@ -107,20 +108,39 @@ pub fn choose_images(phone: Phone, agent: AgentId) {
             }
         }
         if reading {
-            phone.change_phone(|own| own.attaching_ended(agent));
+            phone.change_phone(|own| own.attaching_ended(to));
         }
     });
 }
 
-fn attach(phone: Phone, agent: AgentId, name: &str, image: Image) {
-    // The agent can close while the user chooses.
-    if !phone.state.peek().agents.contains_key(&agent) {
-        return;
+fn attach(phone: Phone, to: MessageTo, name: &str, image: Image) {
+    let mut added = Ok(());
+    match to {
+        MessageTo::Agent(agent) => {
+            // The agent can close while the user chooses.
+            if phone.state.peek().agents.contains_key(&agent) {
+                let mut drafts = phone.drafts;
+                added = actions::add_image(&mut drafts.write(), agent, image);
+            }
+        }
+        MessageTo::NewAgent => phone.update_form(|_, state, drafts| {
+            added = prompt_box::add_image(state, drafts, PromptField::NewAgent, image);
+        }),
     }
-    let mut drafts = phone.drafts;
-    let added = actions::add_image(&mut drafts.write(), agent, image);
     if let Err(too_large) = added {
         report(phone, too_large.note(name));
+    }
+}
+
+fn remove(phone: Phone, to: MessageTo, index: usize) {
+    match to {
+        MessageTo::Agent(agent) => {
+            let mut drafts = phone.drafts;
+            actions::remove_image(&mut drafts.write(), agent, index);
+        }
+        MessageTo::NewAgent => phone.update_form(|_, state, drafts| {
+            prompt_box::remove_image(state, drafts, PromptField::NewAgent, index);
+        }),
     }
 }
 
@@ -130,9 +150,9 @@ fn report(phone: Phone, note: String) {
 
 /// The + that attaches images. It spins while the page reads them.
 #[component]
-pub fn AttachButton(agent: AgentId, disabled: bool) -> Element {
+pub fn AttachButton(to: MessageTo, #[props(default)] disabled: bool) -> Element {
     let phone: Phone = use_context();
-    let reading = phone.phone.read().is_attaching(agent);
+    let reading = phone.phone.read().is_attaching(to);
     rsx! {
         button {
             class: "tap",
@@ -140,7 +160,7 @@ pub fn AttachButton(agent: AgentId, disabled: bool) -> Element {
             aria_label: actions::MenuAction::AttachImage.label(),
             aria_busy: reading,
             disabled: disabled || reading,
-            onclick: move |_| choose_images(phone, agent),
+            onclick: move |_| choose_images(phone, to),
             if reading {
                 span { class: "spinner", aria_hidden: true }
             } else {
@@ -150,9 +170,9 @@ pub fn AttachButton(agent: AgentId, disabled: bool) -> Element {
     }
 }
 
-/// The images attached to `agent`'s message, one line each, above its text.
+/// The images attached to the message, one line each, above its text.
 #[component]
-pub fn AttachmentList(agent: AgentId) -> Element {
+pub fn AttachmentList(to: MessageTo) -> Element {
     let phone: Phone = use_context();
     let mut attachments = use_hook(|| CopyValue::new(Attachments::default()));
     let mut exits = use_signal(|| 0_u32);
@@ -160,10 +180,9 @@ pub fn AttachmentList(agent: AgentId) -> Element {
     exits();
     let left = {
         let drafts = phone.drafts.read();
-        let images = drafts
-            .draft(agent)
-            .map_or(&[][..], |draft| draft.images.as_slice());
-        attachments.write().follow(images)
+        attachments
+            .write()
+            .follow(message_images::written(&drafts, to))
     };
     if !left.is_empty() {
         spawn(async move {
@@ -181,7 +200,7 @@ pub fn AttachmentList(agent: AgentId) -> Element {
         div { class: "attachments",
             div { class: "attachment-lines",
                 for line in lines {
-                    AttachmentLine { key: "{line.id}", agent, line }
+                    AttachmentLine { key: "{line.id}", to, line }
                 }
             }
         }
@@ -189,7 +208,7 @@ pub fn AttachmentList(agent: AgentId) -> Element {
 }
 
 #[component]
-fn AttachmentLine(agent: AgentId, line: Attachment) -> Element {
+fn AttachmentLine(to: MessageTo, line: Attachment) -> Element {
     let phone: Phone = use_context();
     let Attachment {
         image,
@@ -209,14 +228,12 @@ fn AttachmentLine(agent: AgentId, line: Attachment) -> Element {
                     aria_label: "Remove image {number}",
                     onmousedown: keep_focus,
                     onclick: move |_| {
-                        let mut drafts = phone.drafts;
                         let index = number.saturating_sub(1);
                         // A second tap that comes before the line goes would take the next image.
-                        let holds = drafts.peek().draft(agent).is_some_and(|draft| {
-                            draft.images.get(index) == Some(&*image)
-                        });
+                        let holds = message_images::written(&phone.drafts.peek(), to).get(index)
+                            == Some(&*image);
                         if holds {
-                            actions::remove_image(&mut drafts.write(), agent, index);
+                            remove(phone, to, index);
                         }
                     },
                     Icon { kind: IconKind::Close, size: 17 }
