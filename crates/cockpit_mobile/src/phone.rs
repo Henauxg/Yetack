@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::Prefs;
 use cockpit_app::sample::terminals::{Answered, SampleTerminals};
 use cockpit_app::sample::{self, SampleAgent, agent_changes};
 use cockpit_app::state::machine_load::LoadView;
@@ -64,6 +65,8 @@ pub struct Phone {
     storage: CopyValue<Option<Storage>>,
     /// The messages not sent yet, as the file has them.
     kept_unsent: CopyValue<SavedUnsent>,
+    /// The preferences, as the file has them, or as the app started without one.
+    kept_prefs: CopyValue<Prefs>,
     link: Coroutine<ToLinks>,
     /// A signal of its own: each word heard changes it alone.
     pub dictation: Signal<Dictation>,
@@ -238,6 +241,7 @@ impl Phone {
             self.keep_dictation();
         }
         self.keep_unsent();
+        self.keep_prefs();
     }
 
     pub fn save_dictation(&self, settings: &DictationSettings) {
@@ -281,6 +285,23 @@ impl Phone {
             Err(error) => tracing::warn!("{}", state::error_chain(&error)),
         }
     }
+
+    /// Saves the preferences, when they changed since the last time.
+    fn keep_prefs(&self) {
+        let storage = self.storage.peek();
+        let Some(storage) = storage.as_ref() else {
+            return;
+        };
+        let prefs = self.state.peek().prefs.clone();
+        let mut kept = self.kept_prefs;
+        if *kept.peek() == prefs {
+            return;
+        }
+        match storage.save_prefs(&prefs) {
+            Ok(()) => kept.set(prefs),
+            Err(error) => tracing::warn!("{}", state::error_chain(&error)),
+        }
+    }
 }
 
 fn save(storage: Option<&Storage>, servers: Vec<Server>) -> Result<(), String> {
@@ -315,6 +336,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         kept.unwrap_or_default()
     });
     let kept_unsent = use_hook(|| CopyValue::new(kept.clone()));
+    let kept_prefs = use_hook(|| CopyValue::new(initial.prefs.clone()));
     let (state, drafts) = use_hook(|| {
         let mut state = initial;
         let mut drafts = unsent::restore(kept.messages, &initial_phone.servers);
@@ -358,12 +380,14 @@ pub fn use_phone(startup: Startup) -> Phone {
         feed: provided_feed,
         storage: stored,
         kept_unsent,
+        kept_prefs,
         link,
         dictation,
         speech,
         is_in_front,
     });
     use_unsent_kept(provided);
+    use_prefs_kept(provided);
     use_page_kept(provided);
     use_started_shown(provided);
     use_moved_shown(provided);
@@ -417,22 +441,43 @@ fn use_git_shown(phone: Phone) {
     });
 }
 
-/// How long the typing pauses before the message is saved.
+/// How long the typing, or the changes of the preferences, pause before the app saves.
 const KEPT_AFTER: Duration = Duration::from_secs(1);
 
 /// Keeps the messages not sent yet, for an app that ends without a word.
 fn use_unsent_kept(phone: Phone) {
-    let mut change = use_hook(|| CopyValue::new(0_u32));
     let form = use_memo(move || saved_form::choices(&phone.state.read()));
+    use_kept(
+        move || {
+            phone.drafts.read();
+            form.read();
+        },
+        move || phone.keep_unsent(),
+    );
+}
+
+/// Keeps the preferences, for an app that ends without a word.
+fn use_prefs_kept(phone: Phone) {
+    let prefs = use_memo(move || phone.state.read().prefs.clone());
+    use_kept(
+        move || {
+            prefs.read();
+        },
+        move || phone.keep_prefs(),
+    );
+}
+
+/// Runs `keep` once what `follow` reads stays the same for `KEPT_AFTER`.
+fn use_kept(follow: impl Fn() + 'static, keep: impl Fn() + Copy + 'static) {
+    let mut change = use_hook(|| CopyValue::new(0_u32));
     use_effect(move || {
-        phone.drafts.read();
-        form.read();
+        follow();
         let this = change.peek().wrapping_add(1);
         change.set(this);
         spawn(async move {
             tokio::time::sleep(KEPT_AFTER).await;
             if *change.peek() == this {
-                phone.keep_unsent();
+                keep();
             }
         });
     });
@@ -1068,6 +1113,28 @@ mod tests {
             phone.update(|state, own| own.cancel_new_agent(state));
         });
         run_until(&mut dom, || !holds("tides")).await;
+    }
+
+    #[tokio::test]
+    async fn a_change_of_the_preferences_is_saved_soon_and_as_the_app_goes_behind() {
+        let temp = tempfile::tempdir().unwrap();
+        let saved = || {
+            let storage = Storage::open(temp.path().to_owned()).unwrap();
+            storage.prefs().unwrap().map(|prefs| prefs.file_view.wrap)
+        };
+        let (mut dom, phone) = live(temp.path());
+        let toggle = |dom: &VirtualDom| {
+            dom.in_scope(ScopeId::APP, || {
+                phone.update(|state, _| actions::toggle_wrap(state));
+            });
+        };
+
+        toggle(&dom);
+        run_until(&mut dom, || saved() == Some(false)).await;
+        toggle(&dom);
+        dom.in_scope(ScopeId::APP, || phone.behind());
+
+        assert_eq!(saved(), Some(true), "saved at once as the app goes behind");
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::pages::{self, Page};
+use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::{AppState, Drafts, NewAgentForm};
 use cockpit_protocol::{Effort, PermissionMode, ProfileId};
 use serde::{Deserialize, Serialize};
@@ -26,7 +27,7 @@ pub struct SavedForm {
     choices: Choices,
 }
 
-/// What the form's menus picked. The project is left out: the app's projects end with it.
+/// What the form's menus picked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choices {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,6 +38,8 @@ pub struct Choices {
     mode: Option<PermissionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile: Option<ProfileId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<ProjectKey>,
 }
 
 /// The open form's machine and choices: with the drafts, all that `collect` reads.
@@ -47,6 +50,7 @@ pub fn choices(state: &AppState) -> Option<(MachineId, Choices)> {
         effort: form.effort,
         mode: form.mode,
         profile: form.profile,
+        project: form.project.clone(),
     };
     Some((form.machine, choices))
 }
@@ -71,7 +75,7 @@ pub fn collect(
 }
 
 /// Puts a kept form back, for the next time the user opens it. One of a server the app no longer
-/// has is left out.
+/// has is left out, and so is its project when the app no longer has it.
 pub fn restore(
     kept: SavedForm,
     state: &mut AppState,
@@ -86,13 +90,19 @@ pub fn restore(
         effort,
         mode,
         profile,
+        project,
     } = kept.choices;
+    let project = project.filter(|project| match project {
+        ProjectKey::Kept(id) => state.prefs.projects.list.iter().any(|kept| kept.id == *id),
+        ProjectKey::Repository(_) | ProjectKey::None => true,
+    });
     let form = NewAgentForm {
         machine,
         model,
         effort,
         mode,
         profile,
+        project,
         defaults_folder: PathBuf::from(kept.folder.trim()),
         ..NewAgentForm::default()
     };
@@ -104,7 +114,7 @@ pub fn restore(
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::state::actions;
+    use cockpit_app::state::{actions, projects};
 
     use super::*;
     use crate::phone_state::PhoneState;
@@ -136,6 +146,7 @@ mod tests {
             form.effort = Some(Effort::High);
             form.mode = Some(PermissionMode::Plan);
             form.profile = Some(ProfileId::new(2));
+            form.project = Some(ProjectKey::None);
         });
         drafts.new_agent.prompt.text = "Fix the tides".to_owned();
         drafts.new_agent.name = "Tides".to_owned();
@@ -168,6 +179,25 @@ mod tests {
 
         assert_eq!(cancelled, None);
         assert_eq!(empty, None);
+    }
+
+    /// The preferences, which hold the projects, are another file: it may be damaged alone.
+    #[test]
+    fn a_project_the_app_no_longer_has_is_not_picked_again() {
+        let (mut state, phone, drafts) = filled();
+        let project = ProjectKey::Kept(projects::create(&mut state, "Harbor maps"));
+        actions::with_new_agent_form(&mut state, |form| form.project = Some(project.clone()));
+        let kept = collect(&state, &drafts, &phone.servers).unwrap();
+        let picked = |state: &AppState| state.ui.pages.new_agent().unwrap().project.clone();
+
+        let (mut with_it, phone, mut drafts) = app(&["lark"]);
+        with_it.prefs = state.prefs.clone();
+        restore(kept.clone(), &mut with_it, &mut drafts, &phone.servers);
+        let (mut without, phone, mut drafts) = app(&["lark"]);
+        restore(kept, &mut without, &mut drafts, &phone.servers);
+
+        assert_eq!(picked(&with_it), Some(project));
+        assert_eq!(picked(&without), None);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 //! What the app keeps in its own folder: the servers, the host keys the user confirmed, the
-//! messages not sent yet, the new agent form that holds one, the agent whose page is open, and the
-//! choices for dictation.
+//! messages not sent yet, the new agent form that holds one, the agent whose page is open, the
+//! preferences, and the choices for dictation.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use cockpit_app::prefs::Prefs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,7 @@ const SERVERS_FILE: &str = "servers.json";
 const UNSENT_FILE: &str = "unsent.json";
 const OPEN_PAGE_FILE: &str = "open_page.json";
 const DICTATION_FILE: &str = "dictation.json";
+const PREFS_FILE: &str = "prefs.json";
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +121,16 @@ impl Storage {
 
     pub fn save_open_page(&self, agent: Option<SavedAgent>) -> Result<(), StorageError> {
         write(self.folder.join(OPEN_PAGE_FILE), &SavedPage { agent })
+    }
+
+    /// The shared preferences, `None` until the app saves some.
+    pub fn prefs(&self) -> Result<Option<Prefs>, StorageError> {
+        let saved: Option<Prefs> = read(self.folder.join(PREFS_FILE))?;
+        Ok(saved.map(Prefs::checked))
+    }
+
+    pub fn save_prefs(&self, prefs: &Prefs) -> Result<(), StorageError> {
+        write(self.folder.join(PREFS_FILE), prefs)
     }
 
     /// A missing file holds no choice.
@@ -223,6 +235,7 @@ mod tests {
             "effort": "high",
             "mode": "plan",
             "profile": 2,
+            "project": "kept:3",
         } });
         std::fs::write(&file, saved.to_string()).unwrap();
 
@@ -277,6 +290,30 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             saved
         );
+    }
+
+    #[test]
+    fn the_preferences_read_back_from_their_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        let unset = storage.prefs().unwrap();
+        let file = temp.path().join("prefs.json");
+        std::fs::write(
+            &file,
+            r#"{"file_view":{"wrap":true},"sidebar":{"width":1}}"#,
+        )
+        .unwrap();
+
+        let read = storage.prefs().unwrap().unwrap();
+        storage.save_prefs(&read).unwrap();
+
+        assert_eq!(unset, None);
+        assert!(read.file_view.wrap);
+        assert_eq!(
+            read.sidebar.width, None,
+            "a value no window can use is dropped"
+        );
+        assert_eq!(storage.prefs().unwrap(), Some(read));
     }
 
     #[test]

@@ -56,6 +56,7 @@ mod waiting_view;
 
 use std::path::PathBuf;
 
+use cockpit_app::prefs::Prefs;
 use cockpit_app::state;
 use cockpit_app::state::AppState;
 use tracing_subscriber::EnvFilter;
@@ -127,6 +128,9 @@ fn start(
     match opened {
         Ok((servers, storage)) => {
             let mut phone = PhoneState::with_servers(&mut state, servers);
+            if let Some(prefs) = saved_prefs(&storage) {
+                state.prefs = prefs;
+            }
             if reopens_page {
                 let page = storage.open_page().unwrap_or_else(|error| {
                     tracing::warn!("{}", state::error_chain(&error));
@@ -148,6 +152,14 @@ fn start(
     }
 }
 
+/// `None` leaves the phone's defaults, as a damaged file does: a preference never stops the app.
+fn saved_prefs(storage: &Storage) -> Option<Prefs> {
+    storage.prefs().unwrap_or_else(|error| {
+        tracing::warn!("{}", state::error_chain(&error));
+        None
+    })
+}
+
 /// A damaged file only loses the choices: the app asks again before the voice leaves the phone.
 fn saved_dictation(storage: &Storage) -> Dictation {
     let settings = storage.dictation().unwrap_or_else(|error| {
@@ -160,6 +172,7 @@ fn saved_dictation(storage: &Storage) -> Dictation {
 #[cfg(test)]
 mod tests {
     use cockpit_app::machine::MachineId;
+    use cockpit_app::state::{actions, projects};
     use cockpit_protocol::AgentId;
 
     use super::*;
@@ -195,6 +208,36 @@ mod tests {
 
         std::fs::write(temp.path().join("open_page.json"), "damaged").unwrap();
         assert_eq!(reopening(true), None, "the app starts all the same");
+    }
+
+    #[test]
+    fn the_app_starts_with_the_preferences_it_saved_or_the_phones_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let started = || {
+            let folder = Some(temp.path().to_owned());
+            let (state, ..) = start(
+                &Platform::new().unwrap(),
+                folder,
+                /* reopens_page */ false,
+            );
+            state
+        };
+        let mut first = started();
+        let defaults = first.prefs.clone();
+        projects::create(&mut first, "Harbor maps");
+        Grouping::Machine.apply(&mut first);
+        actions::toggle_wrap(&mut first);
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        storage.save_prefs(&first.prefs).unwrap();
+
+        let again = started();
+        std::fs::write(temp.path().join("prefs.json"), "damaged").unwrap();
+        let damaged = started();
+
+        assert_eq!(again.prefs, first.prefs);
+        assert_eq!(Grouping::of(&again), Grouping::Machine);
+        assert_eq!(damaged.prefs, defaults, "the app starts all the same");
+        assert_eq!(Grouping::of(&damaged), Grouping::ProjectThenMachine);
     }
 
     #[test]
