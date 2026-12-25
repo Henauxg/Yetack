@@ -2,9 +2,11 @@
 
     python merge.py <branch> [-F <message file, or - for the input>] [--unfinished]
 
+`merge_loop.py` runs the checks first, and starts again when the default branch moved meanwhile.
+
 It stops before it changes anything when the branch is not ready: uncommitted files, commits of the
-default branch it lacks, or a step that `/implement-status` does not show as done (`--unfinished`
-merges all the same). The push comes first: refused, it leaves everything as it was.
+default branch it lacks, or a step that `/implementation-status` does not show as done
+(`--unfinished` merges all the same). The push comes first: refused, it leaves everything as it was.
 
 The message is the branch's own when it has a single commit. With several, give one with `-F`.
 """
@@ -15,10 +17,10 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-for sibling in ("shared", "implement-status"):
+for sibling in ("shared", "implementation-status"):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / sibling))
 
-import status  # noqa: E402
+import implementation_status as status  # noqa: E402
 from commands import (  # noqa: E402
     Stop,
     ask,
@@ -119,7 +121,8 @@ def clean_up(
     return left
 
 
-def merge(branch: str, file: str | None, unfinished: bool) -> str:
+def merge(branch: str, file: str | None, unfinished: bool, text: str | None = None) -> str:
+    """`text` is the message, for a caller that read it already."""
     need("git", "fetch", "-q", "origin")
     main = main_branch()
     if not main.startswith("origin/"):
@@ -129,7 +132,7 @@ def merge(branch: str, file: str | None, unfinished: bool) -> str:
     on_remote = commit_of(f"refs/remotes/origin/{branch}") is not None
     first = Path(need("git", "worktree", "list", "--porcelain").splitlines()[0].split(" ", 1)[1])
     folders = worktrees()
-    commit = push_squashed(branch, main, message(branch, main, file))
+    commit = push_squashed(branch, main, text or message(branch, main, file))
     if status.read(status.record_path(branch)) is not None:
         status.set_step(branch, "merge", "done", "", commit)
     left = clean_up(branch, name, commit, first, folders)

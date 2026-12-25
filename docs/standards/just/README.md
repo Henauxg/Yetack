@@ -25,6 +25,15 @@ default:
 | `docs` | Builds the docs, warnings as errors | |
 | `test` | Runs the tests | |
 
+Two more are for `merge_loop.py`, which the `implementation` skill merges with. When the default branch moved after every check passed on a branch, it brings that in and runs only these:
+
+| Recipe | What it does |
+| --- | --- |
+| `check-merge` | Checks the format and runs clippy, which also compiles the tests |
+| `test-crate <crate>` | Runs the tests of one crate, for each crate that the branch changes |
+
+CI runs the other tests after the push. A project where that is not enough replaces them with recipes that check more.
+
 `just fmt` formats the code, and `just update-standard` updates the project's copy of this repository.
 
 ## Adapt them
@@ -38,7 +47,9 @@ A recipe or a variable in the project's `justfile` replaces the shared one of th
   check: check-rust check-js
   ```
 
-- **Choose the crates and features** that `clippy`, `docs` and `test` build. The default is `--workspace --all-features`.
+  Add it to `check-merge` too when it is quick.
+
+- **Choose the crates and features** that `clippy`, `docs` and `test` build. The default is `--workspace --all-features`. `test-crate` turns on all of its crate's features: a project that builds with others writes its own.
 
   ```just
   cargo_scope := "--workspace"

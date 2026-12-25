@@ -1,9 +1,9 @@
 """Keeps where each implementation stands, and shows it as a table.
 
-    python status.py                            shows the plans under way, or the last one
-    python status.py start "<title>"            starts a plan on the current branch
-    python status.py run <step> -- <command>    runs a command, and records whether it passed
-    python status.py set <step> <state> [note]  records a step of the current branch's plan
+    implementation_status.py                            shows the plans under way, or the last one
+    implementation_status.py start "<title>"            starts a plan on the current branch
+    implementation_status.py run <step> -- <command>    runs a command, and records how it went
+    implementation_status.py set <step> <state> [note]  records a step of the current branch's plan
 
 A state is done, waiting, failed, or skip for a step that does not apply. `--branch` names another
 branch than the current one. `set merge done --commit <hash>` names the commit that merged the plan.
@@ -18,11 +18,14 @@ import argparse
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import IO
 from urllib.parse import quote
 from zlib import crc32
 
@@ -34,6 +37,7 @@ from commands import Stop, ask, commit_of, holds, main_branch, uncommitted, work
 ICONS = {"done": "✅", "waiting": "⏳", "failed": "❌"}
 STEPS = ["Implement", "Checks", "Review", "Review style", "Merge", "CI"]
 SHOWN_LINES = 40
+END_SECONDS = 10
 
 
 # The records
@@ -43,6 +47,8 @@ def folder() -> Path:
     found = ask("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
     if found is None:
         raise Stop("this is no git repository")
+    # Every worktree shares this folder, also one whose copy of this script is older: a new name
+    # would hide the plans under way.
     return Path(found) / "implement-status"
 
 
@@ -97,9 +103,55 @@ def step_name(step: str) -> str:
     return known.get(step.lower().replace("-", " "), step)
 
 
-def run_step(branch: str, step: str, command: list[str]) -> int:
+def run_watched(
+    command: list[str], output: IO[str], give_up: Callable[[], bool], every: float
+) -> int | None:
+    """The command's exit code, or `None` once `give_up`, asked every so many seconds, ended it."""
+    # In a session of its own, so that its end is also that of what it started.
+    apart = os.name != "nt"
+    running = subprocess.Popen(
+        command, stdout=output, stderr=subprocess.STDOUT, start_new_session=apart
+    )
+    try:
+        while True:
+            try:
+                return running.wait(every)
+            except subprocess.TimeoutExpired:
+                if give_up():
+                    return None
+    finally:
+        if running.poll() is None:
+            end(running)
+
+
+def end(running: subprocess.Popen) -> None:
+    """Ends a command that `run_watched` started, and what it started."""
+    if os.name == "nt":
+        ask("taskkill", "/F", "/T", "/PID", str(running.pid))
+        running.wait()
+        return
+    for how in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(running.pid, how)
+            running.wait(END_SECONDS)
+        except ProcessLookupError:
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def run_step(
+    branch: str,
+    step: str,
+    command: list[str],
+    give_up: Callable[[], bool] | None = None,
+    every: float = 60,
+) -> int | None:
     """Runs the command and records whether it passed. A step may take several commands, each in a
-    run of its own: it is done once the last run of each passed on the same code."""
+    run of its own: it is done once the last run of each passed on the same code.
+
+    With `give_up`, asked every so many seconds, the command may end early: the answer is then
+    `None`, and nothing is recorded."""
     if uncommitted(Path.cwd()):
         raise Stop("commit first: a result belongs to a commit, and there are uncommitted files")
     name, commit = step_name(step), commit_of("HEAD")
@@ -110,22 +162,35 @@ def run_step(branch: str, step: str, command: list[str]) -> int:
     started = time.monotonic()
     with log.open("w", encoding="utf-8") as output:
         try:
-            code = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT).returncode
+            if give_up is None:
+                code = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT).returncode
+            else:
+                code = run_watched(command, output, give_up, every)
         except FileNotFoundError as error:
             raise Stop(f"{command[0]} is not installed") from error
+    if code is None:
+        return None
     seconds = time.monotonic() - started
 
     plan = read(record_path(branch)) or new_plan(branch, branch)
     before = plan["steps"].get(name, {})
     runs = before.get("runs", {}) if same_tree(before.get("commit", ""), commit) else {}
     runs[line] = code == 0
+    # Where each command last passed, on older code too. A failure forgets them all.
+    passed_at = {**before.get("passed", {}), line: commit} if code == 0 else {}
     failed = [f"`{one}`" for one, passed in runs.items() if not passed]
     if failed:
         state, note = "failed", f"{', '.join(failed)} failed"
     else:
         state = "done"
         note = f"`{line}` passed" if len(runs) == 1 else f"{len(runs)} commands passed"
-    plan["steps"][name] = {"state": state, "note": note, "commit": commit, "runs": runs}
+    plan["steps"][name] = {
+        "state": state,
+        "note": note,
+        "commit": commit,
+        "runs": runs,
+        "passed": passed_at,
+    }
     plan["changed"] = now()
     write(plan)
 
@@ -135,6 +200,13 @@ def run_step(branch: str, step: str, command: list[str]) -> int:
         print("\n".join(lines[-SHOWN_LINES:]))
         print(f"The whole output: {log}")
     return 0 if code == 0 else 1
+
+
+def limit_checks(branch: str, note: str) -> None:
+    """Says that the checks which just passed are enough, though they are not all of them."""
+    plan = read(record_path(branch))
+    plan["steps"]["Checks"].update(note=note, limited=True)
+    write(plan)
 
 
 def set_step(branch: str, step: str, state: str, note: str, commit: str | None) -> None:
@@ -369,7 +441,7 @@ def main() -> int:
         else:
             set_step(branch, args.step, args.state, args.note, args.commit)
     except Stop as error:
-        print(f"implement-status: {error}", file=sys.stderr)
+        print(f"implementation-status: {error}", file=sys.stderr)
         return 1
     return 0
 

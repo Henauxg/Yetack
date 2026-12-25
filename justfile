@@ -126,6 +126,15 @@ clippy-fast:
     cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
 
+# `merge_loop.py` runs these two when main moved after every check passed (docs/standards/just/README.md).
+
+# Checks a finished branch again once it holds the newer main: `check-fast` without the tests.
+check-merge: fmt-check clippy-fast check-js shellcheck check-docs
+
+# Runs one crate's tests, with the features `test-fast` gives it.
+test-crate crate:
+    cargo test -q -p {{ crate }} --locked {{ if crate == "cockpit_desktop" { "--no-default-features" } else if crate == "cockpit_client" { "--features russh" } else if crate == "cockpit_mobile" { "--features app" } else { "" } }}
+
 # deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
 
 # Lints the scripts the apps run in their pages and checks their types, and checks the format of the scripts and the style sheets.

@@ -43,6 +43,15 @@ docs:
 test:
     cargo test -q {{ cargo_scope }} --locked
 
+# `merge_loop.py` runs these two when the default branch moved after every check passed.
+
+# Checks a finished branch again once it holds the newer default branch: all but the tests and the docs.
+check-merge: fmt-check clippy
+
+# Runs one crate's tests.
+test-crate crate:
+    cargo test -q -p {{ crate }} --all-features --locked
+
 # Copies the coding standards and the skills of dev-standards, staged: its main branch, or a tag, a branch or a full commit hash.
 update-standard ref="main":
     {{ python }} docs/standards/update.py '{{ ref }}'

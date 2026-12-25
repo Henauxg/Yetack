@@ -8,7 +8,7 @@ Read [README.md](README.md) for what it does and [docs/architecture.md](docs/arc
 
 ## How to develop
 
-The steps are those of the `implement` skill, with these of the project's own:
+The steps are those of the `implementation` skill, with these of the project's own:
 
 - For a new screen or a large change to the interface, make an HTML mockup before the code: one self-contained file that reuses the app's style sheet, with screenshots.
   `just mockup-stylesheet` prints the desktop's and `just mockup-stylesheet mobile` the phone's, each followed by `contrib/mockup.css`: without that file, the scroll wheel does nothing in a mockup.
@@ -18,6 +18,7 @@ The steps are those of the `implement` skill, with these of the project's own:
   Delete `docs/mockups/<topic>/` in the branch's last commit before the merge, so that `main` never holds it.
 - Run `just fmt` and `just check-fast` in the dev shell before a commit.
   `just check-fast` leaves out the docs' build, and dictation, whose C++ build takes minutes: run `just check` instead for a change to dictation.
+  So merge with `merge_loop.py <branch> --check "just check-fast"`, but for a change to dictation.
 - When a change touches both the daemon and the desktop app, run `/review fix` in two agents at once, one per side, each over the whole branch.
 - The merge is the maintainer's. Working for a contributor, stop before it and open a pull request, as [CONTRIBUTING.md](CONTRIBUTING.md) says.
 
