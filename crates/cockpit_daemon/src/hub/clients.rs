@@ -107,9 +107,9 @@ impl Clients {
     }
 
     /// Sends a message that has no number and no log to every client, but for a terminal's
-    /// output, which goes to the clients that get that terminal's. A client whose queue is full
-    /// misses it rather than being dropped, and so does one with no more than `spare` places
-    /// left, since an event that finds the queue full drops the client.
+    /// output and sizes, which go to the clients that get that terminal's output. A client whose
+    /// queue is full misses it rather than being dropped, and so does one with no more than
+    /// `spare` places left, since an event that finds the queue full drops the client.
     pub(super) fn send_unnumbered(&mut self, message: &ServerMessage, spare: usize) {
         let frame = match Frame::encode(message) {
             Ok(frame) => frame,
@@ -144,12 +144,12 @@ impl Clients {
     }
 }
 
-/// The terminal whose output `message` carries, if it carries some.
+/// The terminal whose output, or whose size over it, `message` carries, if it carries one.
 fn output_writer(message: &ServerMessage) -> Option<TerminalId> {
     match message {
         ServerMessage::Terminal(TerminalUpdate {
             terminal,
-            change: TerminalChange::Output { .. },
+            change: TerminalChange::Output { .. } | TerminalChange::Resized { .. },
             ..
         }) => Some(*terminal),
         _ => None,

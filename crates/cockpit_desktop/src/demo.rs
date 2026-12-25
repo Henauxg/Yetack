@@ -15,7 +15,7 @@ use cockpit_app::machine_config::{
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
 use cockpit_app::sample::acp::ACP_AGENT;
-use cockpit_app::sample::terminals::{SERVER_OUTPUT, TESTS_OUTPUT};
+use cockpit_app::sample::terminals::{SERVER_LOG, SERVER_OUTPUT, SampleSize, TESTS_OUTPUT};
 use cockpit_app::sample::{
     self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, CODEX_AGENT, CODEX_IDLE_AGENT,
     COUNT_ANSWER, COUNT_ITEM, ERROR_FILE, FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER,
@@ -48,8 +48,9 @@ use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
     Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop, terminals,
 };
-use cockpit_app::terminal_page::FIT_SETTLE_MS;
+use cockpit_app::terminal_page::{FIT_SETTLE_MS, OutputPart};
 use cockpit_client::RequestError;
+use cockpit_link::TerminalOutput;
 use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
     BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeRoute,
@@ -64,8 +65,8 @@ use cockpit_protocol::{
     Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
     SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
     SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
-    TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    TerminalInfo, TerminalOwner, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp,
+    TranscriptItem, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -122,6 +123,36 @@ fn demo_terminal() -> TerminalId {
 /// devbox's invoice agent.
 fn machine_terminal() -> TerminalId {
     TerminalId::new(2)
+}
+
+/// [`machine_terminal`] as the daemon knows its size: a phone's, on which the user typed last.
+pub fn machine_terminal_size() -> SampleSize {
+    SampleSize::of_another_device(TerminalSize { cols: 56, rows: 38 })
+}
+
+/// The size that the page hears after `request`, when that is about [`machine_terminal`].
+pub fn terminal_size_after(size: &mut SampleSize, request: &Request) -> Option<TerminalOutput> {
+    let new = match request {
+        Request::TerminalResize(params) if params.terminal == machine_terminal() => {
+            size.resize(params.size)
+        }
+        Request::TerminalInput(params)
+            if params.terminal == machine_terminal() && !params.answer =>
+        {
+            size.lead()?
+        }
+        _ => return None,
+    };
+    Some(TerminalOutput {
+        agent: None,
+        terminal: machine_terminal(),
+        offset: u64::try_from(machine_terminal_output().len()).unwrap_or(u64::MAX),
+        part: OutputPart::Size(new),
+    })
+}
+
+fn machine_terminal_output() -> String {
+    [SERVER_OUTPUT, SERVER_LOG].concat()
 }
 
 /// The agent of the devbox that owns [`machine_terminal`], by the devbox's ids.
@@ -2495,8 +2526,12 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 
             Ok(ResponseBody::TerminalScreen {
                 offset: 0,
-                data: BASE64.encode(SERVER_OUTPUT),
-                sizes: Vec::new(),
+                data: BASE64.encode(machine_terminal_output()),
+                sizes: vec![TerminalSizeAt {
+                    offset: 0,
+                    size: machine_terminal_size().shell(),
+                }],
+                tells_sizes: true,
             })
         }
         Request::TerminalAttach(params) if params.terminal == demo_terminal() => {
@@ -2508,6 +2543,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 data: BASE64.encode(TESTS_OUTPUT),
                 // The demo runs no PTY, so its terminal never took a size.
                 sizes: Vec::new(),
+                tells_sizes: false,
             })
         }
         Request::AgentTerminalOpen(_) | Request::MachineTerminalOpen(_) => {

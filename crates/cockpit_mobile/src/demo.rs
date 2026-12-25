@@ -105,6 +105,7 @@ pub enum Scene {
     Subagent,
     SubagentWaits,
     Terminal,
+    SharedTerminal,
     NewAgent,
     NewAgentFolder,
     NewAgentProfile,
@@ -406,9 +407,10 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
                 }
             }
         }
-        Scene::Terminal => {
+        Scene::Terminal | Scene::SharedTerminal => {
             let agent = open_first(&mut state, &mut phone);
-            let terminal = MachineId::of(agent).app_terminal(TerminalId::new(1));
+            let number = if scene == Scene::Terminal { 1 } else { 2 };
+            let terminal = MachineId::of(agent).app_terminal(TerminalId::new(number));
             phone.show_terminal(&mut state, agent, terminal);
         }
         Scene::NewAgent | Scene::NewAgentFolder | Scene::NewAgentProfile | Scene::ResumeSession => {
@@ -1207,6 +1209,7 @@ mod tests {
                 "subagent",
                 "subagent-waits",
                 "terminal",
+                "shared-terminal",
                 "new-agent",
                 "new-agent-folder",
                 "new-agent-profile",

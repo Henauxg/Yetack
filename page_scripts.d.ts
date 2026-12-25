@@ -57,7 +57,7 @@ declare function osc8Filter(): {
 };
 
 /**
- * `cockpit_app`'s `terminal_page/terminal_screen.js`: what the terminals of both apps do with
+ * `cockpit_app`'s `terminal_page/shell_size.js` and `terminal_page/terminal_screen.js`: what the terminals of both apps do with
  * ghostty-web, in front of `terminal_pane.js` and `terminal.js`, whose `send` it calls. `Term` and
  * the instances behind it are ghostty-web's, which has no types here.
  */
@@ -81,18 +81,47 @@ declare function webLinksAt(
 }[];
 type ShellSize = { cols: number; rows: number };
 declare function resizeTo(term: any, size: ShellSize): void;
+type SizeKeeper = {
+  follow(): void;
+  fit(size: ShellSize): void;
+  replayed(size: ShellSize | null, fresh: boolean): void;
+  take(size: ShellSize): void;
+  isAway(): boolean;
+  scale(): number;
+  isZoomed(): boolean;
+  canZoom(): boolean;
+  zoomAt(point: { x: number; y: number }): void;
+  pan(right: number, down: number): number;
+  dispose(): void;
+};
+type Extent = { width: number; height: number };
+declare function wholeScale(content: Extent, room: Extent): number;
+declare function sizeKeeperFor(
+  term: any,
+  box: HTMLElement,
+  app: {
+    roomFor(content: Extent, zoomed: boolean): Extent & { top: number };
+    sendSize(size: ShellSize): void;
+    tell(size: ShellSize | null): void;
+  },
+): SizeKeeper;
+declare function sizeNoteFor(use: () => void): {
+  note: HTMLElement;
+  show(size: ShellSize | null): void;
+};
 declare function replay(
   entry: {
     term: any;
     replaying: { on: boolean; answers: boolean };
     hyperlinks: { reset(): void };
     sendAnswer(data: string): void;
-    sendSize(size: ShellSize): void;
+    sizer: SizeKeeper;
   },
   start: number,
   data: Uint8Array,
   sizes: { offset: number; size: ShellSize }[],
   fresh: boolean,
+  tells: boolean,
 ): void;
 declare function tellAnswersApart(
   term: any,

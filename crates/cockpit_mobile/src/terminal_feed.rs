@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::terminals::DockedTerminal;
+use cockpit_app::terminal_page::OutputPart;
 use cockpit_protocol::TerminalId;
 use dioxus::prelude::ScopeId;
 use tokio::sync::mpsc;
@@ -17,11 +18,11 @@ use tokio::sync::mpsc;
 /// terminal. Past it, the page asks for the kept output rather than read a long backlog.
 const MOST_WAITING: usize = 512 * 1024 / 3 * 4;
 
-/// Output a shell wrote: `data`, base64, starts at byte `offset` of all it wrote.
+/// Output a shell wrote, or a new size of it: `part` starts at byte `offset` of all it wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     pub offset: u64,
-    pub data: String,
+    pub part: OutputPart,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,10 +51,19 @@ struct OpenScreen {
 }
 
 impl Output {
+    /// The base64 it carries.
+    fn data(&self) -> &str {
+        match &self.part {
+            OutputPart::Data(data) => data,
+            OutputPart::Size(_) => "",
+        }
+    }
+
     /// The byte after its last one.
     fn end(&self) -> u64 {
-        let padding = self.data.bytes().rev().take_while(|&byte| byte == b'=');
-        let length = (self.data.len() / 4 * 3).saturating_sub(padding.count());
+        let data = self.data();
+        let padding = data.bytes().rev().take_while(|&byte| byte == b'=');
+        let length = (data.len() / 4 * 3).saturating_sub(padding.count());
         self.offset
             .saturating_add(u64::try_from(length).unwrap_or(u64::MAX))
     }
@@ -102,7 +112,7 @@ impl TerminalFeed {
         let Some(open) = feed.open.as_mut().filter(|open| open.terminal == terminal) else {
             return;
         };
-        let waiting = open.waiting.saturating_add(output.data.len());
+        let waiting = open.waiting.saturating_add(output.data().len());
         if waiting > MOST_WAITING {
             open.dropped_to = Some(output.end());
             return;
@@ -121,9 +131,12 @@ impl TerminalFeed {
             open.waiting = open.waiting.saturating_sub(length);
             // Past the end of what the page has: it asks for the kept output.
             if let Some(offset) = open.dropped_to.take() {
-                let data = String::new();
+                let marker = Output {
+                    offset,
+                    part: OutputPart::Data(String::new()),
+                };
                 // A closed screen needs none.
-                let _ = open.sender.send(Output { offset, data });
+                let _ = open.sender.send(marker);
             }
         }
     }
@@ -165,7 +178,7 @@ mod tests {
     fn output(offset: u64) -> Output {
         Output {
             offset,
-            data: "bHMK".to_owned(),
+            part: OutputPart::Data("bHMK".to_owned()),
         }
     }
 
@@ -208,7 +221,7 @@ mod tests {
         let mut screen = feed.open(SCREEN, terminal(1, 1)).unwrap();
         let chunk = |offset| Output {
             offset,
-            data: "a".repeat(MOST_WAITING / 4),
+            part: OutputPart::Data("a".repeat(MOST_WAITING / 4)),
         };
 
         for offset in 0..100 {
@@ -216,7 +229,7 @@ mod tests {
         }
         let mut waiting = 0;
         while let Ok(output) = screen.try_recv() {
-            waiting += output.data.len();
+            waiting += output.data().len();
         }
         feed.taken(SCREEN, waiting);
         feed.send(terminal(1, 1), chunk(100));
@@ -224,7 +237,7 @@ mod tests {
         assert_eq!(waiting, MOST_WAITING);
         let marker = Output {
             offset: chunk(99).end(),
-            data: String::new(),
+            part: OutputPart::Data(String::new()),
         };
         assert_eq!(screen.try_recv(), Ok(marker), "the page finds the gap");
         assert_eq!(
@@ -263,7 +276,7 @@ mod tests {
         let end = |data: &str| {
             let output = Output {
                 offset: 10,
-                data: data.to_owned(),
+                part: OutputPart::Data(data.to_owned()),
             };
             output.end()
         };

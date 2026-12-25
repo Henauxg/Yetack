@@ -63,10 +63,12 @@ Deno.test("keys typed after a write that failed are still keys", () => {
 });
 
 // Replays `output`, written at `sizes`, in a terminal of 60 by 30 wired as the apps wire theirs,
-// and returns what reaches the daemon. As ghostty-web, the terminal emits its first answer in the
+// from a daemon that `tells` the sizes to come. Returns what reaches the daemon and the terminal's
+// size. As ghostty-web, the terminal emits its first answer in the
 // write and holds the next one.
-function replayed(output, sizes, fresh) {
+function replayed(output, sizes, fresh, tells = true) {
   const sent = [];
+  const kept = [];
   const held = ["\x1b[0n"];
   const term = Object.assign(fakeTerminal(), {
     cols: 60,
@@ -81,7 +83,7 @@ function replayed(output, sizes, fresh) {
     replaying: { on: false, answers: false },
     hyperlinks: { reset() {} },
     sendAnswer: (data) => sent.push(["answer", data]),
-    sendSize: ({ cols, rows }) => sent.push(["size", cols, rows]),
+    sizer: { replayed: (size) => kept.push(size) },
   };
   const type = (data) => sent.push(["type", data]);
   tellAnswersApart(term, type, (data) => {
@@ -89,8 +91,8 @@ function replayed(output, sizes, fresh) {
   });
   // The fake reads text where ghostty-web reads bytes: a string has no `subarray`.
   const data = { length: output.length, subarray: (from, to) => output.slice(from, to) };
-  replay(entry, 0, data, sizes, fresh);
-  return { sent, size: [term.cols, term.rows], replaying: entry.replaying };
+  replay(entry, 0, data, sizes, fresh, tells);
+  return { sent, kept, size: [term.cols, term.rows], replaying: entry.replaying };
 }
 
 const QUERY = "$ \x1b[6n";
@@ -110,10 +112,17 @@ Deno.test("a screen shown again leaves its old queries unanswered", () => {
   assertEquals(sent, []);
 });
 
-// The daemon would give the shell the other client's size once the user types here.
-Deno.test("a screen written at another client's size tells the daemon its own", () => {
-  const { sent, size } = replayed(QUERY, at(120, 40), false);
+Deno.test("a screen written at another device's size keeps it", () => {
+  const { size, kept } = replayed(QUERY, at(120, 40), false);
 
-  assertEquals(sent, [["size", 60, 30]]);
+  assertEquals(size, [120, 40]);
+  assertEquals(kept, [{ cols: 120, rows: 40 }]);
+});
+
+// Nothing would say when that size changes.
+Deno.test("a screen from a daemon that tells no size later has the pane's", () => {
+  const { size, kept } = replayed(QUERY, at(120, 40), false, false);
+
   assertEquals(size, [60, 30]);
+  assertEquals(kept, [null]);
 });

@@ -659,7 +659,7 @@ pub fn use_cockpit(startup: Startup) -> Cockpit {
         let feed = feed.clone();
         async move {
             if demo {
-                run_demo(state, desktop, drafts, load, requests, demo_local).await;
+                run_demo(state, desktop, drafts, load, requests, feed, demo_local).await;
             } else {
                 route(state, drafts, load, live, machines, requests, feed).await;
             }
@@ -1873,6 +1873,7 @@ async fn run_demo(
     mut drafts: Signal<Drafts>,
     load: Signal<ShownLoad>,
     mut requests: UnboundedReceiver<ToDaemon>,
+    feed: FeedSender,
     local: Option<LocalScene>,
 ) {
     use futures_util::StreamExt;
@@ -1882,6 +1883,7 @@ async fn run_demo(
     let mut tick: u32 = 0;
     // The agents closed, which Undo brings back.
     let mut closed: Vec<AgentEntry> = Vec::new();
+    let mut terminal_size = demo::machine_terminal_size();
     loop {
         tokio::select! {
             _ = load_ticks.tick() => {
@@ -1984,6 +1986,9 @@ async fn run_demo(
                         spawn(demo::harnesses::play_update(state, machine));
                     }
                     tokio::time::sleep(demo::latency(&request)).await;
+                    if let Some(output) = demo::terminal_size_after(&mut terminal_size, &request) {
+                        send_output(&feed, &state.peek(), output);
+                    }
                     if let Purpose::Close { entry } = &purpose {
                         closed.push(entry.as_ref().clone());
                     }
@@ -2406,20 +2411,25 @@ impl Shell for DesktopShell {
     /// A terminal of the machine shows in its owner's docks, or nowhere yet: the page asks for its
     /// kept output once it shows it.
     fn terminal_output(&mut self, state: &AppState, output: TerminalOutput) {
-        let TerminalOutput {
+        send_output(&self.task.feed, state, output);
+    }
+}
+
+/// Takes `output` to the page, when a dock shows its terminal.
+fn send_output(feed: &FeedSender, state: &AppState, output: TerminalOutput) {
+    let TerminalOutput {
+        agent,
+        terminal,
+        offset,
+        part,
+    } = output;
+    if let Some(agent) = agent.or_else(|| terminals::docked_in(state, terminal)) {
+        feed.send(Output {
             agent,
             terminal,
             offset,
-            data,
-        } = output;
-        if let Some(agent) = agent.or_else(|| terminals::docked_in(state, terminal)) {
-            self.task.feed.send(Output {
-                agent,
-                terminal,
-                offset,
-                data,
-            });
-        }
+            part,
+        });
     }
 }
 

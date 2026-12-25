@@ -14,6 +14,7 @@ use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
     self, AppState, ConnectionState, Drafts, Outgoing, Purpose, move_progress,
 };
+use cockpit_app::terminal_page::OutputPart;
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
 use cockpit_client::{Backoff, Transport};
 use cockpit_link::{Link, Router};
@@ -542,7 +543,14 @@ impl Demo {
             match (update.agent, update.change) {
                 (Some(agent), TerminalChange::Output { offset, data }) => {
                     let terminal = update.terminal;
-                    let output = Output { offset, data };
+                    let part = OutputPart::Data(data);
+                    let output = Output { offset, part };
+                    self.feed.send(DockedTerminal { agent, terminal }, output);
+                }
+                (Some(agent), TerminalChange::Resized { offset, size }) => {
+                    let terminal = update.terminal;
+                    let part = OutputPart::Size(size);
+                    let output = Output { offset, part };
                     self.feed.send(DockedTerminal { agent, terminal }, output);
                 }
                 (agent, change) => terminals::apply_update(

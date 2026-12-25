@@ -86,12 +86,9 @@ function openTerminal(ghostty, instance) {
   tellAnswersApart(term, sendInput, (data) => {
     if (!replaying.on || replaying.answers) sendAnswer(data);
   });
-  term.onResize((size) => {
-    if (replaying.on) return;
-    // The text moves from under the menu and its selection.
-    hideMenus();
-    // A terminal that takes the place of another has its size.
-    if (size.cols !== sentSize.cols || size.rows !== sentSize.rows) sendSize(size);
+  // The text moves from under the menu and its selection.
+  term.onResize(() => {
+    if (!replaying.on) hideMenus();
   });
   term.inputHandler.onDataCallback = typeKey;
   return {
@@ -102,7 +99,7 @@ function openTerminal(ghostty, instance) {
     hyperlinks,
     replaying,
     sendAnswer,
-    sendSize,
+    sizer: sizeKeeperFor(term, box, { roomFor: roomUnderNote, sendSize, tell: sizeNote.show }),
     scrollbar: scrollbarFor(term, box),
     // Where the shell's output shown ends.
     end: 0,
@@ -114,10 +111,19 @@ function openTerminal(ghostty, instance) {
 
 const sendInput = (data) => send({ type: "input", data });
 const sendAnswer = (data) => send({ type: "answer", data });
-let sentSize = { cols: 0, rows: 0 };
-function sendSize(size) {
-  sentSize = size;
-  send({ type: "resize", cols: size.cols, rows: size.rows });
+const sendSize = ({ cols, rows }) => send({ type: "resize", cols, rows });
+
+// Says that the terminal has another device's size. It covers the screen's top rather than shorten
+// it: the size that its button takes is the whole screen's.
+const sizeNote = sizeNoteFor(() => sendInput(""));
+function roomUnderNote() {
+  const box = (entry ?? next).box;
+  const top = sizeNote.note.offsetHeight;
+  return {
+    top,
+    width: box.clientWidth - settings.scrollbar_px,
+    height: box.clientHeight - top,
+  };
 }
 
 // Gives the cells the font's own width, and room between the lines. ghostty-web rounds the width up
@@ -135,8 +141,9 @@ function sizeCells({ renderer, options }) {
   };
 }
 
-function dispose({ term, box, drawer, documentListeners }) {
+function dispose({ term, box, drawer, sizer, documentListeners }) {
   drawer.dispose();
+  sizer.dispose();
   box.remove();
   try {
     term.dispose();
@@ -148,17 +155,18 @@ function dispose({ term, box, drawer, documentListeners }) {
   }
 }
 
-// Gives a terminal the cells its screen has room for. The strip at the right holds the scrollbar.
+// Says the cells a terminal's screen has room for. The strip at the right holds the scrollbar.
 function fit(opened) {
   if (opened === null || opened.box.clientWidth === 0) return;
   const { width, height } = opened.term.renderer.getMetrics();
-  resizeTo(opened.term, {
+  opened.sizer.fit({
     cols: Math.max(2, Math.floor((opened.box.clientWidth - settings.scrollbar_px) / width)),
     rows: Math.max(1, Math.floor(opened.box.clientHeight / height)),
   });
 }
 let settling = 0;
 const sizes = new ResizeObserver(() => {
+  entry?.sizer.follow();
   entry?.scrollbar();
   clearTimeout(settling);
   // The keyboard moves the page a step at a time: each size would make the shell draw again.
@@ -204,24 +212,25 @@ behindNote.addEventListener("click", () => {
   restart();
 }, { signal });
 
-// Takes output that starts at byte `offset`.
-function takeOutput(offset, data) {
+// Takes output that starts at byte `offset`, and the size the shell writes for after it, `null` when
+// it stays the same.
+function takeOutput(offset, data, size) {
   if (next !== null) {
     // Past what the daemon keeps, the gap this leaves asks for it again.
     if (next.waiting + data.length > KEPT_BYTES) {
       next.pending = [];
       next.waiting = 0;
     }
-    next.pending.push([offset, data]);
+    next.pending.push([offset, data, size]);
     next.waiting += data.length;
   } else if (behind !== null) {
     restartLater();
   } else if (entry !== null) {
-    write(offset, data);
+    write(offset, data, size);
   }
 }
 
-function write(offset, data) {
+function write(offset, data, size) {
   const { does, from } = outputStep(entry.end, offset, data.length);
   if (does === "lost") {
     fallBehind();
@@ -231,15 +240,19 @@ function write(offset, data) {
     entry.scrollbar();
     wroteOutput();
   }
+  // A size from before the kept output's end is an old one.
+  if (size !== null && does !== "lost" && offset + data.length === entry.end) {
+    entry.sizer.take(size);
+  }
 }
 
 // Draws the kept output in the terminal that waits for it, which then takes the screen.
-function showKept({ offset, data, sizes, fresh }) {
+function showKept({ offset, data, sizes, fresh, tells_sizes: tells }) {
   if (next === null) return;
   const opened = next;
   const kept = bytes(data);
   try {
-    replay(opened, offset, kept, sizes, fresh);
+    replay(opened, offset, kept, sizes, fresh, tells);
   } catch (error) {
     next = null;
     dispose(opened);
@@ -261,8 +274,8 @@ function showKept({ offset, data, sizes, fresh }) {
   behindNote.removeAttribute("data-shown");
   entry.scrollbar();
   wroteOutput();
-  for (const [at, waited] of opened.pending.splice(0)) {
-    if (behind === null) write(at, waited);
+  for (const [at, waited, size] of opened.pending.splice(0)) {
+    if (behind === null) write(at, waited, size);
   }
 }
 
@@ -470,21 +483,27 @@ measurePage();
 addEventListener("resize", measurePage, { signal });
 
 const LONG_PRESS_MS = 450;
+// How long after a tap a second one makes a double tap.
+const ZOOM_TAP_MS = 300;
 // How far a finger may move, in pixels, before its touch is no tap.
 const TAP_ROOM = 9;
 
 // Takes the touches over the terminal. A tap opens the keyboard, or the menu of a web address, a
-// finger that moves scrolls, and one that rests selects.
+// finger that moves scrolls, and one that rests selects. A double tap zooms a terminal shrunk to
+// fit, over which a moving finger then moves the view.
 const layer = document.createElement("div");
 layer.className = "terminal-touch";
 let touch = null;
 let resting = 0;
 let gliding = 0;
+// The tap that waits for a second one, while the terminal can zoom.
+let tapping = 0;
 // The lines a moving finger has asked for that are no whole line yet.
 let partOfLine = 0;
 
 // Scrolls `lines` up, a whole line at a time: between two lines, ghostty-web draws a wrong row
-// under the history. A full-screen program has no history here: it gets the arrows.
+// under the history. A full-screen program has no history here: it gets the arrows, unless they
+// would take the terminal from another device.
 function scrollUp(lines) {
   if (entry === null) return;
   const { term } = entry;
@@ -496,6 +515,7 @@ function scrollUp(lines) {
     term.scrollToLine(Math.round(term.getViewportY()) + whole);
     return;
   }
+  if (entry.sizer.isAway()) return;
   for (let line = 0; line < Math.abs(whole); line++) press(whole > 0 ? "ArrowUp" : "ArrowDown");
 }
 function glide(speed) {
@@ -514,9 +534,12 @@ function glide(speed) {
   gliding = requestAnimationFrame(step);
 }
 
-function cellAt({ term }, { x, y }) {
+// The height of a line on the screen.
+const lineHeight = ({ term, sizer }) => term.renderer.getMetrics().height * sizer.scale();
+function cellAt({ term, sizer }, { x, y }) {
   const { left, top } = term.canvas.getBoundingClientRect();
-  const { col, row } = term.selectionManager.pixelToCell(x - left, y - top);
+  const scale = sizer.scale();
+  const { col, row } = term.selectionManager.pixelToCell((x - left) / scale, (y - top) / scale);
   return { col, absoluteRow: term.selectionManager.viewportRowToAbsolute(row) };
 }
 function select({ term, drawer }, from, to) {
@@ -584,9 +607,10 @@ layer.addEventListener("pointermove", (event) => {
     touch.last = at;
     clearTimeout(resting);
   }
+  // What the view over a zoomed terminal has no room for scrolls.
   const lines = entry === null
     ? 0
-    : (at.y - touch.last.y) / entry.term.renderer.getMetrics().height;
+    : -entry.sizer.pan(touch.last.x - at.x, touch.last.y - at.y) / lineHeight(entry);
   const elapsed = Math.max(1, event.timeStamp - touch.time);
   touch.speed = 0.6 * (lines / elapsed) + 0.4 * touch.speed;
   touch.last = at;
@@ -599,16 +623,32 @@ function release(event, taps) {
   touch = null;
   clearTimeout(resting);
   if (does === "scroll" && event.timeStamp - time < 60) {
-    glide(speed);
+    // A view over a zoomed terminal stays where the finger leaves it.
+    if (!opened.sizer.isZoomed()) glide(speed);
   } else if (entry !== opened) {
     return;
   } else if (does === "select" || does === "menu") {
     showSelectionMenu(at);
   } else if (does === null && taps) {
-    const link = addressAt(entry.term, cellAt(entry, at));
-    if (link) showLinkMenu(link, at);
-    else openKeyboard();
+    if (!entry.sizer.canZoom()) {
+      tap(at);
+    } else if (tapping === 0) {
+      tapping = setTimeout(() => {
+        tapping = 0;
+        if (entry === opened) tap(at);
+      }, ZOOM_TAP_MS);
+    } else {
+      clearTimeout(tapping);
+      tapping = 0;
+      const { left, top } = entry.box.getBoundingClientRect();
+      entry.sizer.zoomAt({ x: at.x - left, y: at.y - top });
+    }
   }
+}
+function tap(at) {
+  const link = addressAt(entry.term, cellAt(entry, at));
+  if (link) showLinkMenu(link, at);
+  else openKeyboard();
 }
 layer.addEventListener("pointerup", (event) => release(event, true));
 layer.addEventListener("pointercancel", (event) => release(event, false));
@@ -618,7 +658,9 @@ layer.addEventListener("mousedown", (event) => event.preventDefault());
 layer.addEventListener("click", (event) => event.stopPropagation());
 layer.addEventListener("wheel", (event) => {
   event.preventDefault();
-  if (entry !== null) scrollUp(-event.deltaY / entry.term.renderer.getMetrics().height);
+  if (entry !== null) {
+    scrollUp(-entry.sizer.pan(event.deltaX, event.deltaY) / lineHeight(entry));
+  }
 }, { passive: false });
 // The menu of a computer's web view.
 layer.addEventListener("contextmenu", (event) => {
@@ -667,7 +709,7 @@ function showMenu(shown, left, top, bottom) {
 }
 // Without a selection, the menu stands over the finger.
 function showSelectionMenu(finger) {
-  const { term } = entry;
+  const { term, sizer } = entry;
   const position = term.selectionManager.getSelectionCoords();
   const copy = /** @type {HTMLElement} */ (menu.querySelector('[value="copy"]'));
   copy.hidden = position === null;
@@ -676,10 +718,11 @@ function showSelectionMenu(finger) {
     return;
   }
   const canvas = term.canvas.getBoundingClientRect();
-  const { width, height } = term.renderer.getMetrics();
+  const { width } = term.renderer.getMetrics();
+  const height = lineHeight(entry);
   showMenu(
     menu,
-    canvas.left + position.startCol * width,
+    canvas.left + position.startCol * width * sizer.scale(),
     canvas.top + position.startRow * height,
     canvas.top + (position.endRow + 1) * height,
   );
@@ -737,8 +780,9 @@ function receive(message) {
     window.yetackGhostty = libraryFrom(message.source);
     start();
   } else if (message.type === "output") {
-    countTaken(message.data.length);
-    takeOutput(message.offset, bytes(message.data));
+    const { offset, data = "", size = null } = message;
+    countTaken(data.length);
+    takeOutput(offset, bytes(data), size);
   } else if (message.type === "screen") {
     showKept(message);
   } else if (message.type === "paste") {
@@ -753,7 +797,7 @@ function receive(message) {
 
 if (screen && keyRow && menu && linkMenu && behindNote) {
   // In front of the menus.
-  screen.prepend(layer, field);
+  screen.prepend(layer, field, sizeNote.note);
   startField();
   sizes.observe(screen);
   if (window.yetackGhostty) start();
@@ -771,8 +815,11 @@ if (screen && keyRow && menu && linkMenu && behindNote) {
 ended = true;
 listening.abort();
 sizes.disconnect();
-for (const timer of [settling, linesTimer, restarting, offering, resting]) clearTimeout(timer);
+for (const timer of [settling, linesTimer, restarting, offering, resting, tapping]) {
+  clearTimeout(timer);
+}
 cancelAnimationFrame(gliding);
 for (const opened of [entry, next]) if (opened !== null) dispose(opened);
 layer.remove();
 field.remove();
+sizeNote.note.remove();

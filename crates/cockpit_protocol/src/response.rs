@@ -133,6 +133,10 @@ pub enum ResponseBody {
         /// predates the field.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sizes: Vec<TerminalSizeAt>,
+        /// Whether the daemon sends a `TerminalChange::Resized` when the size changes later. An
+        /// older daemon leaves it out, which reads as no.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tells_sizes: bool,
     },
     /// For `machine.terminals`: the machine's terminals, oldest first, and the shells a terminal
     /// can run, the default one among them.

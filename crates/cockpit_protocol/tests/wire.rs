@@ -1590,6 +1590,7 @@ fn response_bodies() -> Vec<ResponseBody> {
                     },
                 },
             ],
+            tells_sizes: false,
         },
         ResponseBody::SharedTerminals {
             terminals: vec![TerminalInfo {
@@ -1986,6 +1987,10 @@ fn terminal_changes() -> Vec<TerminalChange> {
             offset: 4096,
             data: "bHMK".to_owned(),
         },
+        TerminalChange::Resized {
+            offset: 4100,
+            size: TerminalSize { cols: 50, rows: 30 },
+        },
         TerminalChange::Exited { code: Some(1) },
         TerminalChange::Exited { code: None },
         TerminalChange::Shared { shared: true },
@@ -2201,7 +2206,9 @@ fn message_and_body_tags_are_pinned() {
     );
     assert_eq!(
         tags(&terminal_changes(), "type"),
-        ["opened", "output", "exited", "shared", "renamed", "closed"]
+        [
+            "opened", "output", "resized", "exited", "shared", "renamed", "closed"
+        ]
     );
     assert_eq!(
         tags(&[Catchup::Replay, Catchup::Snapshot(snapshot())], "type"),
@@ -2948,6 +2955,7 @@ fn a_terminal_screen_on_the_wire_with_its_sizes() {
             offset: 0,
             size: TerminalSize { cols: 80, rows: 24 },
         }],
+        tells_sizes: true,
     };
 
     assert_wire(
@@ -2957,6 +2965,32 @@ fn a_terminal_screen_on_the_wire_with_its_sizes() {
             "offset": 4096,
             "data": "bHMK",
             "sizes": [{ "offset": 0, "size": { "cols": 80, "rows": 24 } }],
+            "tells_sizes": true,
+        }),
+    );
+}
+
+#[test]
+fn a_terminals_new_size_on_the_wire() {
+    let change = TerminalUpdate {
+        agent: Some(agent()),
+        terminal: TerminalId::new(2),
+        change: TerminalChange::Resized {
+            offset: 4098,
+            size: TerminalSize { cols: 50, rows: 30 },
+        },
+    };
+
+    assert_wire(
+        &change,
+        json!({
+            "agent": agent().get(),
+            "terminal": 2,
+            "change": {
+                "type": "resized",
+                "offset": 4098,
+                "size": { "cols": 50, "rows": 30 },
+            },
         }),
     );
 }
@@ -2974,6 +3008,7 @@ fn a_terminal_screen_without_sizes_reads_as_an_empty_list() {
             offset: 4096,
             data: "bHMK".to_owned(),
             sizes: Vec::new(),
+            tells_sizes: false,
         }
     );
     assert_eq!(serde_json::to_value(&answer).unwrap(), older);

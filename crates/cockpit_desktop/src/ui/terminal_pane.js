@@ -121,9 +121,10 @@ function startAgain(entry) {
   }
 }
 
-// Writes output that starts at byte `offset`, past what the terminal shows already. Before the
-// kept output came, it waits. After a gap, the terminal starts again from the kept output.
-function write(entry, offset, data) {
+// Writes output that starts at byte `offset`, past what the terminal shows already, then takes the
+// size the shell writes for after it, `null` when it stays the same. Before the kept output came, it
+// waits. After a gap, the terminal starts again from the kept output.
+function write(entry, offset, data, size) {
   if (terminals.get(entry.name) !== entry) {
     return;
   }
@@ -131,7 +132,7 @@ function write(entry, offset, data) {
     if (entry.lost) {
       return;
     }
-    entry.pending.push([offset, data]);
+    entry.pending.push([offset, data, size]);
     entry.waiting += data.length;
     // Before its first fit, as while its box keeps changing size, a terminal would keep a busy
     // shell's output without end. Past what the daemon keeps, a new attach at that fit gives as
@@ -146,12 +147,15 @@ function write(entry, offset, data) {
     return;
   }
   const end = offset + data.length;
-  if (end <= entry.end) {
-    return;
+  if (end > entry.end) {
+    writeKeepingView(entry.term, data.subarray(Math.max(0, entry.end - offset)));
+    entry.end = end;
+    entry.scrollbar();
   }
-  writeKeepingView(entry.term, data.subarray(Math.max(0, entry.end - offset)));
-  entry.end = end;
-  entry.scrollbar();
+  // A size from before the kept output's end is an old one.
+  if (size !== null && end === entry.end) {
+    entry.sizer.take(size);
+  }
 }
 
 // Drops the kept output and the output that waits with it, before the terminal's first fit, and
@@ -171,7 +175,9 @@ function lose(entry) {
 function fitWhenSettled(entry) {
   clearTimeout(entry.settle);
   entry.settle = setTimeout(() => {
-    if (!entry.box.isConnected || entry.box.clientWidth === 0) {
+    // `undefined` for a box without width or height.
+    const size = entry.box.isConnected ? entry.fit.proposeDimensions() : undefined;
+    if (size === undefined) {
       // Hidden before its first fit, it could show the output that waits much later, as live:
       // the shell would get answers to queries that stopped waiting. It attaches again instead.
       if (!entry.fitted) {
@@ -179,7 +185,7 @@ function fitWhenSettled(entry) {
       }
       return;
     }
-    entry.fit.fit();
+    entry.sizer.fit(size);
     entry.fitted = true;
     if (entry.lost) {
       entry.lost = false;
@@ -211,12 +217,12 @@ function showWaitingScreen(entry) {
   const pending = entry.pending.splice(0);
   entry.waiting = 0;
   try {
-    replay(entry, message.offset, data, message.sizes, fresh);
+    replay(entry, message.offset, data, message.sizes, fresh, message.tells_sizes);
     entry.scrollbar();
   } finally {
     // The output that waited goes on even if the screen fails to draw.
-    for (const [offset, waited] of pending) {
-      write(entry, offset, waited);
+    for (const [offset, waited, size] of pending) {
+      write(entry, offset, waited, size);
     }
   }
 }
@@ -269,6 +275,35 @@ function loadSpare() {
   });
 }
 
+// The strip at the box's right that ghostty-web's fit leaves to the scrollbar.
+const SCROLLBAR_ROOM = 15;
+// Where a terminal that has another device's size shows in its box: beside the strip that says so
+// when it is narrow enough, else under it.
+function roomBesideNote(box, note, content, zoomed) {
+  const width = box.clientWidth - SCROLLBAR_ROOM;
+  const height = box.clientHeight;
+  const scale = zoomed ? 1 : wholeScale(content, { width, height });
+  const beside = content.width * scale <= note.offsetLeft;
+  const top = beside ? 0 : note.offsetTop + note.offsetHeight;
+  return { top, width, height: height - top };
+}
+
+// ghostty-web takes the canvas for its usual size when it finds the link under the pointer, and the
+// cell of a selection dragged past the canvas.
+function mapPointer(term, sizer) {
+  const { renderer, canvas, selectionManager } = term;
+  Object.defineProperties(renderer, {
+    charWidth: { get: () => renderer.getMetrics().width * sizer.scale() },
+    charHeight: { get: () => renderer.getMetrics().height * sizer.scale() },
+  });
+  const pixelToCell = selectionManager.pixelToCell.bind(selectionManager);
+  selectionManager.pixelToCell = (x, y) => {
+    const event = window.event;
+    const past = event?.type === "mousemove" && event.target !== canvas;
+    return past ? pixelToCell(x / sizer.scale(), y / sizer.scale()) : pixelToCell(x, y);
+  };
+}
+
 // The terminal's entry, made on first use. `null` while no instance is ready for a new one.
 function terminalFor(agent, terminal) {
   const found = terminals.get(key(agent, terminal));
@@ -297,6 +332,31 @@ function terminalFor(agent, terminal) {
   });
   const fit = new ghostty.FitAddon();
   term.loadAddon(fit);
+  // ghostty-web scrolls and selects in listeners of its own: these come first, and take what moves
+  // or zooms a terminal that has another device's size.
+  box.addEventListener("wheel", (event) => {
+    if (!sizer.isZoomed()) {
+      return;
+    }
+    const line = event.deltaMode === WheelEvent.DOM_DELTA_LINE;
+    const step = line ? term.renderer.getMetrics().height : 1;
+    const down = event.deltaY * step;
+    if (sizer.pan(event.deltaX * step, down) !== down || event.deltaX !== 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, { capture: true, passive: false });
+  // Over a full-screen program, the wheel's arrows would take the terminal from another device.
+  term.attachCustomWheelEventHandler(() => sizer.isAway() && term.wasmTerm.isAlternateScreen());
+  box.addEventListener("dblclick", (event) => {
+    if (!sizer.canZoom() || event.target !== term.canvas) {
+      return;
+    }
+    event.stopImmediatePropagation();
+    term.clearSelection();
+    const { left, top } = box.getBoundingClientRect();
+    sizer.zoomAt({ x: event.clientX - left, y: event.clientY - top });
+  }, { capture: true });
   const documentListeners = openIn(term, box);
   const drawer = drawerFor(term, box);
   // Every paste goes through `pasteInto`.
@@ -335,7 +395,7 @@ function terminalFor(agent, terminal) {
       const { selectionStart: start, selectionEnd: end } = selection;
       const oneCell = start && end && start.col === end.col &&
         start.absoluteRow === end.absoluteRow;
-      return oneCell && clicks !== 2 ? Promise.resolve() : copy(text);
+      return oneCell && (clicks !== 2 || sizer.canZoom()) ? Promise.resolve() : copy(text);
     };
   } else {
     send({
@@ -371,11 +431,17 @@ function terminalFor(agent, terminal) {
     },
   );
   const sendSize = ({ cols, rows }) => send({ type: "resize", agent, terminal, cols, rows });
-  term.onResize((size) => {
-    if (!replaying.on) {
-      sendSize(size);
-    }
+  const sizeNote = sizeNoteFor(() => {
+    send({ type: "input", agent, terminal, data: "" });
+    term.focus();
   });
+  box.append(sizeNote.note);
+  const sizer = sizeKeeperFor(term, box, {
+    roomFor: (content, zoomed) => roomBesideNote(box, sizeNote.note, content, zoomed),
+    sendSize,
+    tell: sizeNote.show,
+  });
+  mapPointer(term, sizer);
   term.onTitleChange((title) => send({ type: "title", agent, terminal, title }));
   // The pane's shortcut shows and hides it from inside the terminal too, and the one for a new
   // agent opens a terminal beside this one. Unlike xterm.js, ghostty-web skips a key the handler
@@ -538,7 +604,7 @@ function terminalFor(agent, terminal) {
     fit,
     box,
     scrollbar,
-    sendSize,
+    sizer,
     sendAnswer,
     replaying,
     attach,
@@ -559,6 +625,7 @@ function terminalFor(agent, terminal) {
     observer: null,
   };
   entry.observer = new ResizeObserver(() => {
+    sizer.follow();
     fitWhenSettled(entry);
     scrollbar();
   });
@@ -581,6 +648,7 @@ function forget(entry) {
   clearTimeout(waitingRestarts.get(entry.name));
   waitingRestarts.delete(entry.name);
   entry.drawer.dispose();
+  entry.sizer.dispose();
   entry.observer.disconnect();
   entry.box.remove();
   try {
@@ -699,7 +767,8 @@ document.addEventListener("pointerdown", (event) => {
 function receive(message) {
   const entry = terminals.get(key(message.agent, message.terminal));
   if (message.type === "output" && entry !== undefined) {
-    write(entry, message.offset, bytes(message.data));
+    const { offset, data = "", size = null } = message;
+    write(entry, offset, bytes(data), size);
   } else if (message.type === "screen" && entry !== undefined && entry.end === null) {
     if (entry.lost) {
       entry.freshLost ||= message.fresh === true;

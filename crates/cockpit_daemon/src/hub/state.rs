@@ -461,7 +461,8 @@ impl Hub {
             } => self.client_request(client, request, reply),
             HubInput::ClientLeft { client } => {
                 self.clients.remove(client);
-                self.terminals.client_left(client);
+                let resized = self.terminals.client_left(client);
+                self.send_resized(resized);
             }
             #[cfg(unix)]
             HubInput::AgentOfProcess { process, reply } => {

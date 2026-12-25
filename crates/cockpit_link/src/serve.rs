@@ -7,7 +7,7 @@ use cockpit_app::perf;
 use cockpit_app::state::machine_load::{LOAD_POLL, LoadView};
 use cockpit_app::state::{self, MachineState, actions};
 use cockpit_client::{Backoff, Session, SessionUpdate, Transport};
-use cockpit_protocol::{AgentId, Catchup, Request, TerminalChange, TerminalUpdate};
+use cockpit_protocol::{AgentId, Catchup, Request};
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
@@ -87,16 +87,16 @@ pub async fn serve<S: Shell, M: LinkMessage>(
                     return Ended::Closed;
                 };
                 machine.update_to_app(&mut update);
-                if let SessionUpdate::Terminal(TerminalUpdate {
-                    agent,
-                    terminal,
-                    change: TerminalChange::Output { offset, data },
-                }) = update
-                {
-                    let output = TerminalOutput { agent, terminal, offset, data };
-                    shell.terminal_output(&state.peek(), output);
-                    continue;
-                }
+                let update = match update {
+                    SessionUpdate::Terminal(update) => match TerminalOutput::try_from(update) {
+                        Ok(output) => {
+                            shell.terminal_output(&state.peek(), output);
+                            continue;
+                        }
+                        Err(update) => SessionUpdate::Terminal(update),
+                    },
+                    update => update,
+                };
                 match &update {
                     SessionUpdate::Connected(welcome) => {
                         connected_once = true;
@@ -189,10 +189,12 @@ mod tests {
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::machine::MachineId;
     use cockpit_app::state::{AppState, ConnectionState, Drafts};
+    use cockpit_app::terminal_page::OutputPart;
     use cockpit_client::{InAppLink, SessionError};
     use cockpit_protocol::{
         ClientMessage, DaemonId, Frame, FrameReader, PROTOCOL_VERSION, PlanUsage, ReleaseVersion,
-        ServerMessage, Settings, Snapshot,
+        ServerMessage, Settings, Snapshot, TerminalChange, TerminalId, TerminalSize,
+        TerminalUpdate,
     };
     use dioxus::dioxus_core::NoOpMutations;
     use tokio::io::{AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -203,7 +205,9 @@ mod tests {
     const MACHINE: MachineId = MachineId::new(1);
 
     /// A shell that ends the session at its first failed connection, and shows no load.
-    struct FirstFailure;
+    struct FirstFailure {
+        outputs: mpsc::UnboundedSender<TerminalOutput>,
+    }
 
     impl Shell for FirstFailure {
         type End = String;
@@ -217,6 +221,10 @@ mod tests {
         }
 
         fn show_load(&mut self, _view: LoadView) {}
+
+        fn terminal_output(&mut self, _state: &AppState, output: TerminalOutput) {
+            let _ = self.outputs.send(output);
+        }
     }
 
     /// The app's messages in the tests: the link's alone.
@@ -235,6 +243,8 @@ mod tests {
         link: Link,
         streams: mpsc::UnboundedReceiver<DuplexStream>,
         ended: oneshot::Receiver<Ended<String>>,
+        /// What the shell got of the terminals.
+        outputs: mpsc::UnboundedReceiver<TerminalOutput>,
         /// Keeps the session's requests open.
         _requests: mpsc::UnboundedSender<Message>,
     }
@@ -250,6 +260,7 @@ mod tests {
             let (in_app, streams) = InAppLink::new();
             let (requests, mut received) = mpsc::unbounded_channel();
             let (end, ended) = oneshot::channel();
+            let (shell_outputs, outputs) = mpsc::unbounded_channel();
             let link = dom.in_scope(ScopeId::ROOT, || {
                 let mut state = AppState::new();
                 let known = MachineState::new(DaemonLabel::ssh("lark".to_owned()));
@@ -263,7 +274,9 @@ mod tests {
                 let running = link.clone();
                 spawn(async move {
                     let transport = Transport::InApp(in_app);
-                    let mut shell = FirstFailure;
+                    let mut shell = FirstFailure {
+                        outputs: shell_outputs,
+                    };
                     let backoff = Backoff::default();
                     let served = serve(&running, transport, backoff, &mut received, &mut shell);
                     let _ = end.send(served.await);
@@ -275,6 +288,7 @@ mod tests {
                 link,
                 streams,
                 ended,
+                outputs,
                 _requests: requests,
             }
         }
@@ -350,7 +364,11 @@ mod tests {
                 daemon_id: DaemonId::new("a-daemon".to_owned()),
                 harnesses: Vec::new(),
             };
-            let frame = Frame::encode(&welcome).unwrap();
+            self.send(&welcome).await;
+        }
+
+        async fn send(&mut self, message: &ServerMessage) {
+            let frame = Frame::encode(message).unwrap();
             self.writer.write_all(frame.as_bytes()).await.unwrap();
         }
     }
@@ -397,6 +415,59 @@ mod tests {
         })
         .await;
         assert!(app.ended.try_recv().is_err(), "the session goes on");
+    }
+
+    /// The size must reach the page after the output the shell wrote before it.
+    #[tokio::test(start_paused = true)]
+    async fn the_shell_gets_a_terminals_sizes_in_order_with_its_output() {
+        let mut app = App::start();
+        let mut streams = std::mem::replace(&mut app.streams, mpsc::unbounded_channel().1);
+        let mut outputs = std::mem::replace(&mut app.outputs, mpsc::unbounded_channel().1);
+        let size = TerminalSize { cols: 50, rows: 30 };
+        let output = |offset| TerminalChange::Output {
+            offset,
+            data: "bHM=".to_owned(),
+        };
+
+        let got = app
+            .beside(async {
+                let mut peer = Peer::accept(&mut streams).await;
+                peer.welcome().await;
+                for change in [
+                    output(0),
+                    TerminalChange::Resized { offset: 2, size },
+                    output(2),
+                ] {
+                    let update = TerminalUpdate {
+                        agent: None,
+                        terminal: TerminalId::new(2),
+                        change,
+                    };
+                    peer.send(&ServerMessage::Terminal(update)).await;
+                }
+                let mut got = Vec::new();
+                while got.len() < 3 {
+                    got.push(in_time(outputs.recv()).await.unwrap());
+                }
+                got
+            })
+            .await;
+
+        let taken = |offset, part| TerminalOutput {
+            agent: None,
+            terminal: MACHINE.app_terminal(TerminalId::new(2)),
+            offset,
+            part,
+        };
+        let written = || OutputPart::Data("bHM=".to_owned());
+        assert_eq!(
+            got,
+            [
+                taken(0, written()),
+                taken(2, OutputPart::Size(size)),
+                taken(2, written()),
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

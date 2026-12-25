@@ -137,6 +137,9 @@ pub struct Screen {
     /// The sizes the terminal took over that output, oldest first. Empty from a daemon that
     /// predates them.
     pub sizes: Vec<TerminalSizeAt>,
+    /// Whether the daemon says each size that comes later. The page then keeps the terminal at the
+    /// size its shell writes for.
+    pub tells_sizes: bool,
     /// Whether this is the first screen of a terminal this window opened, whose output is all
     /// recent: a query in it may still wait for an answer, as Windows' pseudo console holds a
     /// starting shell until it learns where the cursor is. [`screen`] sets it.
@@ -1064,8 +1067,8 @@ pub fn apply_update(state: &mut AppState, update: TerminalUpdate) {
                 spot.agent == update.agent && spot.terminal == update.terminal
             });
         }
-        // Output goes to the page, not to the state.
-        TerminalChange::Output { .. } => {}
+        // They go to the page, not to the state.
+        TerminalChange::Output { .. } | TerminalChange::Resized { .. } => {}
     }
 }
 
@@ -1944,6 +1947,7 @@ mod tests {
                 offset: 4,
                 data: "bHMK".to_owned(),
                 sizes: sizes.clone(),
+                tells_sizes: true,
             }),
             MACHINE,
         );
@@ -1956,6 +1960,7 @@ mod tests {
                 offset: 4,
                 data: "bHMK".to_owned(),
                 sizes,
+                tells_sizes: true,
                 fresh: false,
             }]
         );
@@ -1971,6 +1976,7 @@ mod tests {
                 offset: 0,
                 data: "bHMK".to_owned(),
                 sizes: Vec::new(),
+                tells_sizes: false,
             }),
             MACHINE,
         );

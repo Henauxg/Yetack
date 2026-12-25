@@ -153,7 +153,8 @@ pub struct TerminalInputParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentId>,
     pub terminal: TerminalId,
-    /// What the user typed, as the terminal encodes it: text and escape sequences.
+    /// What the user typed, as the terminal encodes it: text and escape sequences. Empty, it
+    /// writes nothing, and the client leads the terminal all the same.
     pub data: String,
     /// Whether the client's terminal wrote `data` by itself, to answer a query of the shell's
     /// such as where the cursor is. Every client that shows the terminal answers, and the shell
@@ -275,6 +276,10 @@ pub enum TerminalChange {
     Opened { title: String },
     /// The shell wrote `data`, base64, which starts at byte `offset` of everything it wrote.
     Output { offset: u64, data: String },
+    /// The size the shell writes for once it wrote `offset` bytes in all. The clients that get the
+    /// terminal's output get it each time the size changes, and after each `terminal.resize`,
+    /// which may change nothing. An older client skips it.
+    Resized { offset: u64, size: TerminalSize },
     /// The shell ended. The terminal stays, with its output, until a client closes it.
     Exited { code: Option<i32> },
     /// A client let the agent read it, or stopped it.

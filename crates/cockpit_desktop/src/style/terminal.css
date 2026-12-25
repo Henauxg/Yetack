@@ -435,6 +435,83 @@
   caret-color: transparent;
 }
 
+/* A terminal shrunk to fit its pane comes to its usual size, and back. */
+.terminal-box.zooming canvas {
+  transition: transform var(--motion-in) var(--ease-out);
+}
+
+/* Which columns of a zoomed terminal show. The page script sizes and places it. */
+.terminal-pan {
+  position: absolute;
+  bottom: 1px;
+  left: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--scrollbar-thumb);
+  pointer-events: none;
+}
+
+/* Says that the terminal has another device's size, over its top right corner. */
+.size-note {
+  position: absolute;
+  top: 4px;
+  right: 14px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: default;
+  user-select: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+
+.size-note[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+
+.size-cells {
+  margin-left: 8px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.size-note > button {
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  transition:
+    background var(--motion-hover) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.size-note > button:hover {
+  background: var(--hover);
+}
+
+.size-note > button:active {
+  transform: scale(var(--press-scale));
+}
+
 /* The terminal's scrollbar, at the pane's right edge in the strip that ghostty-web's fit keeps
    free of text, drawn as the app's other scrollbars. The page script sizes and places the thumb. */
 .terminal-scrollbar {

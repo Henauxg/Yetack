@@ -192,7 +192,7 @@ pub enum Request {
     /// The agent's terminals. Answered by `Terminals`.
     AgentTerminals(AgentParams),
     /// The output the daemon keeps of a terminal, to show it again. A client whose hello says
-    /// `attached_output_only` also gets the terminal's output from then on. Answered by
+    /// `attached_output_only` also gets the terminal's output and sizes from then on. Answered by
     /// `TerminalScreen`.
     TerminalAttach(TerminalParams),
     /// Stops the output that `terminal.attach` started on this connection, however many times the
@@ -203,7 +203,7 @@ pub enum Request {
     TerminalInput(TerminalInputParams),
     /// Says the size of the client's screen. The terminal takes the size of the client that leads
     /// it, the one typed on last, and that of the one before once it detaches or leaves. Answered
-    /// by `Done`.
+    /// by `Done`, and a `TerminalChange::Resized` to the clients that get the terminal's output.
     TerminalResize(TerminalResizeParams),
     /// Ends a terminal's shell and forgets the terminal. Answered by `Done`.
     TerminalClose(TerminalParams),

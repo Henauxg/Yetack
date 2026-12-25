@@ -4308,6 +4308,76 @@ button.option-row:enabled:active {
 .terminal-box.instant {
   animation: none;
 }
+/* A terminal shrunk to fit the screen comes to its usual size, and back. */
+.terminal-box.zooming canvas {
+  transition: transform var(--motion-in) var(--ease-out);
+}
+/* Which columns of a zoomed terminal show. The page's script sizes and places it. */
+.terminal-pan {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-control);
+}
+/* Says that the terminal has another device's size, over the screen's top. */
+.size-note {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 4px 8px 4px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: 13px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+.size-note[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+.size-words {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.size-cells {
+  margin-left: 8px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.size-note > button {
+  flex: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background var(--motion-hover) var(--ease);
+}
+.size-note > button:active {
+  background: var(--pressed);
+}
 /* The keyboard types here. The terminal draws its own cursor. */
 .terminal-field {
   position: absolute;

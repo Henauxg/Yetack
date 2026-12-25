@@ -1057,6 +1057,7 @@ pub fn apply_response(
                 offset,
                 data,
                 sizes,
+                tells_sizes,
             }) => terminals::screen(
                 state,
                 terminals::Screen {
@@ -1065,6 +1066,7 @@ pub fn apply_response(
                     offset,
                     data,
                     sizes,
+                    tells_sizes,
                     fresh: false,
                 },
             ),

@@ -3350,6 +3350,7 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
             offset,
             data,
             sizes,
+            tells_sizes,
         } = client.ok(Request::TerminalAttach(params)).await
         else {
             panic!("expected a screen");
@@ -3364,6 +3365,7 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
                 "{sizes:?}"
             );
             assert_eq!(sizes.last().map(|last| last.size), Some(wide), "{sizes:?}");
+            assert!(tells_sizes);
             break text;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

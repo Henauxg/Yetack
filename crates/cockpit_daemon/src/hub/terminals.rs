@@ -204,24 +204,38 @@ impl Terminal {
     }
 
     /// Gives the PTY the size of the client that leads the terminal, unless it has it.
-    fn follow_lead(&mut self) -> Result<(), String> {
+    /// Returns whether its size changed.
+    fn follow_lead(&mut self) -> Result<bool, String> {
         let Some(size) = self.viewers.size().map(taken) else {
-            return Ok(());
+            return Ok(false);
         };
         if size == self.size {
-            return Ok(());
+            return Ok(false);
         }
         self.master
             .resize(pty_size(size))
             .map_err(|error| format!("cannot resize the terminal: {error}"))?;
         self.note_size(size);
-        Ok(())
+        Ok(true)
     }
 
     /// As [`Terminal::follow_lead`], where nobody waits for the outcome.
-    fn follow_lead_quietly(&mut self) {
-        if let Err(error) = self.follow_lead() {
+    fn follow_lead_quietly(&mut self) -> bool {
+        self.follow_lead().unwrap_or_else(|error| {
             tracing::warn!("a client leads a terminal at another's size: {error}");
+            false
+        })
+    }
+
+    /// Says the PTY's size to the clients that show the terminal.
+    fn resized(&self, terminal: TerminalId) -> TerminalUpdate {
+        TerminalUpdate {
+            agent: self.kind.agent(),
+            terminal,
+            change: TerminalChange::Resized {
+                offset: self.written,
+                size: self.size,
+            },
         }
     }
 
@@ -425,8 +439,21 @@ impl Terminals {
             .ok_or_else(|| "This terminal is closed.".to_owned())
     }
 
-    /// Writes to the shell what the user typed on `client`, which leads from then on, or what its
-    /// terminal answered, when it leads.
+    /// The user typed on `client`, which leads from now on. Returns the update of a size that
+    /// changed.
+    pub(super) fn typed_on(
+        &mut self,
+        client: ClientId,
+        agent: Option<AgentId>,
+        terminal: TerminalId,
+    ) -> Option<TerminalUpdate> {
+        let open = self.named(agent, terminal).ok()?;
+        open.viewers.typed(client, open.size);
+        open.follow_lead_quietly().then(|| open.resized(terminal))
+    }
+
+    /// Writes to the shell what the user typed, or what `client`'s terminal answered, when it
+    /// leads.
     pub(super) fn input(
         &mut self,
         client: ClientId,
@@ -439,53 +466,59 @@ impl Terminals {
             answer,
         } = params;
         let open = self.named(agent, terminal)?;
-        if answer {
-            if !open.viewers.takes_answers_of(client) {
-                return Ok(());
-            }
-        } else {
-            open.viewers.typed(client, open.size);
-            open.follow_lead_quietly();
+        if data.is_empty() || (answer && !open.viewers.takes_answers_of(client)) {
+            return Ok(());
         }
         open.input
             .send(data.into_bytes())
             .map_err(|_| "The terminal's shell ended.".to_owned())
     }
 
-    /// Notes the size of `client`'s screen, which the PTY takes when the client leads.
+    /// Notes the size of `client`'s screen, which the PTY takes when the client leads. Returns the
+    /// update that says the PTY's size, changed or not: the client then knows whether it has its
+    /// own.
     pub(super) fn resize(
         &mut self,
         client: ClientId,
         params: TerminalResizeParams,
-    ) -> Result<(), String> {
+    ) -> Result<TerminalUpdate, String> {
         let open = self.named(params.agent, params.terminal)?;
         open.viewers.resize(client, params.size);
-        open.follow_lead()
+        open.follow_lead()?;
+        Ok(open.resized(params.terminal))
     }
 
     /// `client` shows the terminal. Until it gives a size, its screen has the PTY's: it gives its
-    /// own when the kept output shows another.
-    pub(super) fn attached(&mut self, client: ClientId, terminal: TerminalId) {
-        if let Some(open) = self.open.get_mut(&terminal) {
-            open.viewers.show(client, open.size);
-            open.follow_lead_quietly();
-        }
+    /// own when the kept output shows another. Returns the update of a size that changed, as the
+    /// two below do.
+    pub(super) fn attached(
+        &mut self,
+        client: ClientId,
+        terminal: TerminalId,
+    ) -> Option<TerminalUpdate> {
+        let open = self.open.get_mut(&terminal)?;
+        open.viewers.show(client, open.size);
+        open.follow_lead_quietly().then(|| open.resized(terminal))
     }
 
     /// `client` shows the terminal no more.
-    pub(super) fn detached(&mut self, client: ClientId, terminal: TerminalId) {
-        if let Some(open) = self.open.get_mut(&terminal) {
-            open.viewers.leave(client);
-            open.follow_lead_quietly();
-        }
+    pub(super) fn detached(
+        &mut self,
+        client: ClientId,
+        terminal: TerminalId,
+    ) -> Option<TerminalUpdate> {
+        let open = self.open.get_mut(&terminal)?;
+        open.viewers.leave(client);
+        open.follow_lead_quietly().then(|| open.resized(terminal))
     }
 
     /// `client` shows no terminal any more.
-    pub(super) fn client_left(&mut self, client: ClientId) {
-        for open in self.open.values_mut() {
-            open.viewers.leave(client);
-            open.follow_lead_quietly();
-        }
+    pub(super) fn client_left(&mut self, client: ClientId) -> Vec<TerminalUpdate> {
+        let terminals: Vec<TerminalId> = self.open.keys().copied().collect();
+        terminals
+            .into_iter()
+            .filter_map(|terminal| self.detached(client, terminal))
+            .collect()
     }
 
     /// The output kept, base64, where it starts in everything the shell wrote, and the sizes the
@@ -996,12 +1029,14 @@ impl Hub {
             .terminals
             .screen(params.agent, params.terminal)
             .map_err(not_found)?;
-        self.terminals.attached(client, params.terminal);
+        let resized = self.terminals.attached(client, params.terminal);
         self.clients.attach(client, params.terminal);
+        self.send_resized(resized);
         Ok(ResponseBody::TerminalScreen {
             offset,
             data,
             sizes,
+            tells_sizes: true,
         })
     }
 
@@ -1012,8 +1047,9 @@ impl Hub {
         client: ClientId,
         params: TerminalParams,
     ) -> ResponseBody {
-        self.terminals.detached(client, params.terminal);
+        let resized = self.terminals.detached(client, params.terminal);
         self.clients.detach(client, params.terminal);
+        self.send_resized(resized);
         ResponseBody::Done
     }
 
@@ -1022,6 +1058,12 @@ impl Hub {
         client: ClientId,
         params: TerminalInputParams,
     ) -> Result<ResponseBody, ErrorBody> {
+        if !params.answer {
+            let resized = self
+                .terminals
+                .typed_on(client, params.agent, params.terminal);
+            self.send_resized(resized);
+        }
         self.terminals.input(client, params).map_err(not_found)?;
         Ok(ResponseBody::Done)
     }
@@ -1031,7 +1073,8 @@ impl Hub {
         client: ClientId,
         params: TerminalResizeParams,
     ) -> Result<ResponseBody, ErrorBody> {
-        self.terminals.resize(client, params).map_err(not_found)?;
+        let size = self.terminals.resize(client, params).map_err(not_found)?;
+        self.send_terminal(size);
         Ok(ResponseBody::Done)
     }
 
@@ -1248,15 +1291,16 @@ impl Hub {
         }
     }
 
-    /// Sends a terminal update to every client, and output to those that get the terminal's.
-    /// Unlike an event, it has no number and no log, and a client whose queue is full misses it
-    /// rather than being dropped: it asks `terminal.attach` for the output it missed. Output also
-    /// skips a client whose queue is half full, since an event that finds the queue full drops
-    /// the client.
+    /// Sends a terminal update to every client, and output and sizes to those that get the
+    /// terminal's output. Unlike an event, it has no number and no log, and a client whose queue
+    /// is full misses it rather than being dropped: it asks `terminal.attach` for the output it
+    /// missed. Output also skips a client whose queue is half full, since an event that finds the
+    /// queue full drops the client.
     fn send_terminal(&mut self, update: TerminalUpdate) {
         let spare = match update.change {
             TerminalChange::Output { .. } => CLIENT_QUEUE / 2,
             TerminalChange::Opened { .. }
+            | TerminalChange::Resized { .. }
             | TerminalChange::Exited { .. }
             | TerminalChange::Shared { .. }
             | TerminalChange::Renamed { .. }
@@ -1264,6 +1308,13 @@ impl Hub {
         };
         self.clients
             .send_unnumbered(&ServerMessage::Terminal(update), spare);
+    }
+
+    /// Sends the sizes that changed to the clients that show their terminals.
+    pub(super) fn send_resized(&mut self, resized: impl IntoIterator<Item = TerminalUpdate>) {
+        for update in resized {
+            self.send_terminal(update);
+        }
     }
 }
 
@@ -1315,6 +1366,7 @@ fn unsupported(message: String) -> ErrorBody {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     #[cfg(target_os = "linux")]
     use std::time::Duration;
 
@@ -1328,6 +1380,7 @@ mod tests {
     use crate::test_script;
 
     use super::*;
+    use crate::hub::clients::OutputOf;
 
     /// A hub with one exited agent, 1, in `<temp>/app`, and the inputs its tasks send it.
     fn hub_with_agent(temp: &Path) -> (Hub, mpsc::Receiver<HubInput>, AgentId) {
@@ -2690,6 +2743,125 @@ mod tests {
         assert_eq!(last, Some(130), "the kept output's size follows");
     }
 
+    /// The sizes `frames` holds, by their columns.
+    fn told_cols(frames: &mut mpsc::Receiver<Frame>) -> Vec<u16> {
+        let mut told = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            let message: ServerMessage = serde_json::from_slice(frame.as_bytes()).unwrap();
+            if let ServerMessage::Terminal(TerminalUpdate {
+                agent: None,
+                change: TerminalChange::Resized { offset: 0, size },
+                ..
+            }) = message
+            {
+                told.push(size.cols);
+            }
+        }
+        told
+    }
+
+    #[tokio::test]
+    async fn the_clients_that_show_a_terminal_learn_each_size_it_takes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, _agent, _frames) = hub_with_machine_terminal(temp.path());
+        let typed = listening_shell(&mut hub);
+        let joins = |hub: &mut Hub| {
+            let (sender, frames) = mpsc::channel(32);
+            let output_of = OutputOf::Attached(BTreeSet::new());
+            (hub.clients.add(sender, output_of), frames)
+        };
+        let (desktop, mut on_desktop) = joins(&mut hub);
+        let (phone, mut on_phone) = joins(&mut hub);
+        let (_other, mut on_other) = joins(&mut hub);
+        let on = attach(None, TerminalId::new(2));
+
+        answer_to(&mut hub, desktop, on.clone()).await.unwrap();
+        answer_to(&mut hub, desktop, give_size(120)).await.unwrap();
+        let shown = answer_to(&mut hub, phone, on).await.unwrap();
+        assert!(matches!(
+            shown,
+            ResponseBody::TerminalScreen {
+                tells_sizes: true,
+                ..
+            }
+        ));
+        assert_eq!(told_cols(&mut on_desktop), [120]);
+        assert_eq!(told_cols(&mut on_phone), [0; 0], "the kept output says it");
+
+        answer_to(&mut hub, phone, give_size(50)).await.unwrap();
+        assert_eq!(told_cols(&mut on_phone), [120], "not the size it gave");
+        assert_eq!(told_cols(&mut on_desktop), [120]);
+
+        answer_to(&mut hub, phone, give_input("", false))
+            .await
+            .unwrap();
+        answer_to(&mut hub, phone, give_input("l", false))
+            .await
+            .unwrap();
+        assert_eq!(told_cols(&mut on_phone), [50], "once for both");
+        assert_eq!(told_cols(&mut on_desktop), [50]);
+        let written: Vec<Vec<u8>> = typed.try_iter().collect();
+        assert_eq!(written, [b"l".to_vec()], "taking the lead types nothing");
+
+        hub.handle(HubInput::ClientLeft { client: phone });
+        assert_eq!(told_cols(&mut on_desktop), [120], "the phone left");
+        assert_eq!(told_cols(&mut on_other), [0; 0], "it shows no terminal");
+    }
+
+    /// A client draws the output before the size at the old size, and the output after it at the
+    /// new one.
+    #[tokio::test]
+    async fn a_size_goes_out_between_the_output_before_it_and_the_output_after_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, _agent, mut frames) = hub_with_machine_terminal(temp.path());
+
+        hub.terminal_output(TerminalId::new(2), b"ls");
+        answer(&mut hub, give_size(120)).await.unwrap();
+        hub.terminal_output(TerminalId::new(2), b"ls");
+
+        let output = |offset| TerminalChange::Output {
+            offset,
+            data: "bHM=".to_owned(),
+        };
+        let resized = TerminalChange::Resized {
+            offset: 2,
+            size: TerminalSize {
+                cols: 120,
+                rows: 24,
+            },
+        };
+        assert_eq!(updates(&mut frames), [output(0), resized, output(2)]);
+    }
+
+    #[tokio::test]
+    async fn a_detach_that_gives_the_size_back_tells_the_clients_that_still_show_the_terminal() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, _agent, mut on_desktop) = hub_with_machine_terminal(temp.path());
+        let _typed = listening_shell(&mut hub);
+        let (sender, mut on_phone) = mpsc::channel(32);
+        let output_of = OutputOf::Attached(BTreeSet::new());
+        let phone = hub.clients.add(sender, output_of);
+        let detach = Request::TerminalDetach(TerminalParams {
+            agent: None,
+            terminal: TerminalId::new(2),
+        });
+        answer(&mut hub, give_size(120)).await.unwrap();
+        for request in [
+            attach(None, TerminalId::new(2)),
+            give_size(50),
+            give_input("l", false),
+        ] {
+            answer_to(&mut hub, phone, request).await.unwrap();
+        }
+        let typed = (told_cols(&mut on_desktop), told_cols(&mut on_phone));
+
+        answer_to(&mut hub, phone, detach).await.unwrap();
+
+        assert_eq!(typed, (vec![120, 120, 50], vec![120, 50]));
+        assert_eq!(told_cols(&mut on_desktop), [120]);
+        assert_eq!(told_cols(&mut on_phone), [0; 0], "it shows it no more");
+    }
+
     /// Both clients show the terminal and answer its shell's query. The shell reads one answer.
     #[tokio::test]
     async fn the_shell_gets_the_answers_of_the_client_that_leads_alone() {
@@ -2789,6 +2961,14 @@ mod tests {
         assert_eq!(
             sent,
             [
+                TerminalUpdate {
+                    agent: None,
+                    terminal: TerminalId::new(2),
+                    change: TerminalChange::Resized {
+                        offset: 0,
+                        size: WIDE
+                    },
+                },
                 TerminalUpdate {
                     agent: None,
                     terminal: TerminalId::new(2),

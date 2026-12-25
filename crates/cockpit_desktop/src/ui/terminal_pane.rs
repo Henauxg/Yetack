@@ -22,7 +22,7 @@ use cockpit_app::state::terminals::{
 use cockpit_app::state::{
     AppState, Popover, actions, grouping, machine_terminals, pages, terminal_tab_menu,
 };
-use cockpit_app::terminal_page::{FIT_SETTLE_MS, GHOSTTY_WEB, SCREEN_SCRIPT};
+use cockpit_app::terminal_page::{FIT_SETTLE_MS, GHOSTTY_WEB, OutputPart, SCREEN_SCRIPT};
 use cockpit_protocol::{AgentId, MAX_TITLE_CHARS, TerminalId, TerminalSize, TerminalSizeAt};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -184,7 +184,8 @@ enum ToPage {
         agent: AgentId,
         terminal: TerminalId,
         offset: u64,
-        data: String,
+        #[serde(flatten)]
+        part: OutputPart,
     },
     /// The output a terminal keeps, the sizes it was written at, and whether it is all recent
     /// ([`terminals::Screen::fresh`]).
@@ -194,6 +195,8 @@ enum ToPage {
         offset: u64,
         data: String,
         sizes: Vec<TerminalSizeAt>,
+        /// [`terminals::Screen::tells_sizes`].
+        tells_sizes: bool,
         fresh: bool,
     },
     /// The terminals the page keeps a screen for.
@@ -339,7 +342,7 @@ pub fn use_terminal_script(cockpit: Cockpit) {
                         agent: output.agent,
                         terminal: output.terminal,
                         offset: output.offset,
-                        data: output.data,
+                        part: output.part,
                     };
                     if script.send(message).is_err() {
                         return;
@@ -394,6 +397,7 @@ pub fn use_terminal_script(cockpit: Cockpit) {
                 offset: screen.offset,
                 data: screen.data,
                 sizes: screen.sizes,
+                tells_sizes: screen.tells_sizes,
                 fresh: screen.fresh,
             };
             if let Err(error) = script.send(message) {
@@ -943,7 +947,13 @@ mod tests {
                 agent,
                 terminal,
                 offset: 4,
-                data: "bHMK".to_owned(),
+                part: OutputPart::Data("bHMK".to_owned()),
+            },
+            ToPage::Output {
+                agent,
+                terminal,
+                offset: 7,
+                part: OutputPart::Size(TerminalSize { cols: 50, rows: 30 }),
             },
             ToPage::Screen {
                 agent,
@@ -954,6 +964,7 @@ mod tests {
                     offset: 0,
                     size: TerminalSize { cols: 80, rows: 24 },
                 }],
+                tells_sizes: true,
                 fresh: true,
             },
             ToPage::Live {
@@ -1020,8 +1031,13 @@ mod tests {
                 },
                 { "type": "output", "agent": 3, "terminal": 2, "offset": 4, "data": "bHMK" },
                 {
+                    "type": "output", "agent": 3, "terminal": 2, "offset": 7,
+                    "size": { "cols": 50, "rows": 30 },
+                },
+                {
                     "type": "screen", "agent": 3, "terminal": 2, "offset": 0, "data": "bHMK",
                     "sizes": [{ "offset": 0, "size": { "cols": 80, "rows": 24 } }],
+                    "tells_sizes": true,
                     "fresh": true,
                 },
                 { "type": "live", "terminals": [{ "agent": 3, "terminal": 2, "connection": 1 }] },
