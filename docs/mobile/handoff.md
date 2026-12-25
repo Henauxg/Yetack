@@ -8,7 +8,7 @@ Read first, from `main`: [AGENTS.md](../../AGENTS.md) and [develop.md](../standa
 
 ## Where it stands
 
-Everything built is on `main`, but for two open branches:
+Everything built is on `main`, but for one open branch:
 
 - `feat/phone-profiles-page` holds the mockup of the profiles' pages, in `docs/mockups/phone-profiles/`. The maintainer picked its third round. Build it on that branch once `feat/model-server` is on `main`.
 
@@ -47,19 +47,17 @@ In the order proposed to the maintainer on 2026-12-25. Ask before a design chang
 
 | | What | First |
 |---|---|---|
-| 1 | A shared terminal at another device's size | the merge |
-| 2 | A page for the profiles | the merge of `feat/model-server` |
-| 3 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
-| 4 | An app lock | ask whether it is still wanted, and where in the order |
+| 1 | A page for the profiles | the merge of `feat/model-server` |
+| 2 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
+| 3 | An app lock | ask whether it is still wanted, and where in the order |
 
-1. **A shared terminal.** The maintainer left the choice to the agent, which took layout A: the terminal shows whole, shrunk to fit, with a strip and its button "Use this screen", and a double tap zooms. The daemon tells the size as it changes, and the protocol's version stays. architecture.md on the branch says how, in "Which client leads a terminal".
-2. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones. The maintainer chose layout A: a page for each profile, and the machine as a select menu, as in the agents list. `feat/model-server`, of another session, splits the model servers from the profiles: wait for its merge, then check the mockup against it. The phone manages the model servers too: it adds, starts, stops and removes them. The maintainer wants both apps to have the same features and to share as much code as possible.
-3. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
+1. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones. The maintainer chose layout A: a page for each profile, and the machine as a select menu, as in the agents list. `feat/model-server`, of another session, splits the model servers from the profiles: wait for its merge, then check the mockup against it. The phone manages the model servers too: it adds, starts, stops and removes them. The maintainer wants both apps to have the same features and to share as much code as possible.
+2. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
    - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
    - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
    - Nobody measured what it costs. The app sends a keepalive to each server every 15 seconds, and each daemon a ping every 30: on mobile data that would keep waking the radio, so the interval has to grow first.
    - The maintainer said on 2026-12-25 that no notification while the phone is locked is fine for now.
-4. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
+3. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
 To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
 
