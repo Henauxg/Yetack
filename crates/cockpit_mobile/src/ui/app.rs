@@ -5,6 +5,7 @@ use super::add_server::AddServer;
 use super::agent_map::AgentMapPage;
 use super::agent_page::AgentPage;
 use super::agents::Agents;
+use super::banner::AgentBanner;
 use super::blocks::BlocksPage;
 use super::file::FilePage;
 use super::files::FilesPage;
@@ -65,6 +66,7 @@ pub fn App() -> Element {
                 Layer { key: "{depth}", depth }
             }
             ImageViewer {}
+            AgentBanner {}
             Notes {}
             PickerSheet {}
         }

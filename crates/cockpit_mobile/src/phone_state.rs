@@ -23,6 +23,7 @@ use strum::VariantArray;
 
 use crate::add_server_form::{AddServerForm, FormError};
 use crate::agents_view::FilterChoice;
+use crate::banner::Banner;
 use crate::blocks_places::AskedBlock;
 use crate::key::PhoneKey;
 use crate::map_view;
@@ -194,6 +195,10 @@ pub struct PhoneState {
     /// The command that each agent's terminal on its way gets at its prompt, for the user to run.
     pub commands: BTreeMap<AgentId, WaitingCommand>,
     pub picker: Option<Picker>,
+    /// Another agent needs the user.
+    pub banner: Option<Banner>,
+    /// Counts the banners raised.
+    pub banners: u32,
     /// The image shown over the whole screen.
     pub viewed_image: Option<Arc<Image>>,
     /// How many picks of images the page still reads, by the agent whose message gets them.

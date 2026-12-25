@@ -14,8 +14,8 @@ use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::resume::{self, FolderState, Refusal};
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::{
-    AgentEntry, AppState, Block, ConnectionState, Drafts, FormMenu, MachineState, NewAgentTab,
-    RelocateAction, actions, relocate,
+    AgentEntry, Alert, AlertKind, AppState, Block, ConnectionState, Drafts, FormMenu, MachineState,
+    NewAgentTab, RelocateAction, actions, relocate,
 };
 use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
@@ -113,6 +113,7 @@ pub enum Scene {
     DictationDownload,
     DictationService,
     DictationRefused,
+    Banner,
     Problem,
 }
 
@@ -306,7 +307,7 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
             phone.key = KeyState::Failed(error.clone());
             stop(&mut state, &mut phone, NeedsUser::NoKey(error));
         }
-        Scene::Agent => phone.open_agent(&mut state, ATLAS.app_agent(AgentId::new(2))),
+        Scene::Agent => phone.open_agent(&mut state, waiting_agent()),
         Scene::Tabs => {
             let agent = open_first(&mut state, &mut phone);
             phone.open_file(&mut state, agent, LEXER_FILE.into(), None);
@@ -319,6 +320,21 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
         Scene::File => {
             let agent = open_first(&mut state, &mut phone);
             phone.open_file(&mut state, agent, LEXER_FILE.into(), Some(17));
+        }
+        Scene::Banner => {
+            open_first(&mut state, &mut phone);
+            let agent = waiting_agent();
+            let activity = state
+                .agents
+                .get(&agent)
+                .and_then(|entry| entry.summary.activity.clone());
+            let alert = Alert {
+                agent,
+                kind: AlertKind::NeedsYou,
+                title: String::new(),
+                body: activity.unwrap_or_default(),
+            };
+            phone.raise_banner(&state, vec![alert]);
         }
         Scene::Menu => {
             let agent = open_first(&mut state, &mut phone);
@@ -442,6 +458,11 @@ fn open_move(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
 /// An agent that can move: it waits for its next message.
 pub fn idle_agent() -> AgentId {
     ATLAS.app_agent(AgentId::new(RELEASE_NOTES))
+}
+
+/// Another agent than the first that waits for the user, on another server.
+pub fn waiting_agent() -> AgentId {
+    ATLAS.app_agent(AgentId::new(2))
 }
 
 /// The agent that exited, whose folder is gone.
@@ -1159,6 +1180,7 @@ mod tests {
                 "dictation-download",
                 "dictation-service",
                 "dictation-refused",
+                "banner",
                 "problem",
             ]
         );

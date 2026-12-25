@@ -2383,6 +2383,7 @@ button.path-link:active {
   flex-direction: column;
   gap: 6px;
   pointer-events: none;
+  transition: top var(--motion-in) var(--ease-out);
 }
 .notes:empty {
   display: none;
@@ -2418,6 +2419,87 @@ button.path-link:active {
   flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The banner of another agent that needs the user. */
+
+.agent-banner {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  right: 8px;
+  z-index: 3;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--amber);
+  border-radius: 16px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  /* A swipe up moves it, rather than the page. */
+  touch-action: none;
+  transition: transform var(--motion-in) var(--ease-out);
+  animation: banner-in var(--motion-in) var(--ease-out);
+}
+.agent-banner.held {
+  transition: none;
+}
+.agent-banner.leaving {
+  animation: banner-out var(--motion-out) var(--ease-in) forwards;
+}
+.banner-open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 8px 10px 14px;
+  transition: background var(--motion-hover) var(--ease);
+}
+.banner-open:active {
+  background: var(--pressed);
+}
+.banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.banner-title,
+.banner-wait {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.banner-title {
+  color: var(--text);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.banner-wait {
+  color: var(--muted);
+  font-size: 13px;
+}
+.banner-open > .button {
+  flex: none;
+}
+/* The notes make room for it. */
+.agent-banner:not(.leaving) ~ .notes {
+  top: 78px;
+}
+
+@keyframes banner-in {
+  from {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+@keyframes banner-out {
+  to {
+    opacity: 0;
+    transform: translateY(-120%);
+  }
 }
 
 .sheet-title.divided {

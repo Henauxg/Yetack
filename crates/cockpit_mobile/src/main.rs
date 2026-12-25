@@ -9,6 +9,7 @@ mod agent_actions;
 mod agents_view;
 mod app;
 mod arguments;
+mod banner;
 mod blocks_places;
 mod blocks_view;
 mod chat_view;

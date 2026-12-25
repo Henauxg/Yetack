@@ -25,7 +25,7 @@ use crate::dictation::{Dictation, DictationSettings, Phase};
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
 use crate::new_agent::FormScreen;
-use crate::phone_state::{KeyState, PhoneState, Screen};
+use crate::phone_state::{KeyState, MAX_SCREENS, PhoneState, Screen};
 use crate::platform::Platform;
 use crate::saved_agent::SavedAgent;
 use crate::server::{ConfirmedKey, Server};
@@ -175,6 +175,23 @@ impl Phone {
             }
             (None, None) => self.change_phone(PhoneState::back),
         }
+    }
+
+    /// Opens the chat of the agent a banner names, once every screen is left as back leaves it: a
+    /// form keeps its message.
+    pub fn open_from_banner(&self, agent: AgentId) {
+        // A menu and an image each take one more.
+        for _ in 0..MAX_SCREENS + 2 {
+            let is_home = {
+                let phone = self.phone.peek();
+                phone.screens.is_empty() && !phone.is_covered()
+            };
+            if is_home {
+                break;
+            }
+            self.back();
+        }
+        self.update(|state, phone| phone.open_agent(state, agent));
     }
 
     /// Adds the server the form names, and connects to it.
