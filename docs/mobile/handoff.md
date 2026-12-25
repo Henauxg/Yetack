@@ -35,6 +35,7 @@ On `main` since the last handoff of 2026-12-22:
 | A banner when another agent needs the user, while the app is open | `1d2c0eb3` |
 | "Notifications" in the agent menu mutes one agent's banner | `1fbd9646` |
 | The projects' page and a page for each: name, color, rules, Keep, Delete | `493325b5` |
+| Images and the "/" commands in the new agent form | `39d4d57b` |
 
 ## What is left
 
@@ -42,23 +43,19 @@ In the order proposed to the maintainer on 2026-12-25. Ask before a design chang
 
 | | What | First |
 |---|---|---|
-| 1 | The new agent form's gaps | a look |
-| 2 | A page for the profiles | a mockup |
-| 3 | A shared terminal at another device's size | a mockup |
-| 4 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
-| 5 | An app lock | ask whether it is still wanted, and where in the order |
+| 1 | A page for the profiles | a mockup |
+| 2 | A shared terminal at another device's size | a mockup |
+| 3 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
+| 4 | An app lock | ask whether it is still wanted, and where in the order |
 
-1. **The new agent form** (`new_agent.rs`, `ui/new_agent.rs`).
-   - It takes no image. The composer's way to attach them is in `ui/attachments.rs` and `ui/pick_images.js`.
-   - It lists no commands on "/". An agent's list is `ui/slash_list.rs`: check first what a machine can list before an agent runs.
-2. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones.
-3. **A shared terminal.** A full-screen program is drawn for the size of the client typed on last, and looks scattered on the other one until a key is typed there. That client could draw it at the shell's size, smaller or with a scroll. It needs an update that says the size changed, so a protocol change: ask first. It concerns both apps.
-4. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
+1. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones. `feat/model-server`, of another session, changes the profiles: wait for its merge.
+2. **A shared terminal.** A full-screen program is drawn for the size of the client typed on last, and looks scattered on the other one until a key is typed there. That client could draw it at the shell's size, smaller or with a scroll. It needs an update that says the size changed, so a protocol change: ask first. It concerns both apps.
+3. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
    - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
    - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
    - Nobody measured what it costs. The app sends a keepalive to each server every 15 seconds, and each daemon a ping every 30: on mobile data that would keep waking the radio, so the interval has to grow first.
    - The maintainer said on 2026-12-25 that no notification while the phone is locked is fine for now.
-5. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
+4. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
 To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
 
@@ -88,6 +85,7 @@ The emulator and the demo stood in for all of this. On the maintainer's phone, o
 - Start an agent, move a conversation, and sign in to an MCP server, on a real server.
 - The banner: another agent asks while a chat, a file or a form is open. The swipe up, and Open.
 - Projects, the grouping and open files after Android ended the app.
+- An image from the phone's gallery in a new agent's first message, and the "/" list with the phone's own keyboard.
 - The long press on a project's name. A new rule with the phone's own keyboard up.
 - Dictation: the question before the speech service, Android's own permission, a language to download, words after typed text, Send and Start pressed while it listens, French, and names from a project.
 - The long press on an agent's row and on a file's line. The shortened foot under a diff while a quote waits.
