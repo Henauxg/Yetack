@@ -31,10 +31,9 @@ use crate::server::{ConfirmedKey, Server};
 use crate::server_link::{Command, Listener, ServerLink};
 use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
-use crate::storage::Storage;
+use crate::storage::{SavedUnsent, Storage};
 use crate::terminal_feed::{Output, TerminalFeed};
-use crate::unsent::{self, Unsent};
-use crate::{demo, demo_close, demo_move, demo_new_agent};
+use crate::{demo, demo_close, demo_move, demo_new_agent, saved_form, unsent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
 const THIS_DEVICE: &str = "this phone";
@@ -64,7 +63,7 @@ pub struct Phone {
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
     /// The messages not sent yet, as the file has them.
-    kept_unsent: CopyValue<Vec<Unsent>>,
+    kept_unsent: CopyValue<SavedUnsent>,
     link: Coroutine<ToLinks>,
     /// A signal of its own: each word heard changes it alone.
     pub dictation: Signal<Dictation>,
@@ -266,13 +265,19 @@ impl Phone {
         let Some(storage) = storage.as_ref() else {
             return;
         };
-        let messages = unsent::collect(&self.drafts.peek(), &self.phone.peek().servers);
+        let unsent = {
+            let (drafts, phone) = (self.drafts.peek(), self.phone.peek());
+            SavedUnsent {
+                messages: unsent::collect(&drafts, &phone.servers),
+                new_agent: saved_form::collect(&self.state.peek(), &drafts, &phone.servers),
+            }
+        };
         let mut kept = self.kept_unsent;
-        if *kept.peek() == messages {
+        if *kept.peek() == unsent {
             return;
         }
-        match storage.save_unsent(messages.clone()) {
-            Ok(()) => kept.set(messages),
+        match storage.save_unsent(&unsent) {
+            Ok(()) => kept.set(unsent),
             Err(error) => tracing::warn!("{}", state::error_chain(&error)),
         }
     }
@@ -310,8 +315,14 @@ pub fn use_phone(startup: Startup) -> Phone {
         kept.unwrap_or_default()
     });
     let kept_unsent = use_hook(|| CopyValue::new(kept.clone()));
-    let drafts = use_signal(|| unsent::restore(kept, &initial_phone.servers));
-    let state = use_signal(move || initial);
+    let (state, drafts) = use_hook(|| {
+        let mut state = initial;
+        let mut drafts = unsent::restore(kept.messages, &initial_phone.servers);
+        if let Some(form) = kept.new_agent {
+            saved_form::restore(form, &mut state, &mut drafts, &initial_phone.servers);
+        }
+        (Signal::new(state), Signal::new(drafts))
+    });
     let phone = use_signal(move || initial_phone);
     let stored = use_hook(move || CopyValue::new(stored));
     use_context_provider(|| platform.clone());
@@ -412,8 +423,10 @@ const KEPT_AFTER: Duration = Duration::from_secs(1);
 /// Keeps the messages not sent yet, for an app that ends without a word.
 fn use_unsent_kept(phone: Phone) {
     let mut change = use_hook(|| CopyValue::new(0_u32));
+    let form = use_memo(move || saved_form::choices(&phone.state.read()));
     use_effect(move || {
         phone.drafts.read();
+        form.read();
         let this = change.peek().wrapping_add(1);
         change.set(this);
         spawn(async move {
@@ -898,7 +911,7 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use cockpit_app::state::{Loadable, actions};
-    use cockpit_protocol::{AgentDetails, TranscriptItem};
+    use cockpit_protocol::{AgentDetails, PermissionMode, TranscriptItem};
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
@@ -1013,6 +1026,48 @@ mod tests {
         type_text(&dom, phone, "");
         dom.in_scope(ScopeId::APP, || phone.behind());
         assert!(!holds("tide"), "a message sent or emptied is not kept");
+    }
+
+    #[tokio::test]
+    async fn a_new_agents_message_is_there_when_the_app_starts_again_until_it_is_cancelled() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("unsent.json");
+        let holds = |text: &str| {
+            let kept = std::fs::read_to_string(&file).unwrap_or_default();
+            kept.contains(text)
+        };
+        let open = |dom: &VirtualDom, phone: Phone| {
+            dom.in_scope(ScopeId::APP, || {
+                phone.update_form(|own, state, drafts| own.open_new_agent(state, drafts));
+            });
+        };
+
+        let (mut dom, phone) = live(temp.path());
+        open(&dom, phone);
+        dom.in_scope(ScopeId::APP, || {
+            let mut drafts = phone.drafts;
+            drafts.write().new_agent.prompt.text = "Fix the tides".to_owned();
+        });
+        run_until(&mut dom, || holds("Fix the tides")).await;
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, _| {
+                actions::with_new_agent_form(state, |form| form.mode = Some(PermissionMode::Plan));
+            });
+        });
+        run_until(&mut dom, || holds("plan")).await;
+        drop(dom);
+
+        let (mut dom, phone) = live(temp.path());
+        open(&dom, phone);
+        let message = phone.drafts.peek().new_agent.prompt.text.clone();
+        let mode = phone.state.peek().ui.pages.new_agent().unwrap().mode;
+        assert_eq!(message, "Fix the tides");
+        assert_eq!(mode, Some(PermissionMode::Plan));
+
+        dom.in_scope(ScopeId::APP, || {
+            phone.update(|state, own| own.cancel_new_agent(state));
+        });
+        run_until(&mut dom, || !holds("tides")).await;
     }
 
     #[tokio::test]

@@ -39,6 +39,7 @@ mod private_file;
 mod quotes_view;
 mod relocate;
 mod saved_agent;
+mod saved_form;
 mod server;
 mod server_feed;
 mod server_link;
