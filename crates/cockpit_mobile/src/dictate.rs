@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use cockpit_app::state::{Drafts, Utf16Offset, actions, field_palette, quotes};
+use cockpit_app::state::actions::{self, PaletteChange};
+use cockpit_app::state::{Drafts, PaletteOrigin, Popover, Utf16Offset, field_palette, quotes};
+use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::dictation::{Dictation, Effect, Field, Landed, Phase, REFUSED};
@@ -128,6 +130,14 @@ impl Phone {
         }
     }
 
+    /// Closes the list of the "/" word typed in `agent`'s message, whose text changes.
+    fn close_typed_list(&self, agent: AgentId) {
+        let open = Some(Popover::Palette(PaletteOrigin::Typed));
+        if self.state.peek().ui.popover == open {
+            self.change(|state, _| actions::change_palette(state, agent, PaletteChange::Close));
+        }
+    }
+
     /// Puts the words in the text the app keeps for their field, as typing does. Returns what to
     /// write into the page's field, with the caret: the message's writes itself.
     fn put(&self, landed: &Landed) -> Option<(String, Utf16Offset)> {
@@ -139,6 +149,7 @@ impl Phone {
                 let (text, caret) = landed.in_text(&draft.text);
                 draft.text = text;
                 drafts.draft_written_at(*agent, caret);
+                self.close_typed_list(*agent);
                 None
             }
             Field::Comment(opening) => {
@@ -238,16 +249,17 @@ fn use_last_words_awaited(phone: Phone) {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::sample;
     use cockpit_app::state::AppState;
     use cockpit_app::state::quotes::{Passage, QuoteAnchor, QuotePlace};
     use cockpit_protocol::{
-        AgentId, AnswerState, ItemBody, ItemId, PendingId, Question, QuestionAnswer, TranscriptItem,
+        AnswerState, ItemBody, ItemId, PendingId, Question, QuestionAnswer, TranscriptItem,
     };
 
     use super::*;
     use crate::phone::testing;
     use crate::phone_state::{PhoneState, Picker, Screen};
-    use crate::{demo, quotes_view};
+    use crate::{composer_view, demo, quotes_view};
 
     #[expect(non_snake_case, reason = "a component")]
     fn Watched() -> Element {
@@ -427,6 +439,36 @@ mod tests {
 
         let drafts = phone.drafts.peek();
         assert_eq!(drafts.question(&question).other[0], "Now run it");
+    }
+
+    #[test]
+    fn the_words_close_the_list_of_a_slash_word_in_a_chat() {
+        let (mut state, own, agent) = demo::opened();
+        state.agents.get_mut(&agent).unwrap().commands = sample::commands();
+        let (dom, phone) = app(state, own);
+        let is_listed = || {
+            let (state, drafts) = (phone.state.peek(), phone.drafts.peek());
+            composer_view::typed_commands(&state, &drafts, agent).is_some()
+        };
+
+        let listed = dom.in_scope(ScopeId::APP, || {
+            let mut drafts = phone.drafts;
+            let text = "/rev".to_owned();
+            drafts.write().draft_mut(agent).text = text.clone();
+            let caret = Utf16Offset::end_of(&text);
+            let change = {
+                let state = phone.state.peek();
+                actions::composer_input(&state, &mut drafts.write(), agent, text, caret)
+            };
+            phone.change(|state, _| actions::change_palette(state, agent, change.unwrap()));
+            let listed = is_listed();
+            talk(phone, Field::Message(agent));
+            phone.keep_dictation();
+            listed
+        });
+
+        assert!(listed);
+        assert!(!is_listed());
     }
 
     /// The list hides while the phone listens, and the words then change the text it is about.
