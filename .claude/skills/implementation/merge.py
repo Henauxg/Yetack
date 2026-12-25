@@ -25,6 +25,7 @@ from commands import (  # noqa: E402
     Stop,
     ask,
     commit_of,
+    first_worktree,
     holds,
     main_branch,
     need,
@@ -130,8 +131,7 @@ def merge(branch: str, file: str | None, unfinished: bool, text: str | None = No
     name = main.removeprefix("origin/")
     ready(branch, main, unfinished)
     on_remote = commit_of(f"refs/remotes/origin/{branch}") is not None
-    first = Path(need("git", "worktree", "list", "--porcelain").splitlines()[0].split(" ", 1)[1])
-    folders = worktrees()
+    first, folders = first_worktree(), worktrees()
     commit = push_squashed(branch, main, text or message(branch, main, file))
     if status.read(status.record_path(branch)) is not None:
         status.set_step(branch, "merge", "done", "", commit)

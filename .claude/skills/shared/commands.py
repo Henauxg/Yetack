@@ -86,5 +86,10 @@ def worktrees() -> dict[str, Path]:
     return found
 
 
+def first_worktree() -> Path:
+    """The repository's own folder, which git never removes."""
+    return Path(need("git", "worktree", "list", "--porcelain").splitlines()[0].split(" ", 1)[1])
+
+
 def uncommitted(folder: Path) -> list[str]:
     return need("git", "status", "--porcelain", cwd=folder).splitlines()

@@ -142,7 +142,10 @@ default branch in, runs the checks that are needed, and merges: it squash-merges
 pushes, records the merge, and removes the branch and its worktree. It starts
 again when the default branch moved meanwhile.
 
-- Run it in the background: it can take as long as the checks do.
+- Run it in the background: it can take as long as the checks do, and those of
+  the merges before it. One runs at a time in a repository, whichever session
+  started it. The others wait, and say for which branch and process. If that one
+  hangs, tell the user: do not end a merge that you did not start.
 - Name the project's command for every check with `--check` when it is not
   `just check`, and give the message with `-F <file>` when the branch has several
   commits.
