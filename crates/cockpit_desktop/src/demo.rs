@@ -2969,6 +2969,14 @@ fn demo_heaviest(agent: u32, cores: f64) -> Vec<CommandLoad> {
     }
 }
 
+/// The agent's `claude` and all it runs: the build has more processes than the card lists.
+fn demo_processes(agent: u32, heaviest: &[CommandLoad]) -> u32 {
+    if agent == BUILDING_AGENT {
+        return 12;
+    }
+    u32::try_from(heaviest.len()).unwrap_or(0) + 1
+}
+
 /// The agent's `claude`: what its commands leave of the agent's figures.
 fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> HarnessLoad {
     let commands_cores: f64 = heaviest.iter().map(|command| command.cpu.get()).sum();
@@ -3005,7 +3013,7 @@ fn machine_load(now: SystemTime) -> MachineLoad {
                 agent: AgentId::new(agent),
                 cpu: rounded_cores(cores),
                 memory_bytes: demo_memory(agent),
-                processes: u32::try_from(heaviest.len()).unwrap_or(0) + 1,
+                processes: demo_processes(agent, &heaviest),
                 harness: Some(demo_claude(agent, cores, &heaviest)),
                 heaviest,
             }
