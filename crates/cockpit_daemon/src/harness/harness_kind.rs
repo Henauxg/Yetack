@@ -106,6 +106,7 @@ impl HarnessKind {
                 Capability::McpServers,
                 Capability::ReloadSkills,
                 Capability::SlashCommands,
+                Capability::StopTask,
                 Capability::CodeSignIn,
                 Capability::ModelList,
             ],
@@ -115,6 +116,7 @@ impl HarnessKind {
                 Capability::Fork,
                 Capability::PastSessions,
                 Capability::SlashCommands,
+                Capability::StopTask,
             ],
         };
         HarnessInfo {
@@ -234,6 +236,7 @@ mod tests {
                         Capability::McpServers,
                         Capability::ReloadSkills,
                         Capability::SlashCommands,
+                        Capability::StopTask,
                         Capability::CodeSignIn,
                         Capability::ModelList,
                     ],
@@ -244,6 +247,7 @@ mod tests {
                         Capability::Fork,
                         Capability::PastSessions,
                         Capability::SlashCommands,
+                        Capability::StopTask,
                     ],
                 }
             ]

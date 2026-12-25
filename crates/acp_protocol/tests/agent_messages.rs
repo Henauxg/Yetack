@@ -15,8 +15,8 @@ use acp_protocol::{
     FieldValue, FormRequest, InitializeAnswer, Limits, Location, MessageId, OpenWord,
     OptionCategory, OptionKind, OptionValue, ParseError, Patch, PlanStatus, PromptAnswer,
     RequestId, RpcError, SessionAnswer, SessionId, SessionList, SessionUpdate, StopReason,
-    SubagentActivity, SubagentError, SubagentState, SubagentStop, TokenCounts, ToolCall,
-    ToolCallContent, ToolCallStatus, ToolKind,
+    SubagentActivity, SubagentCapabilities, SubagentError, SubagentState, SubagentStop,
+    TokenCounts, ToolCall, ToolCallContent, ToolCallStatus, ToolKind,
 };
 use serde_json::{Value, json};
 
@@ -166,6 +166,13 @@ fn a_subagent_tells_what_changed() {
     assert_eq!(started.session_id.as_str(), "session-2");
     assert_eq!(started.title, Patch::Set("Check the rates".to_owned()));
     assert_eq!(started.state, Patch::Unchanged);
+    assert_eq!(
+        (started.capabilities, failed.capabilities),
+        (
+            Patch::Set(SubagentCapabilities { cancel: true }),
+            Patch::Unchanged
+        )
+    );
     assert_eq!(
         (failed.title, failed.description),
         (Patch::Unchanged, Patch::Cleared)
@@ -559,6 +566,7 @@ fn the_answer_to_initialize() {
     assert!(told.capabilities.session.list);
     assert!(told.capabilities.session.fork);
     assert!(!told.capabilities.session.title);
+    assert!(!told.capabilities.session.close);
     assert!(told.capabilities.prompt.image);
     assert_eq!(told.auth_methods[0].name, "Log in with Example");
     assert_eq!(bare.agent, None);

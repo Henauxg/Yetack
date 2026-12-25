@@ -389,6 +389,7 @@ fn new_summary(
         repository: None,
         harness_version: None,
         fork_support: None,
+        starting_since: None,
         next_scheduled_at: None,
         task: None,
     }

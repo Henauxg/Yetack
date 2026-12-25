@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session/close",
+  "params": {
+    "sessionId": "session-2"
+  }
+}

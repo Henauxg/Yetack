@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use cockpit_protocol::{
-    Answer, ContextUsage, CostUsd, McpServer, McpSignIn, PendingId, Prompt, SlashCommand, Timestamp,
+    Answer, BackgroundTaskId, ContextUsage, CostUsd, McpServer, McpSignIn, PendingId, Prompt,
+    SlashCommand, Timestamp,
 };
 use serde_json::Value;
 
@@ -222,6 +223,16 @@ impl Harness {
     ) -> bool {
         match self {
             Self::Acp(reader) => reader.read_interrupted(view, body, now),
+            Self::Claude(_) | Self::Codex(_) => false,
+        }
+    }
+
+    /// The process took a [`HarnessRequest::StopTask`]. True when that ended what the user had to
+    /// answer: a queued prompt can go then.
+    pub(crate) fn task_stopped(&mut self, view: &mut AgentView, task: &BackgroundTaskId) -> bool {
+        match self {
+            Self::Acp(reader) => reader.subagent_stopped(view, task),
+            // They take back what the task asked by themselves.
             Self::Claude(_) | Self::Codex(_) => false,
         }
     }

@@ -67,8 +67,8 @@ pub use answer::{Answer, RpcError};
 pub use client_message::ClientMessage;
 pub use client_request::{
     ChosenValue, ClientInfo, ClientRequest, EnvVariable, InitializeParams, McpServer, ModeChoice,
-    ModelChoice, OptionChoice, PromptParams, PromptPart, SessionListParams, SessionNew, SessionRef,
-    SessionTitle, SwitchType,
+    ModelChoice, OptionChoice, PromptParams, PromptPart, SessionClose, SessionListParams,
+    SessionNew, SessionRef, SessionTitle, SwitchType,
 };
 pub use compaction::{Compaction, CompactionStatus, SummaryChunk};
 pub use config_option::{
@@ -95,7 +95,7 @@ pub use session_update::{
     Chunk, Command, Cost, PlanEntry, PlanStatus, SessionUpdate, SessionUpdated, UsageUpdate,
 };
 pub use subagent::{
-    SessionMessage, SessionMessageChunk, SubagentActivity, SubagentError, SubagentState,
-    SubagentStop, SubagentUpdate,
+    SessionMessage, SessionMessageChunk, SubagentActivity, SubagentCapabilities, SubagentError,
+    SubagentState, SubagentStop, SubagentUpdate,
 };
 pub use tool_call::{Location, ToolCall, ToolCallContent, ToolCallStatus, ToolKind};

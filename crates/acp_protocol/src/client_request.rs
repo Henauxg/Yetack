@@ -29,6 +29,11 @@ pub enum ClientRequest {
     /// conversation.
     #[serde(rename = "session/fork")]
     SessionFork(SessionRef),
+    /// Ends the work of a session, for an agent whose
+    /// [`SessionCapabilities`](crate::SessionCapabilities) say so. opencode ends that of one
+    /// subagent when it gets the subagent's session. Answered by an empty object.
+    #[serde(rename = "session/close")]
+    SessionClose(SessionClose),
     /// The sessions the agent keeps, for one whose
     /// [`SessionCapabilities`](crate::SessionCapabilities) say so. Answered by
     /// [`SessionList`](crate::SessionList).
@@ -157,6 +162,12 @@ pub struct SessionRef {
     /// The session's own, absolute.
     pub cwd: PathBuf,
     pub mcp_servers: Vec<McpServer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionClose {
+    pub session_id: SessionId,
 }
 
 /// The page after the one that gave `cursor`, or the first.

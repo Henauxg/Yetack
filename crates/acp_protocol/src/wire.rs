@@ -34,6 +34,11 @@ where
     Ok(T::deserialize(value).unwrap_or_default())
 }
 
+/// The protocol turns a capability on with an object, empty for now.
+pub(crate) fn is_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(deserializer)?.is_object())
+}
+
 /// Reads the entries of a list that read as a `T`. A value that is no list has none.
 pub(crate) fn readable_entries<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where

@@ -16,4 +16,6 @@ pub use process_error::ProcessError;
 pub(crate) use task::contain;
 #[cfg(unix)]
 pub(crate) use task::kill_group;
-pub(crate) use task::{ControlFailure, ProcessEvent, ProcessHandle, STOP_TIMEOUT, Spawned, start};
+pub(crate) use task::{
+    ControlFailure, ProcessEvent, ProcessHandle, START_TIMEOUT, STOP_TIMEOUT, Spawned, start,
+};

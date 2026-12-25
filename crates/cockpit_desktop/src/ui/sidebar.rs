@@ -17,8 +17,8 @@ use cockpit_app::state::projects::ProjectKey;
 use cockpit_app::state::sidebar_keys::SidebarItem;
 use cockpit_app::state::{
     AgentEntry, AppState, Popover, StatusChip, StatusChips, TitleEdit, TitlePlace, actions,
-    grouping, machines, move_progress, notification_levels, project_menu, projects, settings,
-    tasks, to_handle,
+    agent_activity, grouping, machines, move_progress, notification_levels, project_menu, projects,
+    settings, tasks, to_handle,
 };
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, MAX_TITLE_CHARS, Mark, Timestamp};
 use dioxus::prelude::*;
@@ -89,7 +89,10 @@ impl AgentRow {
             status_class: format::agent_status_class(summary),
             warns: matches!(sign_in, Some(SignInLine::NotSignedIn(_))),
             moving: move_progress::out_of_sight(state, entry.id()).and_then(|run| run.row_text()),
-            activity: sign_in.map_or_else(|| activity_line(entry), |line| line.text().to_owned()),
+            activity: sign_in.map_or_else(
+                || agent_activity::activity_line(state, entry),
+                |line| line.text().to_owned(),
+            ),
             pending: summary.pending_count,
             unread: state.is_unread(entry.id()),
             selected: state.ui.selected == Some(entry.id()),
@@ -131,6 +134,8 @@ impl RowMachine {
 /// What the time next to a row's title counts, from the daemon's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowTime {
+    /// How long the agent's program has been starting.
+    Starting(Timestamp),
     /// How long the running turn has run.
     Turn(Timestamp),
     /// How long the agent has waited for you.
@@ -146,6 +151,9 @@ enum RowTime {
 /// `None` from a daemon that does not send the times. `task_run` is the next run of a task that
 /// sends its prompt to the agent.
 fn row_time(summary: &AgentSummary, task_run: Option<Timestamp>) -> Option<RowTime> {
+    if let Some(since) = summary.starting_since {
+        return Some(RowTime::Starting(since));
+    }
     match summary.status {
         AgentStatus::Working => summary.turn_started_at.map(RowTime::Turn),
         AgentStatus::NeedsYou => summary.last_activity_at.map(RowTime::Waiting),
@@ -198,6 +206,7 @@ fn row_time_text(time: RowTime, now: SystemTime) -> RowTimeText {
         };
     }
     let (moment, describe): (Timestamp, fn(&str) -> String) = match time {
+        RowTime::Starting(moment) => (moment, |text| format!("Starting: {text}")),
         RowTime::Turn(moment) => (moment, |text| format!("Turn running: {text}")),
         RowTime::Waiting(moment) => (moment, |text| format!("Waiting for you: {text}")),
         RowTime::LastActive(moment) => (moment, |text| format!("Last active {text} ago")),
@@ -217,20 +226,6 @@ fn row_time_text(time: RowTime, now: SystemTime) -> RowTimeText {
     let text = format::elapsed(format::since(moment, now));
     let tooltip = describe(&text);
     RowTimeText { text, tooltip }
-}
-
-/// What the agent does now, or what its status says when it reports nothing. An idle agent with
-/// nothing running says nothing: its hollow dot shows it is idle.
-pub fn activity_line(entry: &AgentEntry) -> String {
-    let summary = &entry.summary;
-    if let Some(activity) = &summary.activity {
-        return activity.clone();
-    }
-    match summary.status {
-        AgentStatus::Exited => "Process ended".to_owned(),
-        AgentStatus::Idle if summary.background_running == 0 => String::new(),
-        _ => format::agent_status_label(summary),
-    }
 }
 
 /// The row's flag, as its tooltip says it.
@@ -1477,26 +1472,18 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_agent_with_background_tasks_says_so_in_the_working_color() {
+    fn an_idle_agent_with_background_tasks_has_the_working_color() {
         let mut idle = summary(1, AgentStatus::Idle);
         idle.background_running = 2;
         let mut working = summary(2, AgentStatus::Working);
         working.background_running = 2;
 
         assert_eq!(
-            activity_line(&AgentEntry::new(idle.clone())),
-            "Idle, 2 running in the background"
-        );
-        assert_eq!(
             format::agent_status_class(&idle),
             "status-idle background-work"
         );
         assert_eq!(format::agent_status_label(&working), "Working");
         assert_eq!(format::agent_status_class(&working), "status-working");
-        assert_eq!(
-            activity_line(&AgentEntry::new(summary(3, AgentStatus::Idle))),
-            ""
-        );
     }
 
     fn timed(status: AgentStatus) -> AgentSummary {
@@ -1525,6 +1512,29 @@ mod tests {
         assert_eq!(
             row_time(&timed(AgentStatus::Exited), None),
             Some(RowTime::LastActive(at(1_000)))
+        );
+    }
+
+    #[test]
+    fn a_row_counts_the_start_of_its_program_before_anything_else() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_252);
+        for status in [AgentStatus::Idle, AgentStatus::Working] {
+            let starting = AgentSummary {
+                starting_since: Some(at(1_240)),
+                next_scheduled_at: Some(at(5_000)),
+                ..timed(status)
+            };
+
+            let time = row_time(&starting, None);
+
+            assert_eq!(time, Some(RowTime::Starting(at(1_240))));
+        }
+        assert_eq!(
+            row_time_text(RowTime::Starting(at(1_240)), now),
+            RowTimeText {
+                text: "12 s".to_owned(),
+                tooltip: "Starting: 12 s".to_owned(),
+            }
         );
     }
 

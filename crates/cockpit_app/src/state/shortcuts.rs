@@ -17,8 +17,8 @@ use super::transcript::{Waiting, WaitingKind};
 use super::ui_state::{Dialog, PaletteOrigin, Popover, Travel};
 use super::utf16_offset::Utf16Offset;
 use super::{
-    agent_map, blocks_view, file_quotes, file_reread, file_tree, open_file, profiles, quotes,
-    reopen_files, terminals, to_handle,
+    agent_map, blocks_view, composer, file_quotes, file_reread, file_tree, open_file, profiles,
+    quotes, reopen_files, terminals, to_handle,
 };
 use crate::keymap::{Chord, Command};
 use crate::prefs::EscStop;
@@ -91,7 +91,7 @@ fn stop_on_escape(state: &mut AppState) -> Vec<Outgoing> {
     let Some(agent) = state.ui.selected else {
         return Vec::new();
     };
-    if !actions::has_turn(state, agent) {
+    if !actions::has_turn(state, agent) || composer::stop_refusal(state, agent).is_some() {
         return Vec::new();
     }
     match state.prefs.chat.esc_stop {
@@ -512,7 +512,9 @@ mod tests {
     use crate::state::agent_map::MapMenu;
     use crate::state::app_state::{ConnectionState, Loadable};
     use crate::state::file_quotes::LinePick;
-    use crate::state::fixtures::{state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{
+        acp_state_with_a_waiting_subagent, state_with, summary, the_machine_mut,
+    };
     use crate::state::pages::{self, Page};
     use crate::state::projects::RuleKind;
     use crate::state::ui_state::Dialog;
@@ -805,6 +807,21 @@ mod tests {
             "Esc on the dialog keeps the agent working"
         );
         assert_eq!(state.ui.dialog, None);
+    }
+
+    #[test]
+    fn escape_does_nothing_while_only_a_subagent_waits_that_cannot_stop() {
+        let agent = AgentId::new(1);
+        for (task, asks) in [(None, false), (Some("session-2"), true)] {
+            let mut drafts = Drafts::default();
+            let mut state = acp_state_with_a_waiting_subagent(task);
+            state.ui.selected = Some(agent);
+
+            let sent = handle_key(&mut state, &mut drafts, &press(KEY_ESCAPE, KeyTarget::Page));
+
+            assert!(sent.is_empty());
+            assert_eq!(state.ui.dialog, asks.then_some(Dialog::StopAgent(agent)));
+        }
     }
 
     /// The page that moves a conversation: Esc closes its dropdown, and then neither the page nor

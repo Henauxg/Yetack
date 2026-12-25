@@ -73,7 +73,7 @@ pub struct MapLine {
 pub fn page(state: &AppState, agent: AgentId, map: &MapView, now: SystemTime) -> Option<MapPage> {
     let entry = state.agents.get(&agent)?;
     let subagents = &entry.details.loaded()?.subagents;
-    let facts = AgentFacts::of(entry, now);
+    let facts = AgentFacts::of(state, entry, now);
     let waiting = agent_map_rows::waiting_by_subagent(entry.transcript.items());
     let rows = agent_map::outline(subagents, facts.turn, map);
     let rows = agent_map_rows::row_views(&rows, subagents, &facts, &waiting, now);

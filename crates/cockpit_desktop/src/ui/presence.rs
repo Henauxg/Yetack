@@ -189,14 +189,15 @@ struct SwitchOpenings {
 
 impl SwitchOpenings {
     /// Follows a render that draws `on_screen` and shows `shown`. True when `shown` is open and
-    /// opened with its agent, the first render included.
+    /// came with its agent, the first render included. One that is open for both agents of a
+    /// switch comes with the second.
     fn update<T>(&mut self, on_screen: Option<AgentId>, shown: Option<&Shown<T>>) -> bool {
         let switched = self.drawn != Some(on_screen);
         self.drawn = Some(on_screen);
         let Some(shown) = shown.filter(|shown| !shown.leaving) else {
             return false;
         };
-        if shown.opening != self.opening {
+        if switched || shown.opening != self.opening {
             self.opening = shown.opening;
             self.with_agent = switched;
         }
@@ -374,6 +375,30 @@ mod tests {
         assert!(later, "it stays so while it is open");
         assert!(!closing);
         assert!(!reopened, "opened on the agent on screen, it animates");
+    }
+
+    /// The element of agent 1 opened on screen, and the switch goes to an agent whose element is
+    /// open too, and can look different.
+    #[test]
+    fn an_element_open_on_both_sides_of_a_switch_draws_at_once() {
+        let mut openings = SwitchOpenings::default();
+        let first = Some(AgentId::new(1));
+        let second = Some(AgentId::new(2));
+        let open = Shown {
+            value: (),
+            leaving: false,
+            opening: 1,
+        };
+        let hidden: Option<&Shown<()>> = None;
+        openings.update(first, hidden);
+
+        let opened = openings.update(first, Some(&open));
+        let on_switch = openings.update(second, Some(&open));
+        let later = openings.update(second, Some(&open));
+
+        assert!(!opened);
+        assert!(on_switch);
+        assert!(later);
     }
 
     fn keys(rows: &[ShownRow<&'static str, u32>]) -> Vec<(&'static str, bool, bool)> {

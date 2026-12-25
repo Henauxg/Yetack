@@ -24,8 +24,8 @@ use cockpit_protocol::{
     PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, RenameParams,
     Request, ResponseBody, SessionCursor, SessionId, SessionResumeParams, SessionsOlderParams,
     SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams,
-    SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem, TransferAction, TurnEnd,
-    TurnOutcome, WaitingState,
+    StopTaskParams, SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem,
+    TransferAction, TurnEnd, TurnOutcome, WaitingState,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -610,6 +610,44 @@ async fn a_subagent_shows_its_work_after_the_turn() {
         "{under:?}"
     );
     assert_eq!(daemon.outcomes(), [TurnOutcome::Completed]);
+}
+
+/// Its own turn has ended: the agent's Stop is the subagent's, and so is the one in the agent map.
+#[tokio::test]
+async fn a_subagent_that_waits_between_two_turns_stops() {
+    for from_the_map in [false, true] {
+        let mut daemon = Daemon::agent("delegate Check the rates").await;
+        daemon.until_turns(1).await;
+        daemon
+            .until("the subagent asks", |daemon| {
+                let subagents = daemon.details.subagents.iter();
+                subagents
+                    .map(|subagent| subagent.status)
+                    .eq([SubagentStatus::NeedsYou])
+            })
+            .await;
+
+        if from_the_map {
+            let task = daemon.details.subagents[0].task.clone().unwrap();
+            let agent = daemon.agent;
+            let stop = Request::AgentStopTask(StopTaskParams { agent, task });
+            daemon.ask(stop).await.unwrap();
+        } else {
+            daemon.interrupt().await;
+        }
+        daemon
+            .until("the subagent stopped", |daemon| {
+                daemon.details.subagents[0].status == SubagentStatus::Stopped
+                    && daemon.status() == Some(AgentStatus::Idle)
+            })
+            .await;
+
+        assert_eq!(daemon.approval().answer, AnswerState::Cancelled);
+        assert_eq!(daemon.sent("session/cancel"), 0, "the agent works on");
+        daemon.prompt("Go on").await;
+        daemon.until_turns(2).await;
+        assert_eq!(daemon.said().last().unwrap(), "Echo: Go on");
+    }
 }
 
 #[tokio::test]
@@ -1315,6 +1353,11 @@ async fn each_message_that_waits_for_the_agent_to_open_says_that_it_lost_its_ima
     std::fs::write(&held, "").unwrap();
     let resume = Request::AgentResume(AgentParams { agent });
     daemon.ask(resume).await.unwrap();
+    daemon
+        .until("the program starts", |daemon| {
+            daemon.summary().starting_since.is_some()
+        })
+        .await;
 
     daemon.send(with_image("Look")).await.unwrap();
     // This one waits in the daemon for the end of the first one's turn.
@@ -1325,6 +1368,7 @@ async fn each_message_that_waits_for_the_agent_to_open_says_that_it_lost_its_ima
     let said = daemon.said();
     let notes = said.iter().filter(|said| said.contains("takes no images"));
     assert_eq!(notes.count(), 2, "{said:?}");
+    assert_eq!(daemon.summary().starting_since, None, "it has started");
 }
 
 #[tokio::test]

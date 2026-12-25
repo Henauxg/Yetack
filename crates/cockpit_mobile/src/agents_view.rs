@@ -10,7 +10,7 @@ use cockpit_app::state::grouping::{self, GroupKey};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::profiles::{self, SignInLine};
 use cockpit_app::state::projects::{self, ProjectKey};
-use cockpit_app::state::{AgentEntry, AppState, actions, move_progress};
+use cockpit_app::state::{AgentEntry, AppState, actions, agent_activity, move_progress};
 use cockpit_protocol::{AgentId, AgentStatus, AgentSummary, Mark, Timestamp};
 
 use crate::phone_state::{Grouping, PhoneState, Picker};
@@ -204,6 +204,8 @@ impl ContextShare {
 /// What the time of a row counts, from the daemon's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowTime {
+    /// How long the agent's program has been starting.
+    Starting(Timestamp),
     /// How long the running turn has run.
     Turn(Timestamp),
     /// How long the agent has waited for the user.
@@ -215,6 +217,9 @@ pub enum RowTime {
 impl RowTime {
     /// `None` from a daemon that does not send the times.
     fn of(summary: &AgentSummary) -> Option<Self> {
+        if let Some(since) = summary.starting_since {
+            return Some(Self::Starting(since));
+        }
         match summary.status {
             AgentStatus::Working => summary.turn_started_at.map(Self::Turn),
             AgentStatus::NeedsYou => summary.last_activity_at.map(Self::Waiting),
@@ -226,26 +231,15 @@ impl RowTime {
 
     /// An idle row counts in minutes: a count of seconds beside a quiet agent distracts.
     pub fn text(self, now: SystemTime) -> String {
-        let (Self::Turn(moment) | Self::Waiting(moment) | Self::LastActive(moment)) = self;
+        let (Self::Starting(moment)
+        | Self::Turn(moment)
+        | Self::Waiting(moment)
+        | Self::LastActive(moment)) = self;
         let since = format::since(moment, now);
         if matches!(self, Self::LastActive(_)) && since < JUST_NOW {
             return "now".to_owned();
         }
         format::elapsed(since)
-    }
-}
-
-/// What the agent does now, or what its status says when it reports nothing. An idle agent with
-/// nothing running says nothing: its hollow dot shows it is idle.
-fn activity_line(entry: &AgentEntry) -> String {
-    let summary = &entry.summary;
-    if let Some(activity) = &summary.activity {
-        return activity.clone();
-    }
-    match summary.status {
-        AgentStatus::Exited => "Process ended".to_owned(),
-        AgentStatus::Idle if summary.background_running == 0 => String::new(),
-        _ => format::agent_status_label(summary),
     }
 }
 
@@ -260,7 +254,10 @@ impl AgentRow {
             status_class: format::agent_status_class(summary),
             exited: summary.status == AgentStatus::Exited,
             warns: matches!(sign_in, Some(SignInLine::NotSignedIn(_))),
-            activity: sign_in.map_or_else(|| activity_line(entry), |line| line.text().to_owned()),
+            activity: sign_in.map_or_else(
+                || agent_activity::activity_line(state, entry),
+                |line| line.text().to_owned(),
+            ),
             pending: summary.pending_count,
             unread: state.is_unread(id),
             to_handle: summary.mark != Mark::Unmarked,
@@ -723,6 +720,23 @@ mod tests {
     }
 
     #[test]
+    fn a_row_counts_the_start_of_its_program_before_anything_else() {
+        let at = |seconds: u64| Timestamp::from_unix_millis(seconds * 1000);
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_252);
+        for status in [AgentStatus::Idle, AgentStatus::Working] {
+            let mut starting = summary(1, status);
+            starting.last_activity_at = Some(at(1_000));
+            starting.turn_started_at = Some(at(1_100));
+            starting.starting_since = Some(at(1_240));
+
+            let time = RowTime::of(&starting);
+
+            assert_eq!(time, Some(RowTime::Starting(at(1_240))));
+        }
+        assert_eq!(RowTime::Starting(at(1_240)).text(now), "12 s");
+    }
+
+    #[test]
     fn an_idle_row_counts_no_seconds_and_the_others_do() {
         let at = |seconds: u64| Timestamp::from_unix_millis(seconds * 1000);
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_252);
@@ -731,14 +745,5 @@ mod tests {
         assert_eq!(RowTime::LastActive(at(1_192)).text(now), "1 min");
         assert_eq!(RowTime::Waiting(at(1_240)).text(now), "12 s");
         assert_eq!(RowTime::Turn(at(1_000)).text(now), "4 min");
-    }
-
-    #[test]
-    fn an_agent_that_says_nothing_shows_its_status() {
-        let line = |status| activity_line(&AgentEntry::new(summary(1, status)));
-
-        assert_eq!(line(AgentStatus::Exited), "Process ended");
-        assert_eq!(line(AgentStatus::Idle), "");
-        assert_eq!(line(AgentStatus::Working), "Working");
     }
 }

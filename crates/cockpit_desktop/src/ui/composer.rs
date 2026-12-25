@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use cockpit_app::format;
 use cockpit_app::keymap::Command;
 use cockpit_app::state::agent_options::AgentOptions;
-use cockpit_app::state::composer::{EndButton, STOP_AFTER_SEND};
+use cockpit_app::state::composer::{self, EndButton, STOP_AFTER_SEND};
 use cockpit_app::state::product::Product;
 use cockpit_app::state::send_later::{self, SEND_LATER};
 use cockpit_app::state::sending::{SendingPlace, SendingPrompt};
@@ -66,9 +66,10 @@ fn end_label(end: EndButton) -> &'static str {
     }
 }
 
-fn end_title(end: EndButton, program: Product) -> String {
+/// `stop_refusal`: why Stop can stop nothing.
+fn end_title(end: EndButton, program: Product, stop_refusal: Option<String>) -> String {
     match end {
-        EndButton::Stop => end_label(end).to_owned(),
+        EndButton::Stop => stop_refusal.unwrap_or_else(|| end_label(end).to_owned()),
         EndButton::SendNow if !harnesses::steers(program.harness()) => {
             "Send the message (Enter). It waits for the turn to end.".to_owned()
         }
@@ -123,6 +124,8 @@ pub fn Composer() -> Element {
     } else {
         EndButton::new(status, &draft)
     };
+    let stop_refusal = composer::stop_refusal(&state, agent);
+    let cannot_stop = end == EndButton::Stop && stop_refusal.is_some();
     let (cache_text, cache_low) = cache_left(summary.cache_expires_at, now());
     let cache_short = match summary
         .cache_expires_at
@@ -250,14 +253,15 @@ pub fn Composer() -> Element {
                         // One button, so that it changes in place rather than another appearing.
                         button {
                             class: match (end, resting) {
+                                (EndButton::Stop, _) if cannot_stop => "send-button stop resting",
                                 (EndButton::Stop, _) => "send-button stop",
                                 (_, true) => "send-button resting",
                                 (_, false) => "send-button",
                             },
                             aria_label: end_label(end),
-                            title: end_title(end, program),
+                            title: end_title(end, program, stop_refusal),
                             disabled: end == EndButton::Send && !can_send && !resting,
-                            aria_disabled: resting,
+                            aria_disabled: resting || cannot_stop,
                             oncontextmenu: move |event| {
                                 event.prevent_default();
                                 cockpit.update(|state| send_later::open(state, agent, SystemTime::now()));
@@ -265,6 +269,9 @@ pub fn Composer() -> Element {
                             onclick: move |_| {
                                 if resting {
                                     bridge::focus_field(COMPOSER_ID);
+                                    return;
+                                }
+                                if cannot_stop {
                                     return;
                                 }
                                 if end == EndButton::Stop {
@@ -313,9 +320,20 @@ mod tests {
             "Codex reads this at once. Alt+Enter waits for the turn to end."
         );
         assert_eq!(
-            end_title(EndButton::SendNow, Product::Codex),
+            end_title(EndButton::SendNow, Product::Codex, None),
             "Send now: Codex reads it at once (Enter). Alt+Enter queues it until the turn ends."
         );
+    }
+
+    #[test]
+    fn a_stop_that_is_off_says_why() {
+        let title = |refusal: Option<&str>| {
+            let refusal = refusal.map(str::to_owned);
+            end_title(EndButton::Stop, Product::Opencode, refusal)
+        };
+
+        assert_eq!(title(None), "Stop the agent");
+        assert_eq!(title(Some("It cannot stop.")), "It cannot stop.");
     }
 
     #[test]

@@ -27,6 +27,9 @@ use crate::store::{Direction, RawLog};
 
 /// How long Claude Code has to answer one of the daemon's control requests.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
+/// The same for a program other than Claude Code that starts: a slow machine can take a minute only
+/// to load a large one.
+pub(crate) const START_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// How long `claude` has to exit after its stdin closes, before it is killed.
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Images and long tool results make long lines; a line past this is skipped.
@@ -384,12 +387,16 @@ where
                     };
                     return self.report(answer).await;
                 }
+                let limit = match request {
+                    HarnessRequest::Open if !matches!(self.wire, Wire::Claude(_)) => START_TIMEOUT,
+                    _ => CONTROL_TIMEOUT,
+                };
                 let mut out = Vec::new();
                 let requested = self.wire.request(request, &mut out);
                 self.send(out);
                 match requested {
                     Requested::Waits(id) => {
-                        let deadline = Instant::now() + CONTROL_TIMEOUT;
+                        let deadline = Instant::now() + limit;
                         self.pending.insert(id, PendingControl { tag, deadline });
                         Ok(())
                     }

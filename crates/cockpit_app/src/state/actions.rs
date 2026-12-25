@@ -44,9 +44,10 @@ use super::ui_state::{
 };
 use super::utf16_offset::Utf16Offset;
 use super::{
-    blocks_view, claude_defaults, docks, export, file_edits, file_reread, file_tree, folder_field,
-    grouping, harnesses, list_search, machine_sources, open_file, past_sessions, profiles,
-    projects, quotes, reopen_files, send_later, sending, stop_session, terminals, title_emoji,
+    blocks_view, claude_defaults, composer, docks, export, file_edits, file_reread, file_tree,
+    folder_field, grouping, harnesses, list_search, machine_sources, open_file, past_sessions,
+    profiles, projects, quotes, reopen_files, send_later, sending, stop_session, terminals,
+    title_emoji,
 };
 use crate::format::{self, EFFORT_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -1539,7 +1540,9 @@ pub fn stop_from_dialog(state: &mut AppState, agent: AgentId, esc_stop: EscStop)
 /// Closes a stop dialog once its agent has nothing left to stop: no turn, or no `claude`.
 pub fn follow_stop_dialog(state: &mut AppState) {
     let done = match state.ui.dialog {
-        Some(Dialog::StopAgent(agent)) => !has_turn(state, agent),
+        Some(Dialog::StopAgent(agent)) => {
+            !has_turn(state, agent) || composer::stop_refusal(state, agent).is_some()
+        }
         Some(Dialog::StopSession(agent)) => !state
             .agents
             .get(&agent)
@@ -3955,8 +3958,8 @@ mod tests {
     use crate::prefs::{CommentPlacement, ProjectSplit};
     use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::{
-        MACHINE, acp_state, codex_state, codex_state_on_an_older_daemon, ids, placed, profile_of,
-        state_with, summary, the_machine, the_machine_mut,
+        MACHINE, acp_state, acp_state_with_a_waiting_subagent, codex_state_on_an_older_daemon, ids,
+        placed, profile_of, state_with, summary, the_machine, the_machine_mut,
     };
     use crate::state::grouping::GroupKey;
     use crate::state::requests::{apply_response, needed_requests};
@@ -4782,7 +4785,7 @@ mod tests {
         let working = || vec![summary(1, AgentStatus::Working)];
 
         assert!(stops(state_with(working())));
-        assert!(!stops(codex_state(working())));
+        assert!(!stops(codex_state_on_an_older_daemon(working())));
     }
 
     #[test]
@@ -9373,6 +9376,18 @@ mod tests {
 
         assert_eq!(while_working, Some(Dialog::StopAgent(agent())));
         assert_eq!(state.ui.dialog, None);
+    }
+
+    #[test]
+    fn the_stop_dialog_closes_once_only_a_subagent_waits_that_cannot_stop() {
+        for (task, stays) in [(None, false), (Some("session-2"), true)] {
+            let mut state = acp_state_with_a_waiting_subagent(task);
+            state.ui.dialog = Some(Dialog::StopAgent(agent()));
+
+            follow_stop_dialog(&mut state);
+
+            assert_eq!(state.ui.dialog.is_some(), stays);
+        }
     }
 
     #[test]

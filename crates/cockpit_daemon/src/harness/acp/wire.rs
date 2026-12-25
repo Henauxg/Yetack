@@ -8,14 +8,14 @@ use acp_protocol::{
     AgentCapabilities, AgentMessage, AgentNotification, AgentRequest, Answer, ChildEvent,
     ChildUpdate, ClientInfo, ClientMessage, ClientRequest, ConfigOptions, FormAnswer,
     InitializeAnswer, InitializeParams, PROTOCOL_VERSION, ParseError, PromptAnswer, PromptParams,
-    RequestId as AcpRequestId, RpcError, SessionAnswer, SessionId, SessionNew, SessionRef,
-    SessionTitle, SessionUpdate, SessionUpdated,
+    RequestId as AcpRequestId, RpcError, SessionAnswer, SessionClose, SessionId, SessionNew,
+    SessionRef, SessionTitle, SessionUpdate, SessionUpdated,
 };
-use cockpit_protocol::{AgentOptionValue, PermissionMode};
+use cockpit_protocol::{AgentOptionValue, BackgroundTaskId, PermissionMode};
 use serde_json::Value;
 
 use crate::harness::acp::session_options::{ModelInForce, SessionOptions};
-use crate::harness::acp::subagents::{MAX_SUBAGENTS, ToldSubagent};
+use crate::harness::acp::subagents::{MAX_SUBAGENTS, StopWay, ToldSubagent};
 use crate::harness::acp::{
     AcpLine, AcpMessage, AcpPrompt, Interrupted, Opened, Opening, TurnEnd, helper, subagents,
 };
@@ -35,6 +35,7 @@ const NO_SUCH_MODE: &str = "the agent's own settings choose its permission mode"
 const NO_ID: &str = "it gave the session no id";
 const NO_MODEL: &str = "the agent offers no choice of model";
 const NO_OPTION: &str = "the agent has no such option";
+const NO_SUBAGENT_STOP: &str = "the agent has no way to stop this subagent";
 const NOT_OPEN: &str = "the agent did not open the conversation";
 const NOT_CLEARED: &str = "the agent did not start a new conversation";
 const NO_PAST: &str =
@@ -72,6 +73,8 @@ enum Purpose {
     Choice(ChosenOption),
     /// Its answer ends the turn.
     Prompt,
+    /// Closes the session of a subagent. The hub waits for the answer.
+    StopSubagent(SessionId),
     /// No one waits for the answer.
     Quiet,
 }
@@ -105,9 +108,18 @@ struct Asked {
 
 impl Asked {
     /// Whether the agent asks for its own work, not for that of one of its `subagents`.
-    fn is_own(&self, subagents: &HashSet<SessionId>) -> bool {
-        !subagents.contains(&self.asker)
+    fn is_own(&self, subagents: &HashMap<SessionId, Subagent>) -> bool {
+        !subagents.contains_key(&self.asker)
     }
+}
+
+/// What the program told of a subagent.
+#[derive(Debug, Clone, Copy, Default)]
+struct Subagent {
+    /// How it stops alone, if it does.
+    stop: Option<StopWay>,
+    /// It ended, and does not work again yet.
+    has_ended: bool,
 }
 
 /// The conversation a `/clear` leaves, until the new one is open.
@@ -138,8 +150,11 @@ pub(crate) struct Wire {
     title: Option<String>,
     /// The user stopped the first turn before the session opened.
     stops_first_turn: bool,
-    /// The sessions of the agent's subagents.
-    subagents: HashSet<SessionId>,
+    /// The agent's subagents, by their sessions.
+    subagents: HashMap<SessionId, Subagent>,
+    /// Those that were told to stop, until they end or a second turn of the agent starts: the next
+    /// one can start at once, with a prompt that waited. Each says whether a turn started since.
+    stopping: HashMap<SessionId, bool>,
     asked: HashMap<AcpRequestId, Asked>,
     purposes: HashMap<i64, Purpose>,
     requests: i64,
@@ -160,7 +175,8 @@ impl Wire {
             works_alone: false,
             held: VecDeque::new(),
             stops_first_turn: false,
-            subagents: HashSet::new(),
+            subagents: HashMap::new(),
+            stopping: HashMap::new(),
             asked: HashMap::new(),
             purposes: HashMap::new(),
             requests: 0,
@@ -183,6 +199,7 @@ impl Wire {
                 let interrupted = serde_json::to_value(self.interrupt(out));
                 Requested::Answered(interrupted.map_err(|error| error.to_string()))
             }
+            HarnessRequest::StopTask(task) => self.stop_subagent(&task, out),
             HarnessRequest::SetMode(DEFAULT_MODE) => done(),
             HarnessRequest::SetMode(_) => refused(NO_SUCH_MODE),
             HarnessRequest::SetModel(model) => match &self.phase {
@@ -217,7 +234,6 @@ impl Wire {
             | HarnessRequest::McpToggle { .. }
             | HarnessRequest::McpSignIn { .. }
             | HarnessRequest::McpSignInCallback { .. }
-            | HarnessRequest::StopTask(_)
             | HarnessRequest::ReloadSkills
             | HarnessRequest::ReloadPlugins => refused(NOT_FOR_ACP),
         }
@@ -310,6 +326,35 @@ impl Wire {
         Interrupted { between_turns }
     }
 
+    /// Stops one subagent, whose task is its session. After a cancel, the agent waits for the
+    /// answers to what the subagent asked, and to what it still asks. One that ended has nothing to
+    /// stop, and can still ask once it works again.
+    fn stop_subagent(&mut self, task: &BackgroundTaskId, out: &mut Vec<Outgoing>) -> Requested {
+        let session = SessionId::new(task.as_str().to_owned());
+        let Subagent { stop, has_ended } =
+            self.subagents.get(&session).copied().unwrap_or_default();
+        match stop {
+            Some(_) if has_ended => {
+                drop_questions(&mut self.asked, |asked| asked.asker == session, out);
+                Requested::Answered(Ok(Value::Null))
+            }
+            Some(StopWay::Cancel) => {
+                out.push(outgoing(&ClientMessage::cancel(session.clone())));
+                drop_questions(&mut self.asked, |asked| asked.asker == session, out);
+                self.stopping.insert(session, /* turn_started */ false);
+                Requested::Answered(Ok(Value::Null))
+            }
+            Some(StopWay::Close) => {
+                let close = ClientRequest::SessionClose(SessionClose {
+                    session_id: session.clone(),
+                });
+                let number = self.ask(close, Purpose::StopSubagent(session), out);
+                Requested::Waits(request_id(number))
+            }
+            None => Requested::Answered(Err(NO_SUBAGENT_STOP.to_owned())),
+        }
+    }
+
     /// Answers what no subagent asked.
     fn drop_own_questions(&mut self, out: &mut Vec<Outgoing>) {
         let subagents = &self.subagents;
@@ -352,7 +397,8 @@ impl Wire {
                 request: AgentRequest::Permission(asked),
             } => {
                 let asker =
-                    subagents::asker(&asked, |session| self.subagents.contains(session)).clone();
+                    subagents::asker(&asked, |session| self.subagents.contains_key(session))
+                        .clone();
                 let waits = Asked {
                     question: Question::Permission,
                     session: asked.session_id.clone(),
@@ -388,10 +434,14 @@ impl Wire {
         }
     }
 
-    /// Whether `asked` goes to the user. One of a turn that stops, or of a session a `/clear`
-    /// left, is answered at once.
+    /// Whether `asked` goes to the user. One of a turn or a subagent that stops, or of a session a
+    /// `/clear` left, is answered at once.
     fn asks(&mut self, id: &AcpRequestId, asked: Asked, out: &mut Vec<Outgoing>) -> bool {
-        let stops = self.turn == Turn::Stopping && asked.is_own(&self.subagents);
+        let stops = if asked.is_own(&self.subagents) {
+            self.turn == Turn::Stopping
+        } else {
+            self.stopping.contains_key(&asked.asker)
+        };
         let asks = !stops && !self.left.contains(&asked.session);
         if asks {
             self.asked.insert(id.clone(), asked);
@@ -408,7 +458,7 @@ impl Wire {
             && self.clearing.is_none()
             && self.opening.shows_past
             && (self.opening.session.as_ref() == Some(&updated.session_id)
-                || self.subagents.contains(&updated.session_id))
+                || self.subagents.contains_key(&updated.session_id))
             && is_work(&updated.update);
         if repeats {
             if let SessionUpdate::Subagent(told) = &updated.update {
@@ -416,7 +466,7 @@ impl Wire {
             }
             return Received::Message(AcpMessage::Repeated(updated).into());
         }
-        let of_subagent = self.subagents.contains(&updated.session_id);
+        let of_subagent = self.subagents.contains_key(&updated.session_id);
         let kept = match &self.phase {
             Phase::Open(_) | Phase::Opening(_) if of_subagent => is_work(&updated.update),
             Phase::Open(own) => updated.session_id == *own,
@@ -487,15 +537,17 @@ impl Wire {
         let ChildUpdate { child, event } = update;
         let is_ours = self
             .own_session()
-            .is_some_and(|own| child.parent == *own || self.subagents.contains(&child.parent));
+            .is_some_and(|own| child.parent == *own || self.subagents.contains_key(&child.parent));
         if !is_ours {
             return Received::Ignored;
         }
         match event {
             ChildEvent::Status { status, error } => {
-                self.subagent_told(ToldSubagent::of_opencode(child, &status, error), out)
+                let closes = self.capabilities.session.close;
+                let told = ToldSubagent::of_opencode(child, closes, &status, error);
+                self.subagent_told(told, out)
             }
-            ChildEvent::Update(update) if self.subagents.contains(&child.id) => {
+            ChildEvent::Update(update) if self.subagents.contains_key(&child.id) => {
                 let session_id = child.id;
                 self.updated(SessionUpdated { session_id, update }, out)
             }
@@ -508,6 +560,13 @@ impl Wire {
     fn subagent_told(&mut self, told: ToldSubagent, out: &mut Vec<Outgoing>) -> Received {
         if !self.know_subagent(told.session.clone()) {
             return Received::Ignored;
+        }
+        if let Some(known) = self.subagents.get_mut(&told.session) {
+            told.stop.clone().apply(&mut known.stop);
+            known.has_ended = told.has_ended() || (known.has_ended && !told.works());
+        }
+        if told.has_ended() {
+            self.stopping.remove(&told.session);
         }
         if told.drops_questions() {
             let is_its = |asked: &Asked| asked.asker == told.session;
@@ -522,16 +581,16 @@ impl Wire {
             return false;
         }
         if self.subagents.len() >= MAX_SUBAGENTS {
-            return self.subagents.contains(&session);
+            return self.subagents.contains_key(&session);
         }
-        self.subagents.insert(session);
+        self.subagents.entry(session).or_default();
         true
     }
 
     /// A session a `/clear` left tells of the subagent `session`, which is left too. One that is
     /// in use stays so, whatever a left one says.
     fn leave_subagent(&mut self, session: SessionId) {
-        let is_used = self.subagents.contains(&session) || self.is_own_session(&session);
+        let is_used = self.subagents.contains_key(&session) || self.is_own_session(&session);
         if !is_used && self.left.len() < MAX_LEFT {
             self.left.insert(session);
         }
@@ -581,6 +640,15 @@ impl Wire {
                 },
             },
             Purpose::Prompt => self.turn_ended(answer.result, out),
+            Purpose::StopSubagent(session) => {
+                if answer.result.is_ok() {
+                    drop_questions(&mut self.asked, |asked| asked.asker == session, out);
+                }
+                Received::Answer {
+                    id: request_id(number),
+                    result: answer.result.map_err(|error| told(&error)),
+                }
+            }
             Purpose::Quiet => {
                 if let Err(error) = answer.result {
                     tracing::debug!(%error, "the agent refused a request");
@@ -798,8 +866,10 @@ impl Wire {
         if let Some(clearing) = &clearing {
             if clearing.refused.is_none() {
                 self.left.insert(clearing.session.clone());
-                self.left.extend(self.subagents.drain());
+                self.left
+                    .extend(self.subagents.drain().map(|(session, _)| session));
                 self.left.remove(&session);
+                self.stopping.clear();
                 self.works_alone = false;
             }
             self.drop_own_questions(out);
@@ -903,6 +973,8 @@ impl Wire {
         }
         self.turn = Turn::Running;
         self.works_alone = false;
+        self.stopping
+            .retain(|_, turn_started| !std::mem::replace(turn_started, true));
         let prompt = PromptParams {
             session_id: session,
             prompt: prompt.into_parts(self.capabilities.prompt.image),
@@ -1355,6 +1427,135 @@ mod tests {
         talk.update("s1", &idle);
 
         assert_eq!(talk.written(), ["cancelled", "cancelled"]);
+    }
+
+    #[test]
+    fn a_subagent_stops_alone_the_way_its_program_can() {
+        let mut talk = Talk::open();
+        let stop = |talk: &mut Talk| {
+            let task = BackgroundTaskId::new("s2".to_owned());
+            talk.request(HarnessRequest::StopTask(task))
+        };
+        let refused = |requested| matches!(requested, Requested::Answered(Err(_)));
+        assert!(refused(stop(&mut talk)), "no such subagent");
+        talk.update("s1", &started("s2"));
+        assert!(refused(stop(&mut talk)), "it did not say that it can");
+        let can = |capabilities: Value| {
+            json!({"sessionUpdate": "subagent_update", "sessionId": "s2",
+                "capabilities": capabilities})
+        };
+        talk.update("s1", &can(json!({"cancel": {}})));
+        talk.ask_in("s1", 7);
+        talk.ask_in("s2", 8);
+        talk.written();
+
+        assert!(matches!(stop(&mut talk), Requested::Answered(Ok(_))));
+        assert_eq!(talk.written(), ["session/cancel s2", "cancelled"]);
+        assert_eq!(
+            talk.wire.asked.len(),
+            1,
+            "the agent's own question waits on"
+        );
+
+        talk.update("s1", &can(Value::Null));
+        assert!(refused(stop(&mut talk)), "it cannot any more");
+    }
+
+    /// The subagent asked before it read the stop, and waits for the answer to end.
+    #[test]
+    fn what_a_subagent_that_stops_still_asks_is_answered_at_once() {
+        let mut talk = Talk::open();
+        let running = json!({"sessionUpdate": "subagent_update", "sessionId": "s2",
+            "capabilities": {"cancel": {}}, "state": {"state": "running"}});
+        talk.update("s1", &running);
+        let task = BackgroundTaskId::new("s2".to_owned());
+        talk.request(HarnessRequest::StopTask(task));
+        talk.written();
+
+        assert!(matches!(talk.ask_in("s2", 7), Received::Ignored));
+        assert_eq!(talk.written(), ["cancelled"]);
+        assert!(matches!(talk.ask_in("s1", 8), Received::Message(_)));
+
+        // Once it ended, it can work again, and ask.
+        let idle = json!({"sessionUpdate": "subagent_update", "sessionId": "s2",
+            "state": {"state": "idle"}});
+        talk.update("s1", &idle);
+        talk.update("s1", &running);
+        assert!(matches!(talk.ask_in("s2", 9), Received::Message(_)));
+        assert!(talk.written().is_empty());
+    }
+
+    #[test]
+    fn a_subagent_that_stops_asks_nobody_while_a_prompt_that_waited_goes() {
+        let mut talk = Talk::open();
+        let running = json!({"sessionUpdate": "subagent_update", "sessionId": "s2",
+            "capabilities": {"cancel": {}}, "state": {"state": "running"}});
+        talk.update("s1", &running);
+        let task = BackgroundTaskId::new("s2".to_owned());
+        talk.request(HarnessRequest::StopTask(task));
+        talk.prompt("Go on");
+        talk.written();
+
+        assert!(matches!(talk.ask_in("s2", 7), Received::Ignored));
+        assert_eq!(talk.written(), ["cancelled"]);
+
+        // A program that never told its end does not keep it silent for good.
+        talk.answer(talk.wire.requests, &json!({"stopReason": "end_turn"}));
+        talk.prompt("Count again");
+        assert!(matches!(talk.ask_in("s2", 8), Received::Message(_)));
+    }
+
+    /// It ended while the stop was on its way.
+    #[test]
+    fn a_stop_too_late_is_not_one_of_the_subagents_next_work() {
+        let mut talk = Talk::open();
+        let tell = |talk: &mut Talk, state: &str| {
+            let told = json!({"sessionUpdate": "subagent_update", "sessionId": "s2",
+                "capabilities": {"cancel": {}}, "state": {"state": state}});
+            talk.update("s1", &told);
+        };
+        tell(&mut talk, "running");
+        tell(&mut talk, "idle");
+        talk.written();
+
+        let task = BackgroundTaskId::new("s2".to_owned());
+        let stopped = talk.request(HarnessRequest::StopTask(task.clone()));
+        assert!(matches!(stopped, Requested::Answered(Ok(_))));
+        assert!(talk.written().is_empty());
+
+        tell(&mut talk, "running");
+        assert!(matches!(talk.ask_in("s2", 7), Received::Message(_)));
+        talk.request(HarnessRequest::StopTask(task));
+        assert_eq!(talk.written(), ["session/cancel s2", "cancelled"]);
+    }
+
+    /// opencode takes no cancel of a subagent.
+    #[test]
+    fn a_subagent_of_opencode_stops_as_its_session_closes() {
+        for closes in [true, false] {
+            let mut talk = Talk::open();
+            talk.wire.capabilities.session.close = closes;
+            talk.child("s1", &json!({"type": "status", "status": "running"}));
+            talk.written();
+
+            let task = BackgroundTaskId::new("s2".to_owned());
+            let requested = talk.request(HarnessRequest::StopTask(task));
+
+            if !closes {
+                assert!(matches!(requested, Requested::Answered(Err(_))));
+                assert!(talk.written().is_empty());
+                continue;
+            }
+            assert_eq!(talk.written(), ["session/close s2"]);
+            let Requested::Waits(waits) = requested else {
+                panic!("it waits for the answer");
+            };
+            let number = talk.wire.requests;
+            talk.ask_for_child(7);
+            let answered = talk.answer(number, &json!({}));
+            assert!(matches!(answered, Received::Answer { id, result: Ok(_) } if id == waits));
+            assert_eq!(talk.written(), ["cancelled"], "nobody answers it any more");
+        }
     }
 
     #[test]

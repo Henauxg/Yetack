@@ -8,9 +8,9 @@ use acp_protocol::{
 };
 use cockpit_protocol::{
     AgentOption, AllowOnce, AlwaysChoice, AlwaysChoiceId, Answer, AnswerState, Approval,
-    ApprovalDecision, BackgroundTaskStatus, CommandKind, ContextUsage, CostUsd, HarnessVersion,
-    ItemBody, PendingId, Prompt, SessionId, SlashCommand, SubagentStatus, TaskListItem, TaskStatus,
-    Timestamp, TokenUsage, TurnEnd as TurnRecord, TurnOutcome,
+    ApprovalDecision, BackgroundTaskId, BackgroundTaskStatus, CommandKind, ContextUsage, CostUsd,
+    HarnessVersion, ItemBody, PendingId, Prompt, SessionId, SlashCommand, SubagentStatus,
+    TaskListItem, TaskStatus, Timestamp, TokenUsage, TurnEnd as TurnRecord, TurnOutcome,
 };
 use serde_json::Value;
 
@@ -177,6 +177,21 @@ impl Reader {
         let is_own = |waits: &Pending| !subagents.is_known(&waits.asker);
         withdraw(&mut self.pending, view, is_own);
         true
+    }
+
+    /// The program took the stop of one subagent, whose task is its session: nobody waits for the
+    /// answers to what it asked any more, however the program tells its end. True when it had
+    /// asked something.
+    pub(crate) fn subagent_stopped(
+        &mut self,
+        view: &mut AgentView,
+        task: &BackgroundTaskId,
+    ) -> bool {
+        let before = self.pending.len();
+        withdraw(&mut self.pending, view, |waits| {
+            waits.asker.as_str() == task.as_str()
+        });
+        self.pending.len() < before
     }
 
     /// Why the agent cannot take `prompt`. `None` when it can, or has not told.
@@ -643,7 +658,6 @@ fn withdraw(
     view: &mut AgentView,
     is_over: impl Fn(&Pending) -> bool,
 ) {
-    let before = pending.len();
     pending.retain(|pending, waits| {
         let over = is_over(waits);
         if over {
@@ -651,9 +665,6 @@ fn withdraw(
         }
         !over
     });
-    if pending.len() < before && !view.waits_for_user() {
-        view.set_activity(None);
-    }
 }
 
 /// The agent got `text` as a prompt of its own, which starts a turn.
@@ -1179,7 +1190,7 @@ mod tests {
         let Ok(status) = status.parse::<OpenWord<ChildStatus>>();
         let error = (status == OpenWord::Known(ChildStatus::Failed))
             .then(|| "The model is busy".to_owned());
-        ToldSubagent::of_opencode(child, &status, error)
+        ToldSubagent::of_opencode(child, /* closes */ true, &status, error)
     }
 
     fn subagent_update(fields: &Value) -> Value {
@@ -1365,6 +1376,24 @@ mod tests {
         assert_eq!(talk.statuses(), [SubagentStatus::Running]);
         let lines = talk.answer(&pending, ApprovalDecision::Deny, None);
         assert_eq!(lines.unwrap().len(), 1);
+    }
+
+    /// Its program may say that it ended as any other does.
+    #[test]
+    fn a_subagent_stopped_alone_leaves_no_question_behind() {
+        let mut talk = Talk::new();
+        talk.update(&subagent_update(&json!({"state": {"state": "running"}})));
+        talk.apply(question_in("s2", 7, &cargo_test("c1"), &once()));
+        let own = talk.ask(8, &once());
+        let task = BackgroundTaskId::new("s2".to_owned());
+
+        assert!(talk.reader.subagent_stopped(&mut talk.view, &task));
+        talk.update(&subagent_update(&json!({"state": {"state": "idle"}})));
+
+        assert_eq!(talk.statuses(), [SubagentStatus::Done]);
+        assert_eq!(talk.waiting_approvals().len(), 1, "the agent's own");
+        assert_eq!(talk.waiting(), own);
+        assert!(!talk.reader.subagent_stopped(&mut talk.view, &task));
     }
 
     #[test]

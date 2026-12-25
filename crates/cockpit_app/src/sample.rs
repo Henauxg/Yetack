@@ -341,6 +341,7 @@ pub fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
             claude_code_version::TESTED_VERSION.to_owned(),
         )),
         fork_support: None,
+        starting_since: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -835,6 +836,7 @@ pub fn harnesses() -> Vec<HarnessInfo> {
                 Capability::McpServers,
                 Capability::ReloadSkills,
                 Capability::SlashCommands,
+                Capability::StopTask,
                 Capability::CodeSignIn,
                 Capability::ModelList,
             ],
@@ -845,6 +847,7 @@ pub fn harnesses() -> Vec<HarnessInfo> {
                 Capability::Fork,
                 Capability::PastSessions,
                 Capability::SlashCommands,
+                Capability::StopTask,
             ],
         },
     ]
@@ -2665,6 +2668,17 @@ mod tests {
                 ids.is_sorted_by(|before, after| before < after),
                 "agent {}: {ids:?}",
                 sample.summary.id.get()
+            );
+        }
+    }
+
+    #[test]
+    fn every_program_of_the_demo_stops_a_subagent() {
+        for harness in harnesses() {
+            assert!(
+                harness.capabilities.contains(&Capability::StopTask),
+                "{:?}",
+                harness.kind
             );
         }
     }

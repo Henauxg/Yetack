@@ -166,6 +166,11 @@ pub struct AgentSummary {
     /// then offers the fork, and the daemon refuses one that cannot be made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork_support: Option<ForkSupport>,
+    /// When the agent's program started, until it answers. It can take minutes, and what the user
+    /// sends waits meanwhile. `None` once it answered, while none runs, for a Claude Code agent,
+    /// and from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_since: Option<Timestamp>,
     /// When the soonest of the agent's scheduled prompts goes, for the sidebar, which has no
     /// details of the agents it does not show. `None` without one, and from a daemon that predates
     /// them.

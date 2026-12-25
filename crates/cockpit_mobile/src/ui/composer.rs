@@ -100,6 +100,7 @@ pub fn Composer(agent: AgentId) -> Element {
     let Some(ComposerView {
         placeholder,
         end,
+        stop_refusal,
         resting,
         can_send,
         steers,
@@ -112,8 +113,14 @@ pub fn Composer(agent: AgentId) -> Element {
     else {
         return rsx! {};
     };
+    let cannot_stop = stop_refusal.is_some();
     let press = move |_| {
         if resting {
+            return;
+        }
+        // The phone has no tooltip to say why.
+        if let Some(reason) = &stop_refusal {
+            phone.update(|state, _| state.ui.inform(reason.clone()));
             return;
         }
         if end == EndButton::Stop {
@@ -251,6 +258,7 @@ pub fn Composer(agent: AgentId) -> Element {
                         // One button, so that Send and Stop change in place.
                         button {
                             class: match (end, resting) {
+                                (EndButton::Stop, _) if cannot_stop => "send-button stop resting",
                                 (EndButton::Stop, _) => "send-button stop",
                                 (_, true) => "send-button resting",
                                 (_, false) if can_send => "send-button",
@@ -260,7 +268,7 @@ pub fn Composer(agent: AgentId) -> Element {
                             aria_label: if end == EndButton::Stop { "Stop the agent" } else { "Send the message" },
                             // A resting button stays enabled and ignores the tap, as on the desktop.
                             disabled: end != EndButton::Stop && !can_send && !resting,
-                            aria_disabled: resting,
+                            aria_disabled: resting || cannot_stop,
                             // Stop lets the focus go: Android would open a closed keyboard again.
                             onmousedown: move |event| {
                                 if end != EndButton::Stop {

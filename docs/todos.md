@@ -57,7 +57,7 @@ Ideas and fixes noted for later. None of them is planned yet.
   - A command the daemon refuses is called a "Claude command" in the error, whatever the program.
   - A fork whose agent does not start, or whose daemon stops meanwhile, stays among the program's past sessions. Left on purpose: the user can still resume it from there.
   - The daemon hears nothing of a subagent that a session had before its program started again, unless the program tells of it anew.
-  - A stop leaves the subagents to the program, and the agent map has no Stop for one.
+  - A stop during a turn leaves the subagents to the program. The agent map stops one alone only where the program can.
   - The message of a denied approval goes to the agent, also when one of its subagents asked. Left on purpose: the protocol has no way to write to a subagent.
   - A form that opencode shows for a subagent shows as the agent's own, since it names no subagent. Its text begins with the subagent's title.
   - A form that asks for more choices than it has options can only be declined.

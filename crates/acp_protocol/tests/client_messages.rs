@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use acp_protocol::{
     ChosenValue, ClientInfo, ClientMessage, ClientRequest, ConfigId, EnvVariable, FieldId,
     FieldValue, FormAnswer, InitializeParams, McpServer, ModeChoice, ModelChoice, OptionChoice,
-    OptionId, PromptParams, PromptPart, RequestId, RpcError, SessionId, SessionListParams,
-    SessionNew, SessionRef, SessionTitle, SwitchType,
+    OptionId, PromptParams, PromptPart, RequestId, RpcError, SessionClose, SessionId,
+    SessionListParams, SessionNew, SessionRef, SessionTitle, SwitchType,
 };
 use serde_json::Value;
 
@@ -96,6 +96,12 @@ fn requests() -> Vec<(&'static str, ClientRequest)> {
         ),
         ("session_load", ClientRequest::SessionLoad(session_ref())),
         ("session_fork", ClientRequest::SessionFork(session_ref())),
+        (
+            "session_close",
+            ClientRequest::SessionClose(SessionClose {
+                session_id: SessionId::new("session-2".to_owned()),
+            }),
+        ),
         (
             "session_list",
             ClientRequest::SessionList(SessionListParams {

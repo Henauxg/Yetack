@@ -87,11 +87,7 @@ impl Hub {
                 agents::respond(reply, self.send_scheduled(params));
             }
             Request::AgentAnswer(params) => agents::respond(reply, self.answer(params)),
-            Request::AgentInterrupt(params) => self.control(
-                params.agent,
-                HarnessRequest::Interrupt,
-                ControlPurpose::Interrupt(reply),
-            ),
+            Request::AgentInterrupt(params) => self.interrupt(params.agent, reply),
             Request::AgentStop(params) => agents::respond(reply, self.stop(params.agent)),
             Request::AgentResume(params) => self.resume(params.agent, ResponseBody::Done, reply),
             Request::AgentRestart(params) => self.restart(params.agent, reply),
@@ -131,11 +127,9 @@ impl Hub {
                 HarnessRequest::ContextUsage,
                 ControlPurpose::ContextUsage(reply),
             ),
-            Request::AgentStopTask(params) => self.control(
-                params.agent,
-                HarnessRequest::StopTask(params.task),
-                ControlPurpose::Done(reply),
-            ),
+            Request::AgentStopTask(params) => {
+                self.stop_task(params.agent, params.task, Some(reply));
+            }
             Request::AgentStopProcess(params) => self.stop_process(params, reply),
             Request::AgentMcpStatus(params) => self.control(
                 params.agent,

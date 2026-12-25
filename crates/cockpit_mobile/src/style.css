@@ -2037,6 +2037,21 @@ button.path-link:active {
   color: var(--green);
 }
 
+/* A program's start. The chat's gap opens and closes with it. */
+.work-fold {
+  animation-name: work-unfold;
+}
+.work-fold.leaving {
+  margin-top: -8px;
+  transition: grid-template-rows var(--motion-out) var(--ease-in), margin-top var(--motion-out)
+    var(--ease-in);
+}
+@keyframes work-unfold {
+  from {
+    grid-template-rows: 0fr;
+    margin-top: -8px;
+  }
+}
 .working-line {
   display: flex;
   align-items: center;
