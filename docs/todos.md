@@ -108,7 +108,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **A shared terminal looks scattered where the user does not type.** The shell writes for the size of the client typed on last, and another client that shows the terminal draws that output at its own size. Lines of text wrap, but a full-screen program is scattered until a key is typed there. That client could draw the terminal at the shell's size, smaller than its pane or with a scroll, which needs a mockup and an update that says the size changed.
 - **What the phone's dictation lacks.** It gives Android's recognizer no speech hints, as the desktop gives Whisper, so names from the project may come out wrong. Not tried on a real phone.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
-- **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait. The desktop's row menu also sets an agent's notifications. The phone's banner follows those levels, but nothing on the phone sets them, so no agent can be muted there.
+- **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
 - **The phone cannot change a project.** It makes one and moves agents to it, and has no page to rename, color or delete it, or to give it rules. Its projects are its own, apart from the desktop's.
 - **What the phone's new agent form lacks.** Its first message takes no image and lists no commands on "/", and the profile menu has no "Manage profiles", since the phone has no page for them.
 

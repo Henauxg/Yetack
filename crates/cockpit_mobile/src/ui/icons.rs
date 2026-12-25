@@ -9,6 +9,8 @@ pub enum IconKind {
     ArrowLeft,
     ArrowRight,
     ArrowUp,
+    Bell,
+    BellOff,
     Bolt,
     Mic,
     Branch,
@@ -142,6 +144,12 @@ impl IconKind {
                 r#"<path d="M9 3v5"></path><path d="M15 3v5"></path><path d="M6 8h12v3a6 6 0 0 1-12 0z"></path><path d="M12 17v4"></path>"#
             }
             Self::Plus => r#"<path d="M12 5v14"></path><path d="M5 12h14"></path>"#,
+            Self::Bell => {
+                r#"<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path>"#
+            }
+            Self::BellOff => {
+                r#"<path d="M13.73 21a2 2 0 0 1-3.46 0"></path><path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path><path d="M18 8a6 6 0 0 0-9.33-5"></path><path d="M3 3l18 18"></path>"#
+            }
             Self::Power => {
                 r#"<path d="M12 3v8"></path><path d="M6.3 7.3a8 8 0 1 0 11.4 0"></path>"#
             }

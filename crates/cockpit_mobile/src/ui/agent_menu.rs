@@ -16,9 +16,9 @@ use super::parts::{self, Button, ButtonKind, TapButton};
 use super::presence::{use_last, use_presence};
 use super::{agent_map, agent_project, composer, working_folder};
 use crate::blocks_view::{self, BlockHead};
-use crate::map_view;
 use crate::phone::{Clock, Phone};
 use crate::phone_state::Picker;
+use crate::{banner, map_view};
 
 /// The id of the field of the agent's title.
 const TITLE_FIELD_ID: &str = "agent-title";
@@ -138,6 +138,8 @@ struct ActionsView {
     next_mark: Mark,
     unread: &'static str,
     project: String,
+    /// Whether the agent raises banners.
+    notifies: bool,
     folder: String,
     stop_blocked: Option<&'static str>,
 }
@@ -152,6 +154,7 @@ impl ActionsView {
             next_mark,
             unread: unread::action_label(state.is_unread(agent)),
             project: projects::look(state, &projects::project_of(state, entry)).name,
+            notifies: banner::notifies(state, agent),
             folder: relocate::short_folder(&summary.folder),
             stop_blocked: stop_session::blocked(summary),
         })
@@ -194,6 +197,12 @@ fn AgentActions(agent: AgentId) -> Element {
             label: agent_project::TITLE,
             detail: view.project,
             onclick: move |()| open(Picker::AgentProject(agent)),
+        }
+        MenuRow {
+            icon: if view.notifies { IconKind::Bell } else { IconKind::BellOff },
+            label: "Notifications",
+            detail: if view.notifies { "On" } else { "Off" },
+            onclick: move |()| phone.update(|state, _| banner::toggle_notifies(state, agent)),
         }
         MenuRow {
             icon: IconKind::Folder,

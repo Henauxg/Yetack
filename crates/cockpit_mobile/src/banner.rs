@@ -1,5 +1,6 @@
 //! The banner that says another agent needs the user, while the app is open.
 
+use cockpit_app::prefs::NotificationLevel;
 use cockpit_app::state::{Alert, AlertKind, AppState, notification_levels};
 use cockpit_protocol::{AgentId, AgentStatus};
 
@@ -50,16 +51,30 @@ impl PhoneState {
             .agents
             .get(&agent)
             .is_some_and(|entry| entry.summary.status == AgentStatus::NeedsYou);
-        waits
-            && self.screens.last() != Some(&Screen::Agent(agent))
-            && notification_levels::shows(state, agent, AlertKind::NeedsYou)
+        waits && self.screens.last() != Some(&Screen::Agent(agent)) && notifies(state, agent)
+    }
+}
+
+/// Whether `agent` raises banners.
+pub fn notifies(state: &AppState, agent: AgentId) -> bool {
+    notification_levels::shows(state, agent, AlertKind::NeedsYou)
+}
+
+/// Mutes `agent`, or lets it raise banners again: it then follows the app's level, unless that one
+/// mutes it too.
+pub fn toggle_notifies(state: &mut AppState, agent: AgentId) {
+    if notifies(state, agent) {
+        notification_levels::set_agent(state, agent, Some(NotificationLevel::Off));
+        return;
+    }
+    notification_levels::set_agent(state, agent, None);
+    if !notifies(state, agent) {
+        notification_levels::set_agent(state, agent, Some(NotificationLevel::NeedsYou));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use cockpit_app::prefs::NotificationLevel;
-
     use super::*;
     use crate::demo;
 
@@ -118,6 +133,25 @@ mod tests {
             (finish, own_chat, own_file, muted),
             (false, false, true, false)
         );
+    }
+
+    #[test]
+    fn an_agent_is_muted_and_heard_again_whatever_the_apps_level() {
+        let (mut state, mut phone, waiting) = beside_a_waiting_agent();
+        phone.raise_banner(&state, vec![alert(waiting, AlertKind::NeedsYou)]);
+
+        toggle_notifies(&mut state, waiting);
+        let muted = (notifies(&state, waiting), shown(&phone, &state));
+        toggle_notifies(&mut state, waiting);
+        let level = notification_levels::agent_override(&state, waiting);
+        state.prefs.notifications.app = Some(NotificationLevel::Off);
+        let app_muted = notifies(&state, waiting);
+        toggle_notifies(&mut state, waiting);
+
+        assert_eq!(muted, (false, None), "the banner that shows goes too");
+        assert_eq!(level, None, "it follows the app again");
+        assert!(!app_muted);
+        assert!(notifies(&state, waiting));
     }
 
     #[test]
