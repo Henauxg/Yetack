@@ -1,5 +1,5 @@
 {
-  "commit": "891e70ba339650665ee178ef3c2925629597d826",
+  "commit": "3fcdf36b7b4456052fc72dca95205373a29b330a",
   "files": {
     ".claude/skills/implementation-status/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     ".claude/skills/implementation-status/SKILL.md": ["100644", "a5c5cc3fc02fbc18b97742af9c43c1a53c47284f"],
@@ -31,6 +31,7 @@
     "docs/standards/rust/implementation.md": ["100644", "00341312349144bfe3a071ff4404b71543578c6d"],
     "docs/standards/rust/organization.md": ["100644", "7b751e1e9ae956ffb96c71e81c20b5f8e55e3182"],
     "docs/standards/rust/rustfmt.toml": ["100644", "05eeaf2581970da953c20323d5cae07ab870b7ce"],
-    "docs/standards/update.py": ["100644", "a5c86e13a75df3da3f2aad745602067e71fa357e"]
+    "docs/standards/update.py": ["100644", "6462f0d63c0603d351210a6324e33b982a68e49c"],
+    "rustfmt.toml": ["100644", "05eeaf2581970da953c20323d5cae07ab870b7ce"]
   }
 }
