@@ -9,8 +9,8 @@ use cockpit_client::{ConnectError, SessionError};
 use cockpit_protocol::{AgentId, AgentStatus, BuildCommit, PROTOCOL_VERSION, ReleaseVersion};
 
 use super::app_state::{AgentEntry, AppState, MachineState};
-use super::profiles;
 use super::update_plan::UpdatePlan;
+use super::{model_servers, profiles};
 use crate::machine::MachineId;
 use crate::version_order;
 
@@ -231,7 +231,8 @@ fn job_holders(state: &AppState, machine: MachineId) -> &[AgentId] {
 }
 
 /// The agents of `machine` that a restart would interrupt, in the sidebar's order: those that
-/// work or wait for an answer, and the idle ones whose background tasks still run.
+/// work or wait for an answer, and the idle ones whose background tasks still run or whose message
+/// waits for a model.
 pub fn running_agents(state: &AppState, machine: MachineId) -> Vec<AgentId> {
     agents_where(state, machine, runs_something)
 }
@@ -259,7 +260,9 @@ fn agents_where(
 fn runs_something(entry: &AgentEntry) -> bool {
     match profiles::turn_status(&entry.summary) {
         AgentStatus::Working | AgentStatus::NeedsYou => true,
-        AgentStatus::Idle => entry.summary.background_running > 0,
+        AgentStatus::Idle => {
+            entry.summary.background_running > 0 || model_servers::waits(&entry.summary)
+        }
         AgentStatus::Exited => false,
     }
 }
@@ -275,7 +278,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use cockpit_protocol::SignInWait;
+    use cockpit_protocol::{ModelWait, SignInWait, Timestamp};
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
@@ -536,6 +539,18 @@ mod tests {
         let mut ended = summary(2, AgentStatus::Exited);
         ended.background_running = 1;
         let state = state_with(vec![watching, ended, summary(3, AgentStatus::Idle)]);
+
+        assert_eq!(busy_agents(&state, MACHINE), [AgentId::new(1)]);
+    }
+
+    /// A restart of the daemon drops the messages it holds.
+    #[test]
+    fn an_idle_agent_whose_message_waits_for_its_model_is_busy() {
+        let mut waiting = summary(1, AgentStatus::Idle);
+        waiting.model_wait = Some(ModelWait::Starting {
+            since: Timestamp::from_unix_millis(1_000),
+        });
+        let state = state_with(vec![waiting, summary(2, AgentStatus::Idle)]);
 
         assert_eq!(busy_agents(&state, MACHINE), [AgentId::new(1)]);
     }

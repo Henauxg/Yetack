@@ -33,6 +33,15 @@ impl ClaudeCodeStatus {
         self.update == HarnessUpdate::Running
     }
 
+    #[cfg(all(test, unix))]
+    pub(super) fn set_updates_for_tests(&mut self, updates: bool) {
+        self.update = if updates {
+            HarnessUpdate::Running
+        } else {
+            HarnessUpdate::NotRun
+        };
+    }
+
     pub(super) fn version(&self) -> Option<&HarnessVersion> {
         self.install.as_ref().and_then(HarnessInstall::version)
     }

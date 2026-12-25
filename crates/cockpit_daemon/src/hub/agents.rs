@@ -23,9 +23,10 @@ use crate::harness::{Harness, HarnessKind, HarnessRequest, HiddenPrompt, Message
 use crate::hub::closed_choices::{Choices, Found};
 use crate::hub::folders::{PendingMove, Place};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
+use crate::hub::model_servers::ModelGate;
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::{Agent, DetailsOut, Hub, QueuedPrompt};
-use crate::hub::{errors, start, state};
+use crate::hub::{errors, restart, start, state};
 use crate::process::{ProcessEvent, STOP_TIMEOUT, Spawned};
 use crate::sessions::{FoundSession, SessionPast};
 use crate::store::{AgentRecord, LogName, ResumeAs, ScheduledFile, TakenUp};
@@ -56,7 +57,10 @@ impl Hub {
                     let session = start::process_session(&agent.record);
                     agent.harness.process_started(&mut agent.view, session);
                 }
-                self.start_process(id, InterruptedTurn::Resume, AfterStart::Restored);
+                if !self.holds_restored_start(id) {
+                    let interrupted = self.interrupted_turn(id);
+                    self.start_process(id, interrupted, AfterStart::Restored);
+                }
                 self.publish(id);
             }
         }
@@ -169,6 +173,8 @@ impl Hub {
                 generation: start::FIRST_GENERATION,
                 starting: spawned.is_some(),
                 queue: VecDeque::new(),
+                model_gate: ModelGate::default(),
+                old_login: None,
                 moving: None,
                 restarting: None,
                 history_waits: Vec::new(),
@@ -428,10 +434,12 @@ impl Hub {
     }
 
     /// Sends the prompts queued while a Codex subagent, or work an ACP agent left running, waited
-    /// for the user between the agent's turns: no turn ends then, which would send them.
+    /// for the user between the agent's turns: no turn ends then, which would send them. So does
+    /// one that waited for its model until Claude Code worked by itself.
     pub(super) fn send_queued_to_idle(&mut self, id: AgentId) {
+        let waits_for_model = self.waits_for_model(id);
         let waits_for_nothing = self.agents.get(&id).is_some_and(|agent| {
-            agent.harness.kind() != HarnessKind::Claude
+            (agent.harness.kind() != HarnessKind::Claude || waits_for_model)
                 && !agent.view.is_busy()
                 && !agent.queue.is_empty()
         });
@@ -447,10 +455,11 @@ impl Hub {
         agent.process = None;
         agent.harness.process_ended(&mut agent.view, state::now());
         let recorded = agent.record.process.take().is_some();
-        agent.queue.clear();
+        agent.model_gate = ModelGate::default();
         if let Some(restart) = agent.restarting.take() {
             return self.restart_exited(id, restart, notice);
         }
+        agent.queue.clear();
         agent.view.process_exited(notice, state::now());
         self.publish(id);
         if recorded {
@@ -478,6 +487,7 @@ impl Hub {
         delivery: PromptDelivery,
         origin: Option<MessageOrigin>,
     ) -> Result<ResponseBody, ErrorBody> {
+        let waits_for_model = self.waits_for_model(id);
         let agent = self
             .agents
             .get_mut(&id)
@@ -503,8 +513,13 @@ impl Hub {
         let mut record_changed = mark != agent.record.mark;
         agent.record.mark = mark;
         agent.view.set_mark(mark);
-        let busy = agent.view.is_busy() || !agent.queue.is_empty();
+        let in_turn = agent.view.is_busy();
+        // Without a turn, nothing goes before the model is there. Nothing goes with an old login:
+        // Claude Code starts a turn by itself for a message that came too late for its step.
+        let held = (waits_for_model && !in_turn) || restart::awaits_restart(agent);
+        let busy = in_turn || !agent.queue.is_empty() || held;
         let steers = delivery == PromptDelivery::Steer
+            && !held
             && harness.steers()
             && !is_slash_command(&prompt.text);
         match process {
@@ -540,23 +555,43 @@ impl Hub {
         if record_changed {
             self.save_agents();
         }
+        if held {
+            self.send_when_ready(id);
+        }
         self.publish(id);
         Ok(ResponseBody::Done)
     }
 
     /// Sends the queued prompts up to the first one the transcript shows, which starts a turn.
     /// While `claude` holds a prompt Claude has not read, that prompt starts the next turn, and
-    /// the queue waits for its end.
+    /// the queue waits for its end. In a profile with a model server, the queue waits for that
+    /// too.
     pub(super) fn send_next_queued(&mut self, id: AgentId) {
+        let can_send = self.agents.get(&id).is_some_and(|agent| {
+            // A process that ends reads nothing any more.
+            let ends = !agent.record.running || agent.restarting.is_some();
+            agent.process.is_some()
+                && !ends
+                && !agent.queue.is_empty()
+                && !agent.view.has_unread_prompts()
+        });
+        if !can_send {
+            return;
+        }
+        self.send_hidden_queued(id);
+        let has_message = self
+            .agents
+            .get(&id)
+            .is_some_and(|agent| !agent.queue.is_empty());
+        if !has_message || self.restarts_for_login(id, Instant::now()) || self.holds_turn(id) {
+            return;
+        }
         let Some(agent) = self.agents.get_mut(&id) else {
             return;
         };
         let Some(process) = &agent.process else {
             return;
         };
-        if agent.view.has_unread_prompts() {
-            return;
-        }
         let mut shown_text = None;
         while let Some(queued) = agent.queue.pop_front() {
             process.write(queued.line);
@@ -577,18 +612,45 @@ impl Hub {
         }
     }
 
+    /// Sends the prompts the transcript does not show, up to the first one it shows. They need no
+    /// model.
+    fn send_hidden_queued(&mut self, id: AgentId) {
+        let Some(agent) = self.agents.get_mut(&id) else {
+            return;
+        };
+        let Some(process) = &agent.process else {
+            return;
+        };
+        while agent
+            .queue
+            .front()
+            .is_some_and(|queued| queued.id.is_none())
+            && let Some(hidden) = agent.queue.pop_front()
+        {
+            process.write(hidden.line);
+            agent.harness.hidden_prompt_sent(hidden.prompt.text);
+        }
+    }
+
     /// Sends a queued prompt during the turn, for Claude to read at its next step.
     pub(super) fn send_queued(
         &mut self,
         params: QueuedPromptParams,
     ) -> Result<ResponseBody, ErrorBody> {
         let id = params.agent;
+        let waits_for_model = self.waits_for_model(id);
         let agent = self
             .agents
             .get_mut(&id)
             .ok_or(errors::agent_not_found(id))?;
         if agent.process.is_none() || !agent.record.running {
             return Err(errors::agent_exited(id));
+        }
+        let waits_for_model = waits_for_model && !agent.view.is_busy();
+        if waits_for_model || restart::awaits_restart(agent) {
+            self.send_when_ready(id);
+            self.publish(id);
+            return Ok(ResponseBody::Done);
         }
         if !agent.harness.kind().steers() {
             return Err(errors::invalid(
@@ -626,6 +688,7 @@ impl Hub {
             .ok_or(errors::agent_not_found(id))?;
         take_queued(agent, params.prompt)?;
         agent.view.remove_waiting_prompt(params.prompt);
+        self.forget_model_wait(id);
         self.publish(id);
         Ok(ResponseBody::Done)
     }
@@ -685,6 +748,7 @@ impl Hub {
             agent.generation = agent.generation.wrapping_add(1);
             agent.starting = false;
             agent.queue.clear();
+            agent.model_gate = ModelGate::default();
             let notice = stopped_while_starting(agent.harness.kind());
             agent.view.process_exited(notice.clone(), state::now());
             agent.record.running = false;
@@ -1148,6 +1212,7 @@ pub(super) fn initial_summary(record: &AgentRecord) -> AgentSummary {
         harness_version: None,
         fork_support: None,
         starting_since: None,
+        model_wait: None,
         next_scheduled_at: None,
         task: record.task,
     }
@@ -1185,7 +1250,7 @@ mod tests {
         AgentParams, BackgroundTaskId, ItemBody, PastSession, PendingId, Request, Timestamp,
     };
     #[cfg(unix)]
-    use cockpit_protocol::{ClaudeCommandParams, McpRemoveParams, McpScope};
+    use cockpit_protocol::{ClaudeCommandParams, McpRemoveParams, McpScope, ModelServerLogin};
     use tokio::sync::{mpsc, oneshot};
 
     use crate::hub::folders::Target;
@@ -1745,6 +1810,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         hub.profiles_add(work, reply);
         let Ok(ResponseResult::Ok(ResponseBody::Profile(work))) = added.await else {
@@ -1962,6 +2029,7 @@ mod tests {
         let starting = start::StartingAgent {
             record: fork,
             also_waiting: Vec::new(),
+            old_login: None,
         };
         hub.new_agents.insert(AgentId::new(7), starting);
         let (reply, mut answered) = oneshot::channel();
@@ -2230,6 +2298,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::Codex,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         let default_folder = hub.config.claude_config_dir.clone();
         let profile = hub.settings.profiles.add(codex, None, &default_folder);

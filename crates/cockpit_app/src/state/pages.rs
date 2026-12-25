@@ -225,9 +225,10 @@ impl Page {
             Self::Relocate(form) => form.menu.is_some(),
             Self::AgentMap(view) => view.menu.is_some(),
             Self::Machines(view) => view.menu.is_some() || view.source_menu.is_some(),
-            Self::Profiles(ProfilesPage::List(view)) => view.machine_menu,
+            Self::Profiles(ProfilesPage::List(view)) => view.machine_menu || view.server_menu,
             Self::Profiles(ProfilesPage::Copy(form)) => form.menu,
-            Self::Profiles(ProfilesPage::Add(_)) | Self::Settings(_) | Self::Image(_) => false,
+            Self::Profiles(ProfilesPage::Add(form)) => form.server_menu,
+            Self::Profiles(ProfilesPage::Server(_)) | Self::Settings(_) | Self::Image(_) => false,
         }
     }
 }

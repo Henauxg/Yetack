@@ -195,7 +195,7 @@ impl<'facts> AgentFacts<'facts> {
     pub fn of(state: &AppState, entry: &'facts AgentEntry, now: SystemTime) -> Self {
         let summary = &entry.summary;
         let (starting, time) = match WorkLine::of(state, entry) {
-            Some(line @ WorkLine::Starting { since, .. }) => {
+            Some(line @ (WorkLine::Starting { since, .. } | WorkLine::StartingModel { since })) => {
                 (Some(line.words()), Some(format::since(since, now)))
             }
             Some(WorkLine::Working { .. }) | None => {

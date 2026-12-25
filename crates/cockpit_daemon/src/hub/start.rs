@@ -27,13 +27,14 @@ use crate::harness::{AgentCommand, HarnessKind, HarnessRequest, ProcessSession};
 use crate::hub::agents::{cannot_start, respond, stopped_while_starting};
 use crate::hub::folders::{PlacedCopy, Target};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
-use crate::hub::restart::Restart;
+use crate::hub::model_servers::ModelGate;
+use crate::hub::restart::{OldLogin, Restart};
 use crate::hub::state::{Agent, Hub};
 use crate::hub::tasks::{TaskSave, TaskStart};
 use crate::hub::transfers::{self, Arrival};
 use crate::hub::{errors, state};
 use crate::process::Spawned;
-use crate::profiles::ClaudeEnv;
+use crate::profiles::{ClaudeEnv, credentials_of};
 use crate::store::{AgentRecord, RawLog, TakenUp};
 use crate::{machine_load, read_file};
 
@@ -95,6 +96,8 @@ pub(crate) struct StartingAgent {
     /// The later `sessions.resume` requests of its session, which get the answer of the request
     /// that started it.
     pub(super) also_waiting: Vec<Reply>,
+    /// As in [`Agent`].
+    pub(super) old_login: Option<OldLogin>,
 }
 
 /// What a new agent brings besides its record.
@@ -202,6 +205,7 @@ impl Hub {
         let starting = StartingAgent {
             record,
             also_waiting: Vec::new(),
+            old_login: None,
         };
         self.new_agents.insert(id, starting);
         let new = NewAgent {
@@ -241,6 +245,7 @@ impl Hub {
         };
         agent.generation = agent.generation.wrapping_add(1);
         agent.starting = true;
+        agent.old_login = None;
         let start = Start {
             agent: id,
             generation: agent.generation,
@@ -278,7 +283,7 @@ impl Hub {
             program: self.config.codex_program.clone(),
             env: CodexEnv {
                 home: profile.folder.clone(),
-                credentials: profile.credentials.into(),
+                credentials: credentials_of(profile),
             },
         }
     }
@@ -326,7 +331,7 @@ impl Hub {
         let program = acp_program(profile)?;
         Ok(AcpCommand {
             command: program.command.clone(),
-            env: AcpEnv::new(profile.folder.clone(), program, profile.credentials),
+            env: AcpEnv::new(profile.folder.clone(), program, credentials_of(profile)),
             folder: self.home.clone().unwrap_or_else(std::env::temp_dir),
             opening: acp::Opening {
                 sign_in: self.sign_in_notice(profile.id),
@@ -354,7 +359,7 @@ impl Hub {
             .map(|session| AcpSessionId::new(session.as_str().to_owned()));
         Ok(AcpCommand {
             command: program.command.clone(),
-            env: AcpEnv::new(profile.folder.clone(), program, profile.credentials),
+            env: AcpEnv::new(profile.folder.clone(), program, credentials_of(profile)),
             folder: record.folder.clone(),
             opening: acp::Opening {
                 session,
@@ -480,9 +485,7 @@ impl Hub {
                 let result = self.finish_start(id, current, started);
                 if current && let Some(agent) = self.agents.get_mut(&id) {
                     if result.is_ok() {
-                        agent.record.running = true;
                         agent.view.resumed_by_user(state::now());
-                        self.save_agents();
                     } else {
                         agent.view.drop_waiting_prompts();
                     }
@@ -502,10 +505,8 @@ impl Hub {
                 match result {
                     Ok(()) => {
                         if let Some(agent) = self.agents.get_mut(&id) {
-                            agent.record.running = true;
                             agent.view.resumed_by_user(state::now());
                         }
-                        self.save_agents();
                         self.deliver_scheduled(id, &prompts);
                     }
                     Err(error) => {
@@ -592,6 +593,7 @@ impl Hub {
             purpose.fail(errors::agent_exited(id));
         }
         agent.starting = false;
+        agent.record.running = true;
         agent.record.process = process.pid().and_then(machine_load::record_process);
         agent.process = Some(process);
         agent.process_since = Some(SystemTime::now());
@@ -628,6 +630,7 @@ impl Hub {
         let Some(StartingAgent {
             record,
             also_waiting,
+            old_login,
         }) = self.new_agents.remove(&id)
         else {
             return respond(reply, Err(errors::agent_not_found(id)));
@@ -658,6 +661,9 @@ impl Hub {
             }
         };
         self.add_agent(record, past, Some(spawned));
+        if let Some(agent) = self.agents.get_mut(&id) {
+            agent.old_login = old_login;
+        }
         let opening = match opening {
             Opening::Import(arrival) => {
                 return self.await_arrival(id, *arrival, reply, also_waiting);
@@ -709,6 +715,8 @@ fn answer_all(reply: Reply, also_waiting: Vec<Reply>, answer: Result<ResponseBod
 fn end_start(agent: &mut Agent) {
     agent.starting = false;
     agent.queue.clear();
+    agent.model_gate = ModelGate::default();
+    agent.view.set_model_wait(None);
 }
 
 /// Resolves a folder the app sent, on a blocking thread, with [`FOLDER_TIME`].

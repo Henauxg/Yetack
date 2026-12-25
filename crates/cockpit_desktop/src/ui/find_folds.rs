@@ -121,7 +121,7 @@ pub(super) fn use_chat_folds(cockpit: Cockpit) {
             agent,
             revision: entry.transcript.revision(),
             divider: actions::new_divider(&state, agent),
-            sign_in_notice: profiles::sign_in_turn(entry).and_then(|turn| turn.notice),
+            sign_in_notice: profiles::sign_in_turn(&state, entry).and_then(|turn| turn.notice),
         };
         let mut kept = kept.write();
         if let Some(counted) = &kept.matches

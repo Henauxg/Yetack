@@ -20,7 +20,7 @@ use cockpit_app::state::daemon_update::{
 use cockpit_app::state::machines::{self, MachineName};
 use cockpit_app::state::update_offer::{self, GapKind, ProgramBuild, UpdateOffer};
 use cockpit_app::state::update_plan::{SendProgress, UpdatePlan, UpdateStep};
-use cockpit_app::state::{AppState, profiles};
+use cockpit_app::state::{AppState, model_servers, profiles};
 use cockpit_protocol::{AgentId, AgentStatus, PROGRAM, PROTOCOL_VERSION};
 use dioxus::prelude::*;
 
@@ -653,6 +653,9 @@ pub fn busy_rows(state: &AppState, agents: &[AgentId]) -> Vec<BusyAgent> {
                         format::count(background, "background task", "background tasks")
                     ),
                 ),
+                AgentStatus::Idle if model_servers::waits(&entry.summary) => {
+                    (AgentStatus::Idle, "waits for its model".to_owned())
+                }
                 AgentStatus::Idle => (AgentStatus::Idle, "may hold a scheduled job".to_owned()),
                 AgentStatus::Working | AgentStatus::Exited => {
                     (AgentStatus::Working, "working".to_owned())

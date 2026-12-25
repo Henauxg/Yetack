@@ -2,6 +2,8 @@
 
 use std::io;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::time::Duration;
 
 #[cfg(unix)]
 use crate::agent_tools::{AgentTools, McpCommand};
@@ -14,6 +16,10 @@ use crate::server;
 #[cfg(unix)]
 use crate::server::DaemonIdentity;
 use crate::store::StoreError;
+
+/// How long the model servers have to stop as the daemon ends. The service has 30 seconds in all.
+#[cfg(unix)]
+pub(crate) const MODEL_SERVERS_STOP_TIME: Duration = Duration::from_secs(20);
 
 /// The task that starts a daemon, as [`ServeError::TaskEnded`] names it.
 pub const START_TASK: &str = "start";
@@ -93,6 +99,7 @@ async fn serve_offering(
     };
     server_task.abort();
     daemon.stop_hub();
+    daemon.stop_model_servers(MODEL_SERVERS_STOP_TIME).await;
     if let Err(error) = std::fs::remove_file(&socket) {
         tracing::warn!(%error, "cannot remove the socket");
     }

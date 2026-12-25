@@ -20,6 +20,9 @@ use crate::ids::{
     AgentId, AgentOptionId, BackgroundTaskId, ItemId, PendingId, ProcessId, ProfileId, PromptId,
     ScheduledPromptId, SessionId,
 };
+use crate::model_server::{
+    ModelServerChoice, ModelServerId, ModelServerLogin, ModelServerSettings,
+};
 use crate::profile::CredentialSource;
 use crate::session_search::{SessionLookupParams, SessionSearchParams, SessionsOlderParams};
 use crate::settings::Settings;
@@ -298,6 +301,22 @@ pub enum Request {
     ProfilesSignIn(ProfileParams),
     /// Gives up the sign-in of a profile, if one waits. Answered by `Done`.
     ProfilesSignInCancel(ProfileParams),
+    /// Every model server, with what it does. Answered by `ModelServers`. A daemon that predates
+    /// them answers `unknown method`.
+    ModelServersList,
+    /// Answered by `ModelServer`, and `ModelServersChanged` to every client. Refused for the
+    /// address or the name of another server.
+    ModelServersAdd(ModelServerSettings),
+    /// Answered as `model_servers.add`. A server that the daemon runs changes its name and its time
+    /// without use alone, and its stop command once a stop failed.
+    ModelServersChange(ModelServerChangeParams),
+    /// Answered by `Done`. Refused while a profile picks the server, or while it runs.
+    ModelServersRemove(ModelServerParams),
+    /// Starts the server now, for the messages that wait for it too. Answered by `Done` before it
+    /// runs: `ModelServersChanged` tells the rest.
+    ModelServersStart(ModelServerParams),
+    /// Stops the server now, whoever uses it. Answered as `model_servers.start`.
+    ModelServersStop(ModelServerParams),
     /// Every scheduled task. Answered by `Tasks`.
     TasksList,
     /// Adds a task, or replaces one, and computes its next run. Answered by `Task`, and a
@@ -501,6 +520,18 @@ pub enum Method {
     ProfilesSignIn,
     #[strum(serialize = "profiles.sign_in_cancel")]
     ProfilesSignInCancel,
+    #[strum(serialize = "model_servers.list")]
+    ModelServersList,
+    #[strum(serialize = "model_servers.add")]
+    ModelServersAdd,
+    #[strum(serialize = "model_servers.change")]
+    ModelServersChange,
+    #[strum(serialize = "model_servers.remove")]
+    ModelServersRemove,
+    #[strum(serialize = "model_servers.start")]
+    ModelServersStart,
+    #[strum(serialize = "model_servers.stop")]
+    ModelServersStop,
     #[strum(serialize = "tasks.list")]
     TasksList,
     #[strum(serialize = "tasks.save")]
@@ -928,6 +959,10 @@ pub struct ProfileAddParams {
     /// An ACP profile needs one, and no other takes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<AcpProgram>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_server: Option<ModelServerId>,
+    #[serde(default, skip_serializing_if = "ModelServerLogin::is_placeholder")]
+    pub model_server_login: ModelServerLogin,
 }
 
 /// `None` leaves that setting as it is.
@@ -939,6 +974,25 @@ pub struct ProfileChangeParams {
     /// For an ACP profile. Its running agents keep theirs until they start again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<AcpProgram>,
+    /// Its agents' next turns wait for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_server: Option<ModelServerChoice>,
+    /// Its running agents start again with it once they rest. `None` with another server gives
+    /// `Placeholder`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_server_login: Option<ModelServerLogin>,
+}
+
+/// Every setting of a model server, in place of those it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelServerChangeParams {
+    pub server: ModelServerId,
+    pub settings: ModelServerSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelServerParams {
+    pub server: ModelServerId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1054,6 +1108,12 @@ impl Request {
             Self::ProfilesModels(_) => Method::ProfilesModels,
             Self::ProfilesSignIn(_) => Method::ProfilesSignIn,
             Self::ProfilesSignInCancel(_) => Method::ProfilesSignInCancel,
+            Self::ModelServersList => Method::ModelServersList,
+            Self::ModelServersAdd(_) => Method::ModelServersAdd,
+            Self::ModelServersChange(_) => Method::ModelServersChange,
+            Self::ModelServersRemove(_) => Method::ModelServersRemove,
+            Self::ModelServersStart(_) => Method::ModelServersStart,
+            Self::ModelServersStop(_) => Method::ModelServersStop,
             Self::TasksList => Method::TasksList,
             Self::TasksSave(_) => Method::TasksSave,
             Self::TasksRemove(_) => Method::TasksRemove,
@@ -1159,6 +1219,7 @@ impl Serialize for Request {
             | Self::MachineHarnesses
             | Self::MachineTerminals
             | Self::ProfilesList
+            | Self::ModelServersList
             | Self::TasksList => Tagged::<()> {
                 method,
                 params: None,
@@ -1179,6 +1240,11 @@ impl Serialize for Request {
             | Self::ProfilesModels(params)
             | Self::ProfilesSignIn(params)
             | Self::ProfilesSignInCancel(params) => tagged(method, params, serializer),
+            Self::ModelServersAdd(params) => tagged(method, params, serializer),
+            Self::ModelServersChange(params) => tagged(method, params, serializer),
+            Self::ModelServersRemove(params)
+            | Self::ModelServersStart(params)
+            | Self::ModelServersStop(params) => tagged(method, params, serializer),
             Self::TasksSave(params) => tagged(method, params, serializer),
             Self::TasksRemove(params) | Self::TasksRunNow(params) | Self::TasksImages(params) => {
                 tagged(method, params, serializer)
@@ -1291,6 +1357,12 @@ impl<'de> Deserialize<'de> for Request {
             Method::ProfilesModels => Self::ProfilesModels(params(raw)?),
             Method::ProfilesSignIn => Self::ProfilesSignIn(params(raw)?),
             Method::ProfilesSignInCancel => Self::ProfilesSignInCancel(params(raw)?),
+            Method::ModelServersList => Self::ModelServersList,
+            Method::ModelServersAdd => Self::ModelServersAdd(params(raw)?),
+            Method::ModelServersChange => Self::ModelServersChange(params(raw)?),
+            Method::ModelServersRemove => Self::ModelServersRemove(params(raw)?),
+            Method::ModelServersStart => Self::ModelServersStart(params(raw)?),
+            Method::ModelServersStop => Self::ModelServersStop(params(raw)?),
             Method::TasksList => Self::TasksList,
             Method::TasksSave => Self::TasksSave(params(raw)?),
             Method::TasksRemove => Self::TasksRemove(params(raw)?),

@@ -9,7 +9,7 @@ use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
 use cockpit_app::state::code_sign_in::{self, CodeSignIn};
 use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{QuestionDraft, SentAnswer, actions, profiles};
+use cockpit_app::state::{QuestionDraft, SentAnswer, actions, model_servers, profiles};
 use cockpit_protocol::{
     AgentId, AllowOnce, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, ProfileId,
     Question, Selection,
@@ -850,6 +850,53 @@ pub fn SignInCard(agent: AgentId) -> Element {
             }
             if let Some(note) = card.others_note() {
                 span { class: "card-note", "{note}" }
+            }
+        }
+    }
+}
+
+/// The card that ends the chat of an agent whose model did not start.
+#[component]
+pub fn ModelFailedCard(agent: AgentId) -> Element {
+    let phone: Phone = use_context();
+    let card = model_servers::failure_card(&phone.state.read(), agent);
+    let there_at_mount = use_hook(|| card.is_some());
+    let Some(shown) = use_presence(card) else {
+        return rsx! {};
+    };
+    let card = shown.value.clone();
+    let (machine, server) = (card.machine, card.server);
+    rsx! {
+        div { class: parts::fold_class(&shown, there_at_mount), inert: shown.leaving.then_some(true),
+            div { class: "fold-clip",
+                div { class: "card model-failed", role: "alert",
+                    div { class: "card-head",
+                        Icon { kind: IconKind::Warning, size: 18 }
+                        span { class: "card-title", "{card.heading}" }
+                    }
+                    span { class: "card-note", "{card.reason}" }
+                    if !card.output.is_empty() {
+                        pre { class: "model-output mono", "{card.output}" }
+                    }
+                    if let Some(waiting) = &card.waiting {
+                        span { class: "card-note", "{waiting}" }
+                    }
+                    button {
+                        class: "button primary",
+                        r#type: "button",
+                        onclick: move |_| phone.change(|_, _| model_servers::start(machine, server)),
+                        "Try again"
+                    }
+                    if card.can_take_back {
+                        button {
+                            class: "button",
+                            r#type: "button",
+                            disabled: card.taking_back,
+                            onclick: move |_| phone.change(|state, _| model_servers::take_back(state, agent)),
+                            "Edit the message"
+                        }
+                    }
+                }
             }
         }
     }

@@ -25,6 +25,11 @@ path = "src/bin/fake_acp.rs"
 test = false
 
 [[bin]]
+name = "fake-model"
+path = "src/bin/fake_model.rs"
+test = false
+
+[[bin]]
 name = "test-serve"
 path = "src/bin/test_serve.rs"
 test = false

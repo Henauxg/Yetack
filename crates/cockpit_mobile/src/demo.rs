@@ -23,10 +23,10 @@ use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
     AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval, ClaudeRoute, Cores,
     CostUsd, CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, ItemId,
-    LoadHistory, LoginKind, MachineLoad, Mark, PROTOCOL_VERSION, PendingId, PermissionMode,
-    Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion, Repository,
-    ResourceUse, ServerLoad, SessionId, SessionUse, SignIn, SignInWait, TaskProgress, TerminalId,
-    Timestamp, TranscriptItem,
+    LoadHistory, LoginKind, MachineLoad, Mark, ModelServerLogin, PROTOCOL_VERSION, PendingId,
+    PermissionMode, Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion,
+    Repository, ResourceUse, ServerLoad, SessionId, SessionUse, SignIn, SignInWait, TaskProgress,
+    TerminalId, Timestamp, TranscriptItem,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -740,6 +740,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             sign_ins,
             harnesses: sample::harnesses(),
             plan_usage: sample::plan_usage(SystemTime::now()),
+            model_servers: sample::model_servers::servers(),
             ..known.clone()
         };
     }
@@ -754,6 +755,8 @@ fn profile(id: u32, name: &str) -> Profile {
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::ClaudeCode,
         program: None,
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     }
 }
 
@@ -880,6 +883,7 @@ fn sample() -> Vec<AgentSummary> {
             starting_since: None,
             next_scheduled_at: None,
             task: None,
+            model_wait: None,
         }
     };
     let says = |summary: AgentSummary, activity: &str, context: u8| AgentSummary {
@@ -1134,7 +1138,7 @@ mod tests {
             entry.transcript.append(item);
         }
 
-        assert!(profiles::sign_in_turn(&entry).is_some());
+        assert!(profiles::sign_in_turn(&state, &entry).is_some());
         assert_eq!(entry.summary.sign_in_wait, SignInWait::Waiting);
     }
 

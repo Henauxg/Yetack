@@ -8,8 +8,9 @@ use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentDetails, AgentId, AgentParams, Answer, ErrorCode, FileEdit, FileNow, FindFilesParams,
     FoldersListParams, HistoryParams, IgnoredSearch, ItemId, ListDirParams, LocateFilesParams,
-    MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ProfileId, ReadFileParams, Request,
-    ResponseBody, ScheduledPromptId, Seq, SessionId, SessionSearchId, TerminalId, Timestamp,
+    MAX_LOCATED_FILES, Method, PathOrigin, PendingId, Position, ProfileId, PromptId,
+    ReadFileParams, Request, ResponseBody, ScheduledPromptId, Seq, SessionId, SessionSearchId,
+    TerminalId, Timestamp,
 };
 
 use super::app_state::{
@@ -38,8 +39,8 @@ use super::ui_state::{
 use super::{
     actions, chat_images, chat_reveal, claude_command, claude_defaults, code_sign_in,
     details_updates, file_edits, file_tree, git, harnesses, machine_terminals, mcp_auth_check,
-    mcp_reconnect, mcp_sign_in, model_menu, page_copy, past_sessions, profile_copy, profile_usage,
-    profiles, saved_files, send_later, speech_hints, tasks, terminals, transfer,
+    mcp_reconnect, mcp_sign_in, model_menu, model_servers, page_copy, past_sessions, profile_copy,
+    profile_usage, profiles, saved_files, send_later, speech_hints, tasks, terminals, transfer,
 };
 use crate::machine::MachineId;
 use crate::path_style;
@@ -293,6 +294,22 @@ pub enum Purpose {
     },
     /// `profiles.change`: a rename or the environment choice.
     ProfileChanged,
+    /// `profiles.change` that picks a model server for `profile`, or none. `pick` is its number.
+    ModelServerPicked {
+        profile: ProfileId,
+        pick: u32,
+    },
+    /// `model_servers.list`.
+    ModelServers,
+    /// `model_servers.add`, from the "Add a model server" page.
+    ModelServerAdded,
+    ModelServerChanged,
+    /// `agent.cancel_queued` of a message to edit: `draft` holds it, for the composer.
+    TakeBack {
+        agent: AgentId,
+        prompt: PromptId,
+        draft: Draft,
+    },
     /// `profiles.refresh_usage` of `profile`: its answer ends the refresh, or says why it failed.
     UsageRefresh {
         profile: ProfileId,
@@ -442,6 +459,7 @@ pub fn needed_requests(state: &mut AppState) -> Vec<Outgoing> {
     requests.extend(claude_defaults::needed_requests(state));
     requests.extend(model_menu::needed_requests(state));
     requests.extend(tasks::needed_requests(state));
+    requests.extend(model_servers::needed_requests(state));
     requests.extend(harnesses::needed_requests(state));
     requests.extend(past_sessions::needed_requests(state));
     if let Some(reopening) = &state.ui.reopening {
@@ -1211,6 +1229,10 @@ pub fn apply_response(
         Purpose::ProfileChanged => {
             profiles::changed(state, machine, result.map_err(|failure| failure.message));
         }
+        Purpose::ModelServerPicked { profile, pick } => {
+            let result = result.map_err(|failure| failure.message);
+            model_servers::pick_answered(state, machine, profile, pick, result);
+        }
         Purpose::UsageRefresh { profile } => {
             let outcome = match result {
                 Ok(_) => Ok(()),
@@ -1283,6 +1305,38 @@ pub fn apply_response(
                 other => tasks::ListAnswer::Failed(Failure::from_result(other).message),
             };
             tasks::listed(state, machine, answer);
+        }
+        Purpose::ModelServers => {
+            let answer = match result {
+                Ok(ResponseBody::ModelServers { servers }) => {
+                    model_servers::ListAnswer::Servers(servers)
+                }
+                Err(failure) if failure.unknown_method => model_servers::ListAnswer::OlderDaemon,
+                Err(failure) if failure.transient => model_servers::ListAnswer::Lost,
+                other => model_servers::ListAnswer::Failed(Failure::from_result(other).message),
+            };
+            model_servers::listed(state, machine, answer);
+        }
+        Purpose::ModelServerAdded => {
+            let result = result.map_err(|failure| failure.message);
+            model_servers::added(state, machine, result);
+        }
+        Purpose::ModelServerChanged => {
+            let result = result.map_err(|failure| failure.message);
+            model_servers::change_answered(state, machine, result);
+        }
+        Purpose::TakeBack {
+            agent,
+            prompt,
+            draft,
+        } => {
+            send_later::answered(state, send_later::Pending::Queued { agent, prompt });
+            let answer = match result {
+                Ok(_) => model_servers::TakeBackAnswer::Cancelled,
+                Err(failure) if failure.unanswered => model_servers::TakeBackAnswer::Unknown,
+                Err(failure) => model_servers::TakeBackAnswer::Refused(failure.message),
+            };
+            model_servers::taken_back(state, drafts, agent, draft, answer);
         }
         Purpose::Harnesses => {
             let answer = match result {
@@ -1858,6 +1912,7 @@ mod tests {
             [
                 // Once per connection, for the machine.
                 Method::TasksList,
+                Method::ModelServersList,
                 Method::MachineHarnesses,
                 Method::AgentSpeechHints,
                 Method::AgentHistory,
@@ -2197,6 +2252,7 @@ mod tests {
             [
                 Method::ClaudeDefaults,
                 Method::TasksList,
+                Method::ModelServersList,
                 Method::MachineHarnesses,
                 Method::FoldersList
             ]

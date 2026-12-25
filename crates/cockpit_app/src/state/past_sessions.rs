@@ -1167,8 +1167,8 @@ pub fn prompt_line(session: &PastSession) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use cockpit_protocol::{
-        AgentId, AgentStatus, CredentialSource, Event, EventRecord, HarnessKind, ResponseBody, Seq,
-        SessionResumeParams,
+        AgentId, AgentStatus, CredentialSource, Event, EventRecord, HarnessKind, ModelServerLogin,
+        ResponseBody, Seq, SessionResumeParams,
     };
 
     use super::*;
@@ -2014,6 +2014,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 

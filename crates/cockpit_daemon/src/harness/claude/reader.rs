@@ -1423,6 +1423,7 @@ mod tests {
             starting_since: None,
             next_scheduled_at: None,
             task: None,
+            model_wait: None,
         };
         let mut view = TestAgent::new(summary, Duration::from_secs(3600));
         view.mark_published();

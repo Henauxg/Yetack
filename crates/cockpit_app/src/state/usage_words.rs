@@ -44,6 +44,7 @@ impl PlanWords {
             PlanChip::NotSignedIn => ("Plan", Some(UNKNOWN.to_owned())),
             PlanChip::Provider(route) => (format::route_short_label(route), None),
             PlanChip::OwnModels => ("Usage", None),
+            PlanChip::ModelServer => ("Model server", None),
         };
         Self { key, value }
     }

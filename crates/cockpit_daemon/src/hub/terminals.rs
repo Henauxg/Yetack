@@ -666,7 +666,7 @@ fn spawn_shell(
 
 /// The daemon's user's home folder, where a terminal of the machine starts when the client names
 /// no folder. `None` when it is unset or relative.
-pub(super) fn home_folder() -> Option<PathBuf> {
+pub(crate) fn home_folder() -> Option<PathBuf> {
     std::env::var_os(HOME_ENV)
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())

@@ -529,6 +529,11 @@ impl Demo {
                 .or_else(|| demo_close::answer(&mut self.samples, state, machine, request))
                 .or_else(|| demo_new_agent::answer(&mut self.samples, state, machine, request))
                 .or_else(|| demo_move::answer(&mut self.samples, state, machine, request))
+                .or_else(|| {
+                    let answer = sample::model_servers::answer(state, machine, request)?;
+                    sample::model_servers::apply(state, machine, request);
+                    Some(answer)
+                })
                 .or_else(|| agent_changes::act(state, request))?;
             Some(Answered {
                 answer,

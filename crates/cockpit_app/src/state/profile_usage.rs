@@ -167,8 +167,8 @@ mod tests {
     use cockpit_client::RequestError;
     use cockpit_protocol::{
         Catchup, ClaudeRoute, CostUsd, CredentialSource, ErrorBody, ErrorCode, Event, EventRecord,
-        HarnessKind, LoginKind, Method, PlanUsage, Profile, ProfilePlanUsage, ProfileState,
-        ResponseBody, Seq, Settings, SignIn, Snapshot, Timestamp,
+        HarnessKind, LoginKind, Method, ModelServerLogin, PlanUsage, Profile, ProfilePlanUsage,
+        ProfileState, ResponseBody, Seq, Settings, SignIn, Snapshot, Timestamp,
     };
 
     use super::*;
@@ -208,6 +208,8 @@ mod tests {
                 credentials,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             };
             known.profiles.push(profile.clone());
             let (sign_in, login) = match id {

@@ -14,7 +14,7 @@ use super::machine_load::IDLE_CORES;
 use super::product::Product;
 use super::requests::Outgoing;
 use super::ui_state::Dialog;
-use super::{actions, profiles};
+use super::{actions, model_servers, profiles};
 use crate::format;
 use crate::machine::MachineId;
 
@@ -54,6 +54,9 @@ pub fn question(state: &AppState, agent: AgentId) -> Option<String> {
     let doing = match profiles::turn_status(summary) {
         AgentStatus::Working => "is working. The stop ends its turn,",
         AgentStatus::NeedsYou => "waits for you. The stop ends its turn,",
+        AgentStatus::Idle if model_servers::waits(summary) => {
+            "has a message that waits for its model. The stop drops it, and ends"
+        }
         AgentStatus::Idle | AgentStatus::Exited => "finished its turn. The stop ends",
     };
     let process = Product::of_summary(state, summary).process();
@@ -64,16 +67,15 @@ pub fn question(state: &AppState, agent: AgentId) -> Option<String> {
 }
 
 /// Stops the session at once when the agent has no turn. A working agent, or one waiting for you,
-/// gets a dialog first: the stop ends its turn too.
+/// gets a dialog first: the stop ends its turn too. So does one whose message waits for its model.
 pub fn request_stop(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
-    if !state
-        .agents
-        .get(&agent)
-        .is_some_and(|entry| can_stop(&entry.summary))
-    {
+    let Some(summary) = state.agents.get(&agent).map(|entry| &entry.summary) else {
+        return Vec::new();
+    };
+    if !can_stop(summary) {
         return Vec::new();
     }
-    if actions::has_turn(state, agent) {
+    if actions::has_turn(state, agent) || model_servers::waits(summary) {
         state.ui.popover = None;
         state.ui.dialog = Some(Dialog::StopSession(agent));
         return Vec::new();
@@ -139,7 +141,8 @@ pub fn idle_sessions(load: &MachineLoad, state: &AppState, now: SystemTime) -> V
         .iter()
         .filter_map(|measured| {
             let summary = &state.agents.get(&measured.agent)?.summary;
-            if profiles::turn_status(summary) != AgentStatus::Idle {
+            if profiles::turn_status(summary) != AgentStatus::Idle || model_servers::waits(summary)
+            {
                 return None;
             }
             let idle_for = idle_for(summary, now);
@@ -256,7 +259,7 @@ pub fn stop_ticked(state: &mut AppState, load: &MachineLoad, now: SystemTime) ->
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentLoad, HarnessLoad, Timestamp};
+    use cockpit_protocol::{AgentLoad, HarnessLoad, ModelWait, Timestamp};
 
     use super::*;
     use crate::state::fixtures::MACHINE;
@@ -304,6 +307,25 @@ mod tests {
         assert_eq!(confirmed, [stop_request(AgentId::new(2))]);
         assert_eq!(state.ui.dialog, None, "the Stop closes the dialog");
         assert!(exited.is_empty(), "an exited agent has nothing to stop");
+    }
+
+    /// A stop drops the messages that wait in the daemon.
+    #[test]
+    fn a_message_that_waits_for_the_model_is_asked_about() {
+        let mut waiting = idle_since(1, 90);
+        let since = Timestamp::from_unix_millis(1_000);
+        waiting.model_wait = Some(ModelWait::Starting { since });
+        let mut state = state_with(vec![waiting]);
+        let agent = AgentId::new(1);
+
+        let sent = request_stop(&mut state, agent);
+        let asked = question(&state, agent).unwrap();
+        let idle = idle_sessions(&load(vec![measured(1, 0.0, 1)]), &state, now());
+
+        assert!(sent.is_empty());
+        assert_eq!(state.ui.dialog, Some(Dialog::StopSession(agent)));
+        assert!(asked.contains("waits for its model"), "{asked}");
+        assert_eq!(idle, [], "the dialog of the idle sessions leaves it out");
     }
 
     #[test]

@@ -1817,3 +1817,263 @@
 .foot-profiles .dots .acct-dot + .acct-dot {
   margin-left: -2px;
 }
+
+/* The model servers, under the profiles. */
+.server-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.server-list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* No swatch stands before the name. */
+.server-card > .acct-card-head {
+  padding-left: 14px;
+}
+
+.server-card > .acct-card-body {
+  padding-left: 14px;
+}
+
+/* The parts of an open profile, with a line between them. */
+.acct-part {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.acct-part.acct-card-actions {
+  flex-direction: row;
+}
+
+/* The usage comes first, and not every profile has it, so it brings the line under it. */
+.acct-part.usage {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-divider);
+}
+
+.acct-part ~ .acct-part,
+.acct-part ~ .server-fold .acct-part {
+  padding-top: 14px;
+  border-top: 1px solid var(--line-divider);
+}
+
+/* A focus ring and an open list reach past their fold, which clips only while it moves. */
+.acct-card-body > .server-fold > .server-fold-clip,
+.acct-part > .server-fold > .server-fold-clip {
+  min-height: 0;
+  overflow: visible;
+  animation: server-fold-clip var(--motion-in);
+}
+
+.acct-card-body > .server-fold.leaving > .server-fold-clip,
+.acct-part > .server-fold.leaving > .server-fold-clip {
+  overflow: hidden;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  cursor: pointer;
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--line-strong);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-in) var(--ease),
+    transform var(--motion-hover) var(--ease);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-soft);
+  transition:
+    transform var(--motion-in) var(--ease-out),
+    background-color var(--motion-hover) var(--ease);
+}
+
+.switch:checked {
+  background: var(--teal);
+}
+
+.switch:checked::after {
+  transform: translateX(14px);
+}
+
+.switch-row:hover .switch::after {
+  background: var(--text);
+}
+
+.switch:active {
+  transform: scale(var(--press-scale));
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.server-switch .server-fold {
+  --fold-gap: 0px;
+  margin-top: 6px;
+}
+
+/* The list of servers hangs out of the fold and moves with it, so nothing clips it. */
+.server-switch > .server-fold {
+  margin-top: 10px;
+}
+
+.server-switch > .server-fold > .server-fold-clip {
+  min-height: 0;
+  overflow: visible;
+}
+
+@keyframes server-fold-clip {
+  from,
+  to {
+    overflow: hidden;
+  }
+}
+
+/* A server's name is the user's, and can be long. */
+.server-card .acct-card-name b,
+.acct-card-server {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acct-card-server {
+  max-width: 160px;
+}
+
+.acct-card-state:has(> .acct-card-server) {
+  min-width: 48px;
+}
+
+.server-anchor,
+.server-anchor > .menu-button {
+  max-width: 100%;
+}
+
+.server-failed .card-note,
+.server-failed .card-head span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.form-menu.server-menu {
+  scroll-margin: 10px;
+  max-height: min(420px, calc(100vh - 250px));
+}
+
+.server-menu .acct-item-name,
+.server-menu .acct-item-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-state .signin-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.server-state .button {
+  flex: none;
+}
+
+.server-output {
+  max-height: 220px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-soft);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.server-idle {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
+.server-elsewhere {
+  color: var(--amber);
+  font-size: 12px;
+}
+
+.server-login {
+  display: flex;
+  flex-direction: column;
+}
+
+/* What opens and shuts by its height. `overflow` lets the row shut to 0. */
+.server-fold {
+  --fold-gap: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+/* The gap of what holds the fold, which closes with it. */
+.field-group > .server-fold {
+  --fold-gap: 6px;
+}
+
+.check-text > .server-fold {
+  --fold-gap: 3px;
+}
+
+.server-login > .server-fold {
+  --fold-gap: 0px;
+}
+
+.server-fold.instant {
+  animation: none;
+}
+
+.server-fold.leaving {
+  animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.server-fold-clip {
+  overflow: hidden;
+}
+
+.server-login .program-warning {
+  margin-top: 8px;
+}
+
+.server-failed {
+  margin-top: 14px;
+}

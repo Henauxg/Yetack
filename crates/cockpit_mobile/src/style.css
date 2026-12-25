@@ -3161,8 +3161,21 @@ button.option-row:enabled:active {
 .signin-status > .button {
   flex: none;
 }
-.signin-card > .button {
+.signin-card > .button,
+.model-failed > .button {
   min-height: 40px;
+}
+.model-output {
+  max-height: 40vh;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .signin-card > .button:disabled {
   opacity: 1;

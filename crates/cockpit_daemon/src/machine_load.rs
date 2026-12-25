@@ -47,7 +47,7 @@ pub(crate) use agent_root::AgentRoot;
 use job_reading::LoadError;
 #[cfg(windows)]
 use job_sampler::Sampler;
-pub(crate) use leftover::{record_process, stop_leftovers};
+pub(crate) use leftover::{boot, record_process, stop_leftovers};
 #[cfg(unix)]
 pub(crate) use leftover::{running_for, still_runs};
 pub(crate) use load_sampler::LoadSampler;

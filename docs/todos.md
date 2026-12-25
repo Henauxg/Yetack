@@ -41,7 +41,22 @@ Ideas and fixes noted for later. None of them is planned yet.
   - To decide: the exact sign-in command of each program, such as `opencode acp --login`. Today the profile's page shows the command that opens the program, to sign in there.
   - To decide: a filter, or groups by provider, for a long list of models. opencode lists about ten hosted models without a login.
   - `yetack profile change` cannot change a profile's command: only the protocol can.
-- **Profiles for a local model server**, for Claude Code and Codex: the server's address on the profile, and the model of each agent from the server's list. To decide whether they are still wanted: opencode and others reach such a server through their own settings.
+- **A late answer can put an old profile back.** The daemon answers a change of a profile with the profile as it was at the request, after a check of its sign-in, and the app keeps it over what a newer event said. So a change from another device in that time shows wrong until the next event. To do: keep only the sign-in state of an answer, since the event comes first.
+- **What a profile with a model server lacks.** Yetack starts and stops the server (see "Model servers" in [architecture.md](architecture.md)), and the rest stays in the program's own settings. Left out:
+  - The model's address and its list of models. The user writes `ANTHROPIC_BASE_URL` in the profile's `settings.json`, or the address in the settings of Codex or opencode. To decide whether the profile should hold them.
+  - A Claude Code profile whose `settings.json` names a server, and that picks no model server, still sends its Claude login there, as Claude Code does. To do: warn on the profile's card.
+  - A ready address over `https`.
+  - On Linux, a server writes its output to a pipe of the daemon. After a crash of the daemon, one that logs may end at its next line, and the next message starts it again. To do: a file of limited size in the state folder.
+  - A start cannot be cancelled: a stop is refused until the server answers, or its 3 minutes are over.
+  - A turn that Claude Code starts by itself, such as a scheduled job, does not ask the server first.
+  - "Edit the message" is missing for a message whose images another window sent, since `agent.cancel_queued` does not give them back.
+  - The apps do not know that a message waits for its agent's restart, after a change of the login that its profile sends. So a stop, a close or an update of the daemon does not ask first, and the message then shows as "Message not sent". To do: say it in the agent's summary, as for a wait for the model.
+  - A `settings.json` that sets `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` to nothing leaves no variable for the made-up token, so the login goes to the server.
+  - A server that neither started nor stopped offers Remove, which the daemon refuses. A stop command and "Start now" get out of it.
+  - Whether the machine has the memory for two servers at once. Each start command has to check for itself.
+  - Two daemons that use one server on a third machine: each stops it by its own agents' use alone.
+  - The phone cannot add or change a server.
+  - "Copy to another machine" leaves the pick behind, since each machine has its own servers.
 - **Known limits of the Agent Client Protocol's agents**:
   - A program that tells its options only after the session opened loses the choices made at the start.
   - A cost told after the turn's answer counts in the next turn, and is lost at a `/clear`.

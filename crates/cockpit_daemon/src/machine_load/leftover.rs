@@ -41,7 +41,7 @@ pub(crate) fn record_process(pid: ProcessId) -> Option<RecordedProcess> {
 /// This boot of the machine. A start time on Linux counts clock ticks from the boot, so a
 /// process of a later boot can have the recorded one's id and start time.
 #[cfg(unix)]
-fn boot() -> Option<BootId> {
+pub(crate) fn boot() -> Option<BootId> {
     const BOOT_ID_FILE: &str = "/proc/sys/kernel/random/boot_id";
 
     let id = std::fs::read_to_string(BOOT_ID_FILE).ok()?;
@@ -52,7 +52,7 @@ fn boot() -> Option<BootId> {
 /// Windows dates a process's start in 100 ns units since 1601: a process of a later boot cannot
 /// have the recorded start, so the start time alone tells the boots apart.
 #[cfg(windows)]
-fn boot() -> Option<BootId> {
+pub(crate) fn boot() -> Option<BootId> {
     None
 }
 

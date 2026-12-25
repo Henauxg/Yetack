@@ -293,7 +293,8 @@ pub fn profile_choices(state: &AppState, form: &RelocateForm) -> Vec<ProfileChoi
                 | Billing::Console
                 | Billing::Environment
                 | Billing::Provider(_)
-                | Billing::OwnModels => None,
+                | Billing::OwnModels
+                | Billing::ModelServer => None,
             };
             ProfileChoice {
                 own: is_own,
@@ -1107,8 +1108,9 @@ mod tests {
     use cockpit_protocol::{
         AgentDetails, BranchState, CheckoutKind, CheckoutState, ClaudeRoute, CommitHash,
         CredentialSource, EnvironmentCredentials, Event, EventRecord, FileChange, FileStatus,
-        GitStatus, HarnessInfo, Profile, ProfileState, Remote, Repository, ScheduledPrompt,
-        ScheduledPromptId, SendTrigger, Seq, SessionId, SignIn, Timestamp, Upstream,
+        GitStatus, HarnessInfo, ModelServerLogin, Profile, ProfileState, Remote, Repository,
+        ScheduledPrompt, ScheduledPromptId, SendTrigger, Seq, SessionId, SignIn, Timestamp,
+        Upstream,
     };
 
     use super::*;
@@ -1136,6 +1138,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 

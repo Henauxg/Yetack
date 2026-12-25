@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use cockpit_protocol::{AgentStatus, Timestamp};
+use cockpit_protocol::{AgentStatus, AgentSummary, ModelWait, Timestamp};
 
 use crate::format;
 use crate::state::app_state::{AgentEntry, AppState, TurnStart};
@@ -16,14 +16,30 @@ pub enum WorkLine {
         program: Product,
         since: Timestamp,
     },
+    /// The model server of its profile starts, and its messages wait for it.
+    StartingModel {
+        since: Timestamp,
+    },
     Working {
         since: Option<TurnStart>,
     },
 }
 
+/// Since when the agent's model server or its program starts. Both can start at once, and the
+/// model takes longer.
+pub fn starting_since(summary: &AgentSummary) -> Option<Timestamp> {
+    match summary.model_wait {
+        Some(ModelWait::Starting { since }) => Some(since),
+        _ => summary.starting_since,
+    }
+}
+
 impl WorkLine {
     pub fn of(state: &AppState, entry: &AgentEntry) -> Option<Self> {
         let summary = &entry.summary;
+        if let Some(ModelWait::Starting { since }) = summary.model_wait {
+            return Some(Self::StartingModel { since });
+        }
         if let Some(since) = summary.starting_since {
             let program = Product::of_summary(state, summary);
             return Some(Self::Starting { program, since });
@@ -33,10 +49,16 @@ impl WorkLine {
         })
     }
 
+    /// Whether it is a start, which can end with nothing in its place.
+    pub fn is_start(self) -> bool {
+        matches!(self, Self::Starting { .. } | Self::StartingModel { .. })
+    }
+
     /// "Starting opencode", or "Working".
     pub fn words(self) -> String {
         match self {
             Self::Starting { program, .. } => format!("Starting {}", program.named()),
+            Self::StartingModel { .. } => "Starting the model".to_owned(),
             Self::Working { .. } => "Working".to_owned(),
         }
     }
@@ -44,7 +66,9 @@ impl WorkLine {
     /// The words with the time so far: "Working, 3 min 12 s".
     pub fn text(self, now: SystemTime) -> String {
         let elapsed = match self {
-            Self::Starting { since, .. } => Some(format::since(since, now)),
+            Self::Starting { since, .. } | Self::StartingModel { since } => {
+                Some(format::since(since, now))
+            }
             Self::Working { since } => since.map(|start| start.elapsed(now)),
         };
         let words = self.words();
@@ -59,8 +83,11 @@ impl WorkLine {
 /// nothing running says nothing: its hollow dot shows it is idle.
 pub fn activity_line(state: &AppState, entry: &AgentEntry) -> String {
     let summary = &entry.summary;
-    if let Some(starting @ WorkLine::Starting { .. }) = WorkLine::of(state, entry) {
-        return starting.words();
+    if let Some(line) = WorkLine::of(state, entry).filter(|line| line.is_start()) {
+        return line.words();
+    }
+    if let Some(ModelWait::Failed(_)) = summary.model_wait {
+        return "The model did not start".to_owned();
     }
     if let Some(activity) = &summary.activity {
         return activity.clone();
@@ -132,5 +159,21 @@ mod tests {
             line(AgentStatus::Idle, 2),
             "Idle, 2 running in the background"
         );
+    }
+
+    /// The model takes longer than the program, and both can start at once.
+    #[test]
+    fn a_model_that_starts_shows_before_the_program() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Idle)]);
+        let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
+        entry.summary.starting_since = Some(at(1_000));
+        entry.summary.model_wait = Some(ModelWait::Starting { since: at(2_000) });
+        assert_eq!(starting_since(&entry.summary), Some(at(2_000)));
+        let entry = &state.agents[&AgentId::new(1)];
+
+        let line = WorkLine::of(&state, entry).unwrap();
+
+        assert_eq!(line, WorkLine::StartingModel { since: at(2_000) });
+        assert_eq!(activity_line(&state, entry), "Starting the model");
     }
 }

@@ -176,7 +176,8 @@ pub fn Header() -> Element {
         | PlanChip::Environment
         | PlanChip::NotSignedIn
         | PlanChip::Provider(_)
-        | PlanChip::OwnModels => None,
+        | PlanChip::OwnModels
+        | PlanChip::ModelServer => None,
     };
     let context = usage_words::context_percent(entry);
     let files = file_tree::changes(entry);
@@ -205,6 +206,7 @@ pub fn Header() -> Element {
         PlanChip::NotSignedIn => "not signed in".to_owned(),
         PlanChip::Provider(route) => format::route_label(route).to_owned(),
         PlanChip::OwnModels => "its own models".to_owned(),
+        PlanChip::ModelServer => "a model server".to_owned(),
     };
     let profile_words = profile_label
         .as_ref()
@@ -488,6 +490,11 @@ fn UsageCard() -> Element {
                     span { class: "section-title", "API billing, all agents" }
                     SpendLines { machine, profile: agent_profile }
                 }
+            } else if billing == Billing::ModelServer {
+                div { class: "card-section",
+                    span { class: "section-title", "Model server" }
+                    span { class: "muted small", {profiles::model_server_note(&state, machine, agent_profile)} }
+                }
             } else if billing == Billing::OwnModels {
                 div { class: "card-section",
                     span { class: "section-title", "{program}" }
@@ -565,6 +572,9 @@ fn cost_note(billing: Billing) -> &'static str {
         Billing::Environment => "Billed to the API key at these prices.",
         Billing::Console => "Billed per token, at these prices.",
         Billing::OwnModels => "As the program counts it.",
+        Billing::ModelServer => {
+            "An estimate by the program. A model you run yourself bills nothing."
+        }
         Billing::Plan | Billing::NotSignedIn | Billing::Provider(_) => {
             "An estimate. The plan does not charge per token."
         }

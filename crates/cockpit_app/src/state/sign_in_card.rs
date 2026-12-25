@@ -81,7 +81,7 @@ pub struct SignInCard {
 /// The card of `agent`, whose last turn found no login, else `None`.
 pub fn card(state: &AppState, agent: AgentId) -> Option<SignInCard> {
     let entry = state.agents.get(&agent)?;
-    profiles::sign_in_turn(entry)?;
+    profiles::sign_in_turn(state, entry)?;
     let id = entry.summary.profile;
     let machine = MachineId::of(agent);
     let known = state.machines.get(machine);
@@ -280,8 +280,9 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_protocol::{
-        AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials, ItemBody, ItemId, Profile,
-        ProfileState, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome, UserMessage,
+        AgentStatus, CostUsd, CredentialSource, EnvironmentCredentials, ItemBody, ItemId,
+        ModelServerLogin, Profile, ProfileState, TokenUsage, TranscriptItem, TurnEnd, TurnOutcome,
+        UserMessage,
     };
 
     use super::*;
@@ -317,6 +318,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }];
         let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
         entry.transcript.append(item(

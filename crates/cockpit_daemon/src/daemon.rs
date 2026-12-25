@@ -4,12 +4,16 @@
 #[cfg(unix)]
 use std::path::PathBuf;
 
+use std::time::Duration;
+
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time;
 
 use crate::agent_tools::AgentTools;
 use crate::daemon_config::DaemonConfig;
 use crate::hub::{Hub, HubInput, Restored};
+use crate::model_server::StartedServers;
 use crate::serve::ServeError;
 use crate::store::{RecordedProcess, ServeLock, StateDir};
 use crate::{hub, machine_load};
@@ -31,6 +35,7 @@ pub(crate) struct PreparedDaemon {
 /// that runtime's tasks.
 pub(crate) struct Daemon {
     hub: JoinHandle<()>,
+    model_servers: StartedServers,
     inputs: mpsc::Sender<HubInput>,
     _lock: ServeLock,
 }
@@ -66,6 +71,16 @@ impl Daemon {
     /// Stops the hub. The agents stay marked as running, so the next daemon resumes them.
     pub(crate) fn stop_hub(&self) {
         self.hub.abort();
+    }
+
+    /// Stops the model servers the daemon started, for at most `limit`, once its hub stopped. A
+    /// stop command that takes longer runs on, and the server stays on record for the next daemon.
+    pub(crate) async fn stop_model_servers(&self, limit: Duration) {
+        let home = hub::home_folder();
+        let stops = self.model_servers.stop_all(home.as_deref());
+        if time::timeout(limit, stops).await.is_err() {
+            tracing::warn!("the model servers did not stop in time");
+        }
     }
 }
 
@@ -104,8 +119,17 @@ impl PreparedDaemon {
             agent_tools,
         } = self;
         let (inputs, received) = mpsc::channel(HUB_INPUTS);
-        let hub = Hub::new(state, config, agent_tools, restored, inputs.clone());
+        let model_servers = StartedServers::new(state.model_servers_file());
+        let hub = Hub::new(
+            state,
+            config,
+            agent_tools,
+            restored,
+            model_servers.clone(),
+            inputs.clone(),
+        );
         Daemon {
+            model_servers,
             hub: tokio::spawn(hub.run(received)),
             inputs,
             _lock: lock,

@@ -29,6 +29,7 @@ use crate::state::{AppState, claude_code_version};
 pub mod acp;
 pub mod agent_changes;
 pub mod files;
+pub mod model_servers;
 pub mod relocation;
 pub mod terminals;
 
@@ -344,6 +345,7 @@ pub fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
         starting_since: None,
         next_scheduled_at: None,
         task: None,
+        model_wait: None,
     }
 }
 

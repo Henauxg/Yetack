@@ -8,14 +8,17 @@
 //! The daemon reads only the switches: the file's other values, credentials among them, are
 //! skipped as it parses, and a custom server's address is never kept.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use cockpit_protocol::{ClaudeRoute, CredentialSource, Profile};
+use cockpit_protocol::{ClaudeRoute, Profile};
 use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+
+use crate::profiles::claude_env::{FromEnvironment, credentials_of};
+use crate::profiles::{API_KEY_ENV, AUTH_TOKEN_ENV, OAUTH_TOKEN_ENV};
 
 /// Claude Code's settings in a profile's folder.
 const SETTINGS_FILE: &str = "settings.json";
@@ -52,15 +55,60 @@ pub const ROUTE_ENV: [&str; 9] = [
 /// The values Claude Code reads as a switch turned on, whatever their case.
 const ON_WORDS: [&str; 4] = ["1", "true", "yes", "on"];
 
-/// The profile's route: its `settings.json`'s switches, and for a profile that takes its
-/// credentials from the environment, the daemon's own. A missing or unreadable file sets none.
+/// The profile's route: its `settings.json`'s switches, and for a profile whose agents get the
+/// variables of the daemon's environment, the daemon's own. A missing or unreadable file sets none.
 /// Reads the file: it blocks.
 pub(crate) fn route(profile: &Profile) -> ClaudeRoute {
     let mut on = settings_switches(&profile.folder.join(SETTINGS_FILE));
-    if profile.credentials == CredentialSource::Environment {
+    if credentials_of(profile) == FromEnvironment::Keep {
         on.extend(environment_switches());
     }
     route_of(&on)
+}
+
+pub(super) fn settings_file(folder: &Path) -> PathBuf {
+    folder.join(SETTINGS_FILE)
+}
+
+/// The variable that gives Claude Code a made-up credential, which goes before the folder's login.
+/// `None` when the `settings.json` at `path` gives one of its own. Reads the file: it blocks.
+///
+/// Claude Code sets the file's variables over those of its environment, a blank one too, so a
+/// variable that the file names blank cannot carry it.
+pub(super) fn placeholder_variable(path: &Path) -> Option<&'static str> {
+    let given = std::fs::read(path)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<CredentialsGiven>(&text).ok())
+        .unwrap_or_default();
+    let variables = [AUTH_TOKEN_ENV, API_KEY_ENV];
+    let is_given = |name: &&str| given.env.get(*name).is_some_and(|given| given.0);
+    if given.api_key_helper.0 || variables.iter().any(is_given) {
+        return None;
+    }
+    let mut carriers = variables.into_iter().chain([OAUTH_TOKEN_ENV]);
+    carriers.find(|&name| !given.env.contains_key(name))
+}
+
+/// Which credentials are given. Their values are not kept.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CredentialsGiven {
+    env: BTreeMap<String, IsGiven>,
+    api_key_helper: IsGiven,
+}
+
+/// Whether a value is more than a blank text, which Claude Code takes as none.
+#[derive(Default)]
+struct IsGiven(bool);
+
+impl<'de> Deserialize<'de> for IsGiven {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(match Value::deserialize(deserializer)? {
+            Value::Null => false,
+            Value::String(text) => !text.trim().is_empty(),
+            _ => true,
+        }))
+    }
 }
 
 fn route_of(on: &BTreeSet<&'static str>) -> ClaudeRoute {
@@ -150,7 +198,7 @@ impl<'de> Visitor<'de> for SwitchesVisitor {
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{HarnessKind, ProfileId};
+    use cockpit_protocol::{CredentialSource, HarnessKind, ModelServerLogin, ProfileId};
 
     use super::*;
 
@@ -162,6 +210,8 @@ mod tests {
             credentials,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 

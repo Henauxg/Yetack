@@ -27,8 +27,8 @@ use cockpit_protocol::{
     Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, LocateFilesParams,
     LoginKind, MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams, McpCallbackParams,
     McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
-    McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PathOrigin, PendingId,
-    PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Profile,
+    McpToggleParams, MemoryCopy, ModelServerLogin, MoveParams, PROTOCOL_VERSION, PathOrigin,
+    PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Profile,
     ProfileAddParams, ProfileId, ProfileParams, ProfilePlanUsage, ProfileState, Prompt,
     PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
     RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome, SearchScope,
@@ -497,6 +497,8 @@ impl Client {
             credentials,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         match self.ok(Request::ProfilesAdd(params)).await {
             ResponseBody::Profile(state) => state,

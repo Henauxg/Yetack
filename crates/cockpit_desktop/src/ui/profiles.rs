@@ -8,6 +8,7 @@ use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style::{self, PathStyle};
 use cockpit_app::prefs::{MAX_PROFILE_LETTERS, ProfileColor};
+use cockpit_app::state::model_servers::{self, ServerSwitch, Tone};
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::product::Product;
 use cockpit_app::state::profile_usage::{self, UsageRefresh};
@@ -22,7 +23,7 @@ use cockpit_app::state::{
 use cockpit_daemon::{API_KEY_ENV, AUTH_TOKEN_ENV, CLAUDE_CONFIG_DIR_ENV};
 use cockpit_protocol::{
     AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, HarnessKind, LoginKind,
-    ProfileId, SignIn, UsageWindow, WindowUsage,
+    ModelServerLogin, ProfileId, SignIn, UsageWindow, WindowUsage,
 };
 use dioxus::prelude::*;
 use strum::VariantArray;
@@ -34,6 +35,9 @@ use crate::ui::field_help::HelpMark;
 use crate::ui::harness_tile::HarnessTile;
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::MachinePicker;
+use crate::ui::model_servers::{
+    AddServerPage, LoginChoice, ProfileServer, ServerFold, ServerList, ServerPicker,
+};
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::profile_copy::CopyProfilesPage;
 use crate::{bridge, local};
@@ -537,7 +541,7 @@ pub fn plan_windows(
 fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element {
     let cockpit: Cockpit = use_context();
     let Clock(now) = use_context::<Clock>();
-    let (label, billing, harness, windows) = {
+    let (label, billing, harness, windows, server_note) = {
         let state = cockpit.state.read();
         let Some(label) = profiles::label_of(&state, machine, profile) else {
             return rsx! {};
@@ -545,7 +549,8 @@ fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element
         let billing = profiles::billing(&state, machine, profile);
         let harness = profiles::harness(&state, machine, profile);
         let windows = plan_windows(&state, machine, profile);
-        (label, billing, harness, windows)
+        let server_note = profiles::model_server_note(&state, machine, profile);
+        (label, billing, harness, windows, server_note)
     };
     let now = now();
     rsx! {
@@ -567,6 +572,7 @@ fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element
                     },
                     Billing::Provider(route) => rsx! { span { class: "kind", "{format::route_label(route)}" } },
                     Billing::OwnModels => rsx! { span { class: "kind", "Its own models" } },
+                    Billing::ModelServer => rsx! { span { class: "kind", "Model server" } },
                 }
             }
             match billing {
@@ -579,6 +585,9 @@ fn PlanProfile(machine: MachineId, profile: ProfileId, current: bool) -> Element
                 },
                 Billing::OwnModels => rsx! {
                     span { class: "muted small", "{profiles::OWN_MODELS_NOTE}" }
+                },
+                Billing::ModelServer => rsx! {
+                    span { class: "muted small", "{server_note}" }
                 },
                 Billing::NotSignedIn => rsx! {
                     span { class: "muted small",
@@ -974,9 +983,13 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
     let other_machines = !machines.is_empty();
     let menu_open = view.machine_menu;
     let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Profiles));
+    let server_menu = view.server_menu;
     let close_menu = move || {
         if menu_open {
             cockpit.update(profiles::close_machine_menu);
+        }
+        if server_menu {
+            cockpit.update(model_servers::close_menu);
         }
     };
     rsx! {
@@ -995,8 +1008,12 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
             }
             div {
                 class: "page-body",
-                // An open dropdown would stay behind.
-                onscroll: move |_| close_menu(),
+                // An open machine dropdown would stay behind. A card's list moves with its card.
+                onscroll: move |_| {
+                    if menu_open {
+                        cockpit.update(profiles::close_machine_menu);
+                    }
+                },
                 if other_machines {
                     div { class: "field-group",
                         span { class: "field-label", "Machine" }
@@ -1025,6 +1042,7 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
                         }
                     }
                 }
+                ServerList { machine, view: view.clone() }
             }
             div { class: "page-footer row",
                 if !older_daemon {
@@ -1065,6 +1083,38 @@ struct CardData {
     machine: String,
     /// The short note of usage in the head.
     usage: Option<CardUsage>,
+    has_spend: bool,
+    server: Option<CardServer>,
+    /// Its daemon knows model servers.
+    servers_offered: bool,
+    server_login: ModelServerLogin,
+}
+
+impl CardData {
+    fn has_server(&self) -> bool {
+        self.billing == Billing::ModelServer
+    }
+
+    /// Without a spend, its part would show empty between two lines.
+    fn shows_spend(&self) -> bool {
+        self.billing == Billing::Console && self.has_spend
+    }
+
+    fn shows_login_choice(&self) -> bool {
+        self.has_server() && model_servers::asks_about_login(self.harness)
+    }
+
+    fn shows_server_part(&self) -> bool {
+        self.servers_offered || self.shows_login_choice()
+    }
+}
+
+/// The model server a profile's card names.
+#[derive(Debug, Clone, PartialEq)]
+struct CardServer {
+    /// The class of the dot of what it does.
+    class: &'static str,
+    name: String,
 }
 
 fn card_data(
@@ -1090,6 +1140,21 @@ fn card_data(
         blocked: profiles::remove_block(state, machine, id),
         machine: known.daemon.machine.clone(),
         usage: profiles::card_usage(state, machine, id, now),
+        has_spend: profiles::spend(state, machine, id).is_some(),
+        server: model_servers::of_profile(state, machine, id).map(|status| {
+            let users = model_servers::users(state, machine, status.server.id);
+            let class = match model_servers::state_words(status, users, now).tone {
+                Tone::Good => "acct-card-state ok",
+                Tone::Bad => "acct-card-state missing",
+                Tone::Quiet | Tone::Working => "acct-card-state",
+            };
+            CardServer {
+                class,
+                name: status.server.settings.name.clone(),
+            }
+        }),
+        servers_offered: model_servers::offered(state, machine),
+        server_login: profile.model_server_login,
     })
 }
 
@@ -1110,9 +1175,15 @@ fn ProfileCard(
     };
     let agents = format::count(data.agents, "agent", "agents");
     let command = data.command.clone();
+    // The machine may not have listed it yet.
+    let server = data.server.clone().unwrap_or_else(|| CardServer {
+        class: "acct-card-state",
+        name: "Model server".to_owned(),
+    });
     let (state_class, state_text) = match (data.billing, data.sign_in) {
         (Billing::Environment, _) => ("acct-card-state key", "API key"),
         (Billing::Provider(route), _) => ("acct-card-state key", format::route_short_label(route)),
+        (Billing::ModelServer, _) => (server.class, server.name.as_str()),
         (Billing::OwnModels, _) => ("acct-card-state", "Its own sign-in"),
         (_, Some(SignIn::NotSignedIn)) => ("acct-card-state missing", sign_in_card::NOT_SIGNED_IN),
         (_, Some(SignIn::SignedIn)) => ("acct-card-state ok", sign_in_card::SIGNED_IN),
@@ -1120,6 +1191,7 @@ fn ProfileCard(
         (_, None) => ("acct-card-state", sign_in_card::CHECKING),
     };
     let name = data.label.name.clone();
+    let has_server = data.has_server();
     rsx! {
         div {
             id: profile_card_id(profile),
@@ -1164,9 +1236,13 @@ fn ProfileCard(
                         "{usage.text}"
                     }
                 }
-                span { class: state_class,
+                span { class: state_class, title: has_server.then_some(state_text),
                     span { class: "status-dot", aria_hidden: true }
-                    "{state_text}"
+                    if has_server {
+                        span { class: "acct-card-server", "{state_text}" }
+                    } else {
+                        "{state_text}"
+                    }
                 }
                 span { class: "acct-card-agents", "{agents}" }
                 span { class: if open { "chevron open" } else { "chevron" },
@@ -1175,105 +1251,122 @@ fn ProfileCard(
             }
             if open {
                 div { class: "acct-card-body",
-                    div { class: "form-row",
-                        div { class: "field-group",
-                            label { class: "field-label", "Name" }
-                            input {
-                                // A rename from elsewhere mounts the field afresh, with the new name.
-                                key: "{name}",
-                                class: "text-input",
-                                r#type: "text",
-                                spellcheck: false,
-                                aria_label: "Profile name",
-                                initial_value: "{name}",
-                                onchange: move |event: FormEvent| {
-                                    let typed = event.value();
-                                    cockpit.change(|state| profiles::rename_profile(state, machine, profile, &typed));
-                                },
-                            }
-                        }
-                        div { class: "field-group letters-field",
-                            label { class: "field-label", title: LETTERS_HELP, "Letters" }
-                            input {
-                                key: "{data.label.letters.as_str()} {letters_typed}",
-                                class: "text-input",
-                                r#type: "text",
-                                spellcheck: false,
-                                maxlength: "{MAX_PROFILE_LETTERS}",
-                                title: LETTERS_HELP,
-                                aria_label: "Letters of the profile",
-                                initial_value: "{data.label.letters.as_str()}",
-                                onchange: move |event: FormEvent| {
-                                    let typed = event.value();
-                                    cockpit.update(|state| profiles::set_letters(state, machine, profile, &typed));
-                                    letters_typed += 1;
-                                },
-                            }
-                        }
-                        div { class: "field-group",
-                            span { class: "field-label", "Color" }
-                            Swatches {
-                                chosen: data.label.color,
-                                onpick: move |color| cockpit.update(|state| profiles::set_color(state, machine, profile, color)),
-                            }
-                        }
+                    ServerFold { open: data.shows_spend(),
+                        div { class: "acct-part usage", CardSpend { machine, profile } }
                     }
-                    if let Some(command) = command {
-                        div { class: "field-group",
-                            label { class: "field-label", "Command" }
-                            input {
-                                key: "{command}",
-                                class: "text-input mono",
-                                r#type: "text",
-                                spellcheck: false,
-                                aria_label: "Command of the program",
-                                title: "Its agents run it from their next start on",
-                                initial_value: "{command}",
-                                onchange: move |event: FormEvent| {
-                                    let typed = event.value();
-                                    cockpit.change(|state| profiles::change_command(state, machine, profile, &typed));
-                                },
-                            }
-                        }
+                    ServerFold { open: data.billing == Billing::Plan,
+                        div { class: "acct-part usage", CardPlan { machine, profile } }
                     }
-                    EnvironmentChoice {
-                        harness: data.harness,
-                        uses: data.uses_environment,
-                        note_in_tooltip: true,
-                        note: if data.uses_environment {
-                            "On: its agents bill the API key or token per token. A change applies to the agents it starts from now on.".to_owned()
-                        } else {
-                            format!("Off: its agents use its sign-in, without {}. A change applies to the agents it starts from now on.", any_credential(data.harness))
-                        },
-                        onchange: move |uses| cockpit.change(|_| profiles::set_environment_credentials(machine, profile, uses)),
-                    }
-                    match data.billing {
-                        Billing::Console => rsx! { CardSpend { machine, profile } },
-                        Billing::Plan => rsx! { CardPlan { machine, profile } },
-                        Billing::Environment
-                        | Billing::NotSignedIn
-                        | Billing::Provider(_)
-                        | Billing::OwnModels => rsx! {},
-                    }
-                    if !data.uses_environment {
-                        div { class: "field-group",
-                            span { class: "field-label",
-                                if data.harness == HarnessKind::ClaudeCode {
-                                    "Sign in again, or to another login, in a terminal on {data.machine}"
-                                } else {
-                                    "Sign in again, or to another login"
+                    div { class: "acct-part",
+                        div { class: "form-row",
+                            div { class: "field-group",
+                                label { class: "field-label", "Name" }
+                                input {
+                                    // A rename from elsewhere mounts the field afresh, with the new name.
+                                    key: "{name}",
+                                    class: "text-input",
+                                    r#type: "text",
+                                    spellcheck: false,
+                                    aria_label: "Profile name",
+                                    initial_value: "{name}",
+                                    onchange: move |event: FormEvent| {
+                                        let typed = event.value();
+                                        cockpit.change(|state| profiles::rename_profile(state, machine, profile, &typed));
+                                    },
                                 }
                             }
-                            SignInCommand {
-                                machine,
-                                profile,
-                                picked,
-                                onpick: move |kind| cockpit.update(|state| profiles::pick_card_login(state, kind)),
+                            div { class: "field-group letters-field",
+                                label { class: "field-label", title: LETTERS_HELP, "Letters" }
+                                input {
+                                    key: "{data.label.letters.as_str()} {letters_typed}",
+                                    class: "text-input",
+                                    r#type: "text",
+                                    spellcheck: false,
+                                    maxlength: "{MAX_PROFILE_LETTERS}",
+                                    title: LETTERS_HELP,
+                                    aria_label: "Letters of the profile",
+                                    initial_value: "{data.label.letters.as_str()}",
+                                    onchange: move |event: FormEvent| {
+                                        let typed = event.value();
+                                        cockpit.update(|state| profiles::set_letters(state, machine, profile, &typed));
+                                        letters_typed += 1;
+                                    },
+                                }
                             }
-                            SignInStatus { machine, profile }
+                            div { class: "field-group",
+                                span { class: "field-label", "Color" }
+                                Swatches {
+                                    chosen: data.label.color,
+                                    onpick: move |color| cockpit.update(|state| profiles::set_color(state, machine, profile, color)),
+                                }
+                            }
+                        }
+                        if let Some(command) = command {
+                            div { class: "field-group",
+                                label { class: "field-label", "Command" }
+                                input {
+                                    key: "{command}",
+                                    class: "text-input mono",
+                                    r#type: "text",
+                                    spellcheck: false,
+                                    aria_label: "Command of the program",
+                                    title: "Its agents run it from their next start on",
+                                    initial_value: "{command}",
+                                    onchange: move |event: FormEvent| {
+                                        let typed = event.value();
+                                        cockpit.change(|state| profiles::change_command(state, machine, profile, &typed));
+                                    },
+                                }
+                            }
                         }
                     }
-                    div { class: "acct-card-actions",
+                    ServerFold { open: !has_server,
+                        div { class: "acct-part",
+                            ServerFold { open: !data.uses_environment,
+                                div { class: "field-group",
+                                    span { class: "field-label",
+                                        if data.harness == HarnessKind::ClaudeCode {
+                                            "Sign in again, or to another login, in a terminal on {data.machine}"
+                                        } else {
+                                            "Sign in again, or to another login"
+                                        }
+                                    }
+                                    SignInCommand {
+                                        machine,
+                                        profile,
+                                        picked,
+                                        onpick: move |kind| cockpit.update(|state| profiles::pick_card_login(state, kind)),
+                                    }
+                                    SignInStatus { machine, profile }
+                                }
+                            }
+                            EnvironmentChoice {
+                                harness: data.harness,
+                                uses: data.uses_environment,
+                                note_in_tooltip: true,
+                                note: if data.uses_environment {
+                                    "On: its agents bill the API key or token per token. A change applies to the agents it starts from now on.".to_owned()
+                                } else {
+                                    format!("Off: its agents use its sign-in, without {}. A change applies to the agents it starts from now on.", any_credential(data.harness))
+                                },
+                                onchange: move |uses| cockpit.change(|_| profiles::set_environment_credentials(machine, profile, uses)),
+                            }
+                        }
+                    }
+                    if data.shows_server_part() {
+                        div { class: "acct-part",
+                            if data.servers_offered {
+                                ProfileServer { machine, profile, harness: data.harness }
+                            }
+                            ServerFold { open: data.shows_login_choice(),
+                                LoginChoice {
+                                    login: data.server_login,
+                                    onchange: move |login| cockpit.change(|_| model_servers::set_login(machine, profile, login)),
+                                }
+                            }
+                        }
+                    }
+                    div { class: "acct-part acct-card-actions",
                         button {
                             class: "button danger small",
                             disabled: data.blocked.is_some(),
@@ -1428,6 +1521,8 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
     };
     let close = move |_| cockpit.update(profiles::close_add_profile);
     let uses_environment = form.use_environment;
+    let has_server = form.model_server.is_some();
+    let servers_offered = model_servers::offered(&cockpit.state.read(), form.machine);
     let key_note = if uses_environment {
         format!(
             "On: this profile's agents get {keys} from the daemon's environment, and the key or token is billed per token. No sign-in is needed."
@@ -1442,8 +1537,11 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
             class: "page-form add-profile",
             role: "region",
             onclick: move |_| {
-                if form.program_menu {
-                    cockpit.update(|state| profiles::with_add_form(state, |form| form.program_menu = false));
+                if form.program_menu || form.server_menu {
+                    cockpit.update(|state| profiles::with_add_form(state, |form| {
+                        form.program_menu = false;
+                        form.server_menu = false;
+                    }));
                 }
             },
             aria_label: "Add a profile",
@@ -1451,7 +1549,9 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                 h2 { "Add a profile" }
             }
             div { class: "page-body",
-                div { class: "step-title", span { class: "step-number", "1" } "The profile" }
+                if !has_server {
+                    div { class: "step-title", span { class: "step-number", "1" } "The profile" }
+                }
                 if let Some(data) = &added {
                     div { class: "added-profile", style: color_style(data.label.color),
                         span { class: "acct-swatch", aria_hidden: true }
@@ -1559,11 +1659,30 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                             }
                         }
                     }
-                    EnvironmentChoice {
-                        harness,
-                        uses: uses_environment,
-                        note: key_note,
-                        onchange: move |uses| cockpit.update(|state| profiles::with_add_form(state, |form| form.use_environment = uses)),
+                    if servers_offered {
+                        ServerPicker {
+                            machine: form.machine,
+                            harness,
+                            switch: ServerSwitch::of_form(&form),
+                            on_switch: move |()| cockpit.update(model_servers::turn_form_switch),
+                            on_toggle: move |()| cockpit.update(model_servers::toggle_menu),
+                            on_pick: move |server| cockpit.update(|state| profiles::with_add_form(state, |form| form.pick_server(Some(server)))),
+                            on_add: move |()| cockpit.update_with_drafts(|state, drafts| model_servers::open_add(state, drafts, None)),
+                        }
+                    }
+                    if has_server && model_servers::asks_about_login(harness) {
+                        LoginChoice {
+                            login: form.server_login,
+                            onchange: move |login| cockpit.update(|state| profiles::with_add_form(state, |form| form.server_login = login)),
+                        }
+                    }
+                    if !has_server {
+                        EnvironmentChoice {
+                            harness,
+                            uses: uses_environment,
+                            note: key_note,
+                            onchange: move |uses| cockpit.update(|state| profiles::with_add_form(state, |form| form.use_environment = uses)),
+                        }
                     }
                     if product.acp_setup().is_some_and(|setup| setup.asks_little) {
                         div { class: "program-warning",
@@ -1578,8 +1697,12 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                         span { class: "form-error", role: "alert", "{error}" }
                     }
                 }
-                div { class: "sep" }
-                if uses_environment {
+                if !has_server {
+                    div { class: "sep" }
+                }
+                if has_server {
+                    // Its server asks for no sign-in.
+                } else if uses_environment {
                     KeyStep { machine: form.machine, harness }
                 } else {
                     SignInStep {
@@ -1592,7 +1715,7 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
             }
             div { class: "page-footer row",
                 span { class: "hint",
-                    if form.added.is_none() && !uses_environment {
+                    if form.added.is_none() && !uses_environment && !has_server {
                         "You can add it now and sign in later, from Profiles."
                     }
                 }
@@ -1784,6 +1907,9 @@ pub fn page(page: ProfilesPage) -> Element {
         ProfilesPage::Copy(form) => rsx! {
             CopyProfilesPage { form }
         },
+        ProfilesPage::Server(form) => rsx! {
+            AddServerPage { form }
+        },
     }
 }
 
@@ -1792,7 +1918,7 @@ mod tests {
     use std::path::PathBuf;
 
     use cockpit_app::state::fixtures::{MACHINE, the_machine_mut};
-    use cockpit_protocol::{ClaudeRoute, Profile, ProfileState};
+    use cockpit_protocol::{ClaudeRoute, ModelServerId, Profile, ProfileState};
     use dioxus::dioxus_core::Mutation;
 
     use super::*;
@@ -1840,6 +1966,8 @@ mod tests {
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             },
             sign_in: SignIn::NotSignedIn,
             sign_in_command: SUBSCRIPTION_COMMAND.to_owned(),
@@ -1906,6 +2034,30 @@ mod tests {
             commands,
             SignInCommands::OtherProgram(codex.sign_in_command)
         );
+    }
+
+    /// The machine has not listed its servers, and only Claude Code has a login to ask about.
+    #[test]
+    fn a_card_shows_no_empty_part() {
+        let mut state = cockpit_app::state::state_with(Vec::new());
+        let machine = the_machine_mut(&mut state);
+        let mut claude = work_state(None);
+        claude.sign_in = SignIn::SignedIn;
+        claude.login = Some(LoginKind::Console);
+        let mut codex = claude.profile.clone();
+        codex.id = ProfileId::new(2);
+        codex.harness = HarnessKind::Codex;
+        codex.model_server = Some(ModelServerId::new(1));
+        machine.profiles = vec![claude.profile.clone(), codex.clone()];
+        machine.sign_ins.states.insert(work(), claude);
+        let card = |id| card_data(&state, MACHINE, id, SystemTime::UNIX_EPOCH).unwrap();
+
+        let (claude, codex) = (card(work()), card(codex.id));
+
+        assert_eq!(claude.billing, Billing::Console);
+        assert!(!claude.shows_spend(), "the daemon gave no spend");
+        assert!(codex.has_server());
+        assert!(!codex.shows_server_part());
     }
 
     /// Before the daemon tells a profile's commands, as after a connection, the step shows no

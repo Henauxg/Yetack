@@ -29,6 +29,7 @@ const AGENTS_FILE: &str = "agents.json";
 const SETTINGS_FILE: &str = "settings.json";
 const CLOSED_SESSIONS_FILE: &str = "closed-sessions.json";
 const TASKS_FILE: &str = "tasks.json";
+const MODEL_SERVERS_FILE: &str = "model-servers.json";
 const SPEND_FILE: &str = "account-spend.json";
 const NO_HOOKS_SETTINGS_FILE: &str = "no-hooks-settings.json";
 const EVENTS_FOLDER: &str = "events";
@@ -173,6 +174,11 @@ impl StateDir {
     /// The scheduled tasks.
     pub(crate) fn tasks_file(&self) -> PathBuf {
         self.root.join(TASKS_FILE)
+    }
+
+    /// The model servers that run, for the next daemon.
+    pub(crate) fn model_servers_file(&self) -> PathBuf {
+        self.root.join(MODEL_SERVERS_FILE)
     }
 
     /// What each profile's agents spent, since its count started.

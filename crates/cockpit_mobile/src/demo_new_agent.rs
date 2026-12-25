@@ -392,5 +392,6 @@ fn new_summary(
         starting_since: None,
         next_scheduled_at: None,
         task: None,
+        model_wait: None,
     }
 }

@@ -30,6 +30,7 @@ mod git;
 mod harness;
 mod ids;
 mod machine_load;
+mod model_server;
 mod move_progress;
 mod position;
 mod profile;
@@ -87,6 +88,11 @@ pub use machine_load::{
     AgentHistory, AgentLoad, CommandLoad, Cores, HarnessLoad, LoadAverage, LoadHistory,
     MachineLoad, ResourceUse, ServerLoad, ServerPoint,
 };
+pub use model_server::{
+    DEFAULT_IDLE_MINUTES, MAX_IDLE_MINUTES, MAX_MODEL_SERVER_NAME_CHARS, ModelFailure, ModelServer,
+    ModelServerChoice, ModelServerId, ModelServerLogin, ModelServerSettings, ModelServerState,
+    ModelServerStatus, ModelWait, ReadyAddress, ReadyAddressError, StartedBy,
+};
 pub use move_progress::{ByteCount, MoveProgress, MoveStep};
 pub use position::{Placed, Position, list_order, move_agent, place_on_top};
 pub use profile::{
@@ -101,11 +107,12 @@ pub use request::{
     DEFAULT_TITLE_MAX_CHARS, FindFilesParams, FoldersListParams, HistoryParams, IgnoredSearch,
     ListDirParams, LocateFilesParams, MAX_LOCATED_FILES, MAX_SCHEDULE_AHEAD, MAX_SCHEDULED_PROMPTS,
     MAX_TITLE_CHARS, MarkParams, McpCallbackParams, McpRemoveParams, McpServerParams,
-    McpToggleAction, McpToggleParams, MemoryCopy, Method, MoveParams, PathOrigin, PlaceParams,
-    ProfileAddParams, ProfileChangeParams, ProfileParams, Prompt, PromptDelivery, PromptParams,
-    QueuedPromptParams, ReadFileParams, RenameParams, Request, ScheduleParams,
-    ScheduledPromptParams, SessionResumeParams, SetEffortParams, SetModeParams, SetModelParams,
-    SetOptionParams, StartParams, StopProcessParams, StopTaskParams, default_title,
+    McpToggleAction, McpToggleParams, MemoryCopy, Method, ModelServerChangeParams,
+    ModelServerParams, MoveParams, PathOrigin, PlaceParams, ProfileAddParams, ProfileChangeParams,
+    ProfileParams, Prompt, PromptDelivery, PromptParams, QueuedPromptParams, ReadFileParams,
+    RenameParams, Request, ScheduleParams, ScheduledPromptParams, SessionResumeParams,
+    SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, StartParams,
+    StopProcessParams, StopTaskParams, default_title,
 };
 pub use response::{
     ClaudeDefaults, CommandChanges, Completeness, DirEntry, DirListing, EntryKind, EntryLink,

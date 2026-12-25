@@ -19,13 +19,13 @@ use cockpit_protocol::{
     AgentParams, AgentStatus, AgentSummary, Answer, AnswerParams, AnswerState, Approval,
     ApprovalAnswer, ApprovalDecision, Base64, Catchup, CredentialSource, Decline, Effort,
     ErrorBody, ErrorCode, Event, ExportStartParams, ForkSupport, HarnessKind, HarnessVersion,
-    HistoryParams, Image, ImageMediaType, ItemBody, ItemId, MemoryCopy, PastSession, PendingId,
-    PermissionMode, PlaceParams, ProfileAddParams, ProfileChangeParams, ProfileId, Prompt,
-    PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, RenameParams,
-    Request, ResponseBody, SessionCursor, SessionId, SessionResumeParams, SessionsOlderParams,
-    SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn, StartParams,
-    StopTaskParams, SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, TranscriptItem,
-    TransferAction, TurnEnd, TurnOutcome, WaitingState,
+    HistoryParams, Image, ImageMediaType, ItemBody, ItemId, MemoryCopy, ModelServerLogin,
+    PastSession, PendingId, PermissionMode, PlaceParams, ProfileAddParams, ProfileChangeParams,
+    ProfileId, Prompt, PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams,
+    RenameParams, Request, ResponseBody, SessionCursor, SessionId, SessionResumeParams,
+    SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, SignIn,
+    StartParams, StopTaskParams, SubagentStatus, TaskStatus, ToolCall, ToolCallStatus,
+    TranscriptItem, TransferAction, TurnEnd, TurnOutcome, WaitingState,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -1382,6 +1382,8 @@ async fn a_profile_with_a_program_is_added_and_changed() {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Acp,
             program,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         })
     };
     let refused = daemon.ask(add(None)).await;
@@ -1394,6 +1396,8 @@ async fn a_profile_with_a_program_is_added_and_changed() {
         name: None,
         credentials: None,
         program: Some(program("--old")),
+        model_server: None,
+        model_server_login: None,
     });
     let Ok(ResponseBody::Profile(changed)) = daemon.ask(change).await else {
         panic!("expected the profile");
@@ -1603,6 +1607,8 @@ async fn a_profile_with_another_program_lists_anew() {
         name: None,
         credentials: None,
         program: Some(program("")),
+        model_server: None,
+        model_server_login: None,
     });
     daemon.ask(change).await.unwrap();
     let older = daemon.past(sessions.first()).await;
@@ -1743,6 +1749,8 @@ async fn a_program_that_starts_again_says_anew_whether_it_forks() {
         name: None,
         credentials: None,
         program: Some(program("--past --fork")),
+        model_server: None,
+        model_server_login: None,
     });
     daemon.ask(change).await.unwrap();
     assert_eq!(
@@ -1789,6 +1797,8 @@ async fn an_agent_forks_only_in_its_place_and_does_not_move() {
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::Acp,
         program: Some(program("--past --fork")),
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     });
     let Ok(ResponseBody::Profile(other)) = daemon.ask(other).await else {
         panic!("expected the profile to be added");

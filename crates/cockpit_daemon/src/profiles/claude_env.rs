@@ -1,11 +1,12 @@
 use std::env;
 use std::path::PathBuf;
 
-use cockpit_protocol::{CredentialSource, EnvironmentCredentials, Profile};
+use cockpit_protocol::{CredentialSource, EnvironmentCredentials, ModelServerLogin, Profile};
 use tokio::process::Command;
 
 use crate::daemon_config::CLAUDE_CONFIG_DIR_ENV;
 use crate::profiles::ROUTE_ENV;
+use crate::profiles::route::{placeholder_variable, settings_file};
 
 /// A login token that would take the place of any folder's login.
 pub(crate) const OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
@@ -41,13 +42,33 @@ pub(crate) struct ClaudeEnv {
     /// own.
     pub(crate) config_dir: Option<PathBuf>,
     pub(crate) credentials: FromEnvironment,
+    pub(crate) login: LoginSent,
 }
+
+/// What `claude` sends to sign in, when nothing in its environment says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LoginSent {
+    /// The login of the profile's folder.
+    Folder,
+    /// A made-up token, unless this `settings.json` gives a credential of its own.
+    Placeholder { settings: PathBuf },
+}
+
+/// What a model server gets in the place of a login. It is no secret.
+const PLACEHOLDER_TOKEN: &str = "local";
 
 impl ClaudeEnv {
     pub(crate) fn new(profile: &Profile) -> Self {
         Self {
             config_dir: (!profile.id.is_default()).then(|| profile.folder.clone()),
-            credentials: profile.credentials.into(),
+            credentials: credentials_of(profile),
+            login: if keeps_login(profile) {
+                LoginSent::Placeholder {
+                    settings: settings_file(&profile.folder),
+                }
+            } else {
+                LoginSent::Folder
+            },
         }
     }
 
@@ -57,11 +78,12 @@ impl ClaudeEnv {
         Self {
             config_dir: None,
             credentials: FromEnvironment::Remove,
+            login: LoginSent::Folder,
         }
     }
 
     /// Sets the variables of a `claude` command. The command's other variables come from the
-    /// daemon's environment.
+    /// daemon's environment. Reads the profile's settings for a model server: it blocks.
     pub(crate) fn apply(&self, command: &mut Command) {
         command.env_remove(OAUTH_TOKEN_ENV);
         if self.credentials == FromEnvironment::Remove {
@@ -69,9 +91,29 @@ impl ClaudeEnv {
                 command.env_remove(name);
             }
         }
+        if let LoginSent::Placeholder { settings } = &self.login
+            && let Some(name) = placeholder_variable(settings)
+        {
+            command.env(name, PLACEHOLDER_TOKEN);
+        }
         if let Some(folder) = &self.config_dir {
             command.env(CLAUDE_CONFIG_DIR_ENV, folder);
         }
+    }
+}
+
+/// Whether the login of the profile's folder stays off the model server.
+pub(crate) fn keeps_login(profile: &Profile) -> bool {
+    profile.model_server.is_some() && profile.model_server_login == ModelServerLogin::Placeholder
+}
+
+/// Whether the profile's program gets the keys of the daemon's environment. They are a provider's,
+/// so a model server gets none.
+pub(crate) fn credentials_of(profile: &Profile) -> FromEnvironment {
+    if keeps_login(profile) {
+        FromEnvironment::Remove
+    } else {
+        profile.credentials.into()
     }
 }
 
@@ -92,7 +134,7 @@ pub(crate) fn environment_credentials() -> EnvironmentCredentials {
 mod tests {
     use std::path::Path;
 
-    use cockpit_protocol::{HarnessKind, ProfileId};
+    use cockpit_protocol::{HarnessKind, ModelServerId, ProfileId};
 
     use super::*;
 
@@ -104,6 +146,8 @@ mod tests {
             credentials,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 
@@ -174,5 +218,119 @@ mod tests {
             env.config_dir.as_deref(),
             Some(Path::new("/home/sam/.claude-work"))
         );
+    }
+
+    /// The credentials a `claude` gets in a profile with a model server, whose `settings.json`
+    /// holds `settings`.
+    fn made_up(
+        settings: &str,
+        credentials: CredentialSource,
+        login: ModelServerLogin,
+    ) -> Vec<(String, String)> {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("settings.json"), settings).unwrap();
+        let env = ClaudeEnv::new(&Profile {
+            folder: folder.path().to_owned(),
+            model_server: Some(ModelServerId::new(1)),
+            model_server_login: login,
+            ..profile(2, credentials)
+        });
+        changes(&env)
+            .into_iter()
+            .filter(|(name, _)| {
+                let mut names = ENVIRONMENT_CREDENTIALS_ENV.iter().chain(&[OAUTH_TOKEN_ENV]);
+                names.any(|known| known == name)
+            })
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect()
+    }
+
+    fn token(
+        settings: &str,
+        credentials: CredentialSource,
+        login: ModelServerLogin,
+    ) -> Option<String> {
+        let mut sent = made_up(settings, credentials, login).into_iter();
+        sent.next().map(|(name, value)| {
+            assert_eq!(name, AUTH_TOKEN_ENV);
+            value
+        })
+    }
+
+    /// Claude Code would send the login of the folder to the server.
+    #[test]
+    fn a_model_server_gets_a_made_up_token() {
+        use CredentialSource::{Environment, SignIn};
+        use ModelServerLogin::{Own, Placeholder};
+
+        let plain = r#"{"env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:8080"}}"#;
+        let made_up = Some("local".to_owned());
+
+        assert_eq!(token(plain, SignIn, Placeholder), made_up);
+        assert_eq!(token("not json", SignIn, Placeholder), made_up);
+        assert_eq!(token(plain, Environment, Placeholder), made_up);
+        assert_eq!(token(plain, SignIn, Own), None);
+    }
+
+    /// Claude Code sends both an API key and a token when it has both.
+    #[test]
+    fn a_credential_of_the_profiles_settings_stands_alone() {
+        for settings in [
+            r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "abc"}}"#,
+            r#"{"env": {"ANTHROPIC_API_KEY": "abc"}}"#,
+            r#"{"apiKeyHelper": "print-key"}"#,
+        ] {
+            let token = token(
+                settings,
+                CredentialSource::SignIn,
+                ModelServerLogin::Placeholder,
+            );
+            assert_eq!(token, None, "{settings}");
+        }
+    }
+
+    /// The settings' variables replace those of the environment.
+    #[test]
+    fn a_blank_token_of_the_profiles_settings_does_not_replace_the_made_up_one() {
+        let blank = r#"{"env": {"ANTHROPIC_AUTH_TOKEN": ""}}"#;
+
+        let sent = made_up(
+            blank,
+            CredentialSource::SignIn,
+            ModelServerLogin::Placeholder,
+        );
+
+        assert_eq!(sent, [(API_KEY_ENV.to_owned(), "local".to_owned())]);
+    }
+
+    #[test]
+    fn two_blank_credentials_of_the_settings_leave_a_third_for_the_made_up_one() {
+        let blank = r#"{"env": {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_API_KEY": ""}}"#;
+
+        let sent = made_up(
+            blank,
+            CredentialSource::SignIn,
+            ModelServerLogin::Placeholder,
+        );
+
+        assert_eq!(sent, [(OAUTH_TOKEN_ENV.to_owned(), "local".to_owned())]);
+    }
+
+    /// Claude Code takes a blank one as none, and would send the login.
+    #[test]
+    fn a_blank_credential_of_the_profiles_settings_counts_as_none() {
+        for settings in [
+            r#"{"env": {"ANTHROPIC_API_KEY": ""}}"#,
+            r#"{"env": {"ANTHROPIC_API_KEY": " "}}"#,
+            r#"{"env": {"ANTHROPIC_API_KEY": null}}"#,
+            r#"{"apiKeyHelper": ""}"#,
+        ] {
+            let token = token(
+                settings,
+                CredentialSource::SignIn,
+                ModelServerLogin::Placeholder,
+            );
+            assert_eq!(token.as_deref(), Some("local"), "{settings}");
+        }
     }
 }

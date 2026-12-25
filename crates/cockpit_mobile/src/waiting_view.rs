@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use cockpit_app::state::product::Product;
 use cockpit_app::state::sending::{SendingId, SendingPlace};
 use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
-use cockpit_app::state::{AppState, send_later};
+use cockpit_app::state::{AppState, model_servers, send_later};
 use cockpit_protocol::{AgentId, PromptId, ScheduledPromptId, WaitingState};
 
 use crate::left_keys::keep_left;
@@ -59,8 +59,9 @@ pub fn rows(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<WaitingRow
     };
     let hold = entry.message_hold();
     let program = Product::of_summary(state, &entry.summary);
+    let queued_for = model_servers::queued_for(state, entry);
     let waiting = entry.waiting_prompts().iter().map(|prompt| {
-        let words = WaitingWords::of(program, prompt.state, hold.as_ref());
+        let words = WaitingWords::of(program, prompt.state, hold.as_ref(), queued_for);
         let held_by = HeldBy::of(prompt.state, hold.as_ref());
         let queued = prompt.state == WaitingState::Queued;
         let pending = send_later::Pending::Queued {
@@ -77,7 +78,7 @@ pub fn rows(state: &AppState, agent: AgentId, now: SystemTime) -> Vec<WaitingRow
             ),
             text: prompt.text.clone(),
             images: waiting_messages::images_count(prompt.image_count),
-            send_now: waiting_messages::can_send_now(entry.summary.harness, prompt)
+            send_now: waiting_messages::can_send_now(entry.summary.harness, prompt, queued_for)
                 .then_some(waiting_messages::SEND_NOW),
             edits: false,
             cancels: queued,

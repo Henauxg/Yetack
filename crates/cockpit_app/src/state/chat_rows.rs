@@ -307,7 +307,7 @@ pub fn chat_units<'item>(state: &AppState, entry: &'item AgentEntry) -> ChatUnit
     let items: Vec<&TranscriptItem> = entry.transcript.items().collect();
     let loaded: BTreeSet<ItemId> = items.iter().map(|item| item.id).collect();
     let awaiting = awaiting_approval(&items);
-    let sign_in_notice = profiles::sign_in_turn(entry).and_then(|turn| turn.notice);
+    let sign_in_notice = profiles::sign_in_turn(state, entry).and_then(|turn| turn.notice);
     let TopItems {
         items: top,
         allowed,

@@ -5,8 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cockpit_app::state::sending::{self, SendingPrompt};
-use cockpit_app::state::waiting_messages::{self, HeldBy, WaitingWords};
-use cockpit_app::state::{MessageHold, RevealPlace, actions, chat_images, send_later};
+use cockpit_app::state::waiting_messages::{self, HeldBy, QueuedFor, WaitingWords};
+use cockpit_app::state::{
+    MessageHold, RevealPlace, actions, chat_images, model_servers, send_later,
+};
 use cockpit_app::{format, render};
 use cockpit_protocol::{AgentId, Image, PromptId, ScheduledPrompt, WaitingPrompt, WaitingState};
 use dioxus::prelude::*;
@@ -111,7 +113,15 @@ fn WaitingRow(
         send_later::Pending::Queued { agent, prompt: id },
     );
     let program = cockpit.product(agent);
-    let WaitingWords { label, title } = WaitingWords::of(program, prompt.state, hold.as_ref());
+    let queued_for = {
+        let state = cockpit.state.read();
+        let entry = state.agents.get(&agent);
+        entry.map_or(QueuedFor::TurnEnd, |entry| {
+            model_servers::queued_for(&state, entry)
+        })
+    };
+    let WaitingWords { label, title } =
+        WaitingWords::of(program, prompt.state, hold.as_ref(), queued_for);
     let held_by = HeldBy::of(prompt.state, hold.as_ref());
     let class = match (prompt.state, &held_by) {
         (WaitingState::Sent, Some(_)) => "waiting-row sent blocked",
@@ -160,7 +170,7 @@ fn WaitingRow(
                 },
                 _ => rsx! {},
             }
-            if waiting_messages::can_send_now(program.harness(), &prompt) {
+            if waiting_messages::can_send_now(program.harness(), &prompt, queued_for) {
                 button {
                     class: "icon-button tiny",
                     aria_label: waiting_messages::SEND_NOW,

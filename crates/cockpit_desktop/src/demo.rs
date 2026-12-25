@@ -59,14 +59,15 @@ use cockpit_protocol::{
     Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
     FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad,
     HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry,
-    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, NOT_SERVING_HINT, Notes, OlderItems,
-    OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
-    ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
-    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
-    SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
-    SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
-    TerminalInfo, TerminalOwner, TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp,
-    TranscriptItem, Upstream, UsageWindow, UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, ModelServerChoice, ModelServerLogin,
+    NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage,
+    Position, ProcessId, Profile, ProfileId, ProfileSpend, ProfileState, Prompt, PromptId,
+    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
+    ScheduledPrompt, ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint, SessionId,
+    ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile, SubagentStatus, TaskId,
+    TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner,
+    TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
+    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -1529,6 +1530,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     local::this_mut(&mut state).daemon_id = Some(demo_daemon("laptop"));
     local::this_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
     local::this_mut(&mut state).harnesses = sample::harnesses();
+    local::this_mut(&mut state).model_servers = sample::model_servers::servers();
     let agents = sample::agents(now)
         .into_iter()
         .chain(sample::codex_agents(now))
@@ -2137,6 +2139,7 @@ pub fn latency(request: &Request) -> Duration {
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     relocation::apply(state, machine, request);
     tasks::apply(state, machine, request);
+    sample::model_servers::apply(state, machine, request);
     harnesses::apply(state, machine, request);
     apply_map_request(state, request);
     agent_changes::apply(state, request);
@@ -2358,6 +2361,9 @@ pub fn answer_from(
         return answer;
     }
     if let Some(answer) = tasks::answer(state, machine, request) {
+        return answer;
+    }
+    if let Some(answer) = sample::model_servers::answer(state, machine, request) {
         return answer;
     }
     if let Some(answer) = harnesses::answer(state, machine, request) {
@@ -3361,6 +3367,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(WORK_PROFILE),
@@ -3369,6 +3377,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(LAB_PROFILE),
@@ -3377,6 +3387,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::Environment,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(CLIENT_PROFILE),
@@ -3385,6 +3397,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(CONSOLE_PROFILE),
@@ -3393,6 +3407,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(CODEX_PROFILE),
@@ -3401,6 +3417,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Codex,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
     ]
@@ -3526,6 +3544,8 @@ fn profile_answer(
                 credentials: params.credentials,
                 harness: params.harness,
                 program: params.program.clone(),
+                model_server: params.model_server,
+                model_server_login: params.model_server_login,
             };
             Ok(ResponseBody::Profile(profile_state(
                 state, machine, profile,
@@ -3550,6 +3570,14 @@ fn profile_answer(
             }
             if params.program.is_some() {
                 profile.program.clone_from(&params.program);
+            }
+            match params.model_server {
+                Some(ModelServerChoice::Server(server)) => profile.model_server = Some(server),
+                Some(ModelServerChoice::None) => profile.model_server = None,
+                None => {}
+            }
+            if let Some(login) = params.model_server_login {
+                profile.model_server_login = login;
             }
             Ok(ResponseBody::Profile(profile_state(
                 state, machine, profile,
@@ -3986,9 +4014,7 @@ mod tests {
             .pages
             .open(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: local::THIS,
-                expanded: None,
-                machine_menu: false,
-                login: None,
+                ..ProfilesView::default()
             })));
         profile_copy::open(&mut state);
 
@@ -4341,7 +4367,7 @@ pub struct ParseError {
         );
         let sign_in = state.agents.get(&AgentId::new(SIGN_IN_AGENT)).unwrap();
         assert_eq!(sign_in.summary.sign_in_wait, SignInWait::Waiting);
-        assert!(cockpit_app::state::profiles::sign_in_turn(sign_in).is_some());
+        assert!(cockpit_app::state::profiles::sign_in_turn(&state, sign_in).is_some());
     }
 
     #[test]

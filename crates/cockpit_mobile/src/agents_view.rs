@@ -204,7 +204,7 @@ impl ContextShare {
 /// What the time of a row counts, from the daemon's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowTime {
-    /// How long the agent's program has been starting.
+    /// How long the agent's program or its model has been starting.
     Starting(Timestamp),
     /// How long the running turn has run.
     Turn(Timestamp),
@@ -217,7 +217,7 @@ pub enum RowTime {
 impl RowTime {
     /// `None` from a daemon that does not send the times.
     fn of(summary: &AgentSummary) -> Option<Self> {
-        if let Some(since) = summary.starting_since {
+        if let Some(since) = agent_activity::starting_since(summary) {
             return Some(Self::Starting(since));
         }
         match summary.status {

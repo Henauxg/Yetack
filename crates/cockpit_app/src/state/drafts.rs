@@ -12,6 +12,7 @@ use cockpit_protocol::{AgentId, AskedQuestion, FreeText, Image, PendingId, Quest
 use super::find::Finds;
 use super::folder_field::FieldOwner;
 use super::list_search::ListSearch;
+use super::model_servers::AddServerDraft;
 use super::pages::TaskTab;
 use super::prompt_box::PromptDraft;
 use super::quotes::{Quote, QuoteEditor};
@@ -232,6 +233,7 @@ pub struct Drafts {
     pub title: String,
     pub new_agent: NewAgentDraft,
     pub add_profile: AddProfileDraft,
+    pub add_server: AddServerDraft,
     pub switcher: SwitcherDraft,
     pub open_file: OpenFileDraft,
     pub file_list: FileListDraft,

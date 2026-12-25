@@ -63,6 +63,7 @@ pub mod mcp_sign_in_page;
 pub mod menu_keys;
 pub mod message_origin;
 pub mod model_menu;
+pub mod model_servers;
 pub mod move_page;
 pub mod move_progress;
 pub mod new_agent_form;

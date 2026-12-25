@@ -438,17 +438,20 @@ fn checked(
 }
 
 /// The profile's environment as for its folder's login: the status tells of the folder's login
-/// even for a profile whose agents take the daemon's key.
+/// even for a profile whose agents take the daemon's key, or a model server's token.
 fn signed_in_env(profile: &Profile) -> ClaudeEnv {
     ClaudeEnv::new(&Profile {
         credentials: CredentialSource::SignIn,
+        model_server: None,
         ..profile.clone()
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::HarnessKind;
+    use cockpit_protocol::{HarnessKind, ModelServerId, ModelServerLogin};
+
+    use crate::profiles::claude_env::LoginSent;
 
     use super::*;
 
@@ -462,6 +465,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 
@@ -495,6 +500,20 @@ mod tests {
         assert_eq!(keychain.failed_on(SignIn::SignedIn), SignIn::Unknown);
         assert_eq!(file.failed_on(SignIn::NotSignedIn), SignIn::NotSignedIn);
         assert_eq!(keychain.failed_on(SignIn::Unknown), SignIn::Unknown);
+    }
+
+    /// The made-up token would read as a login.
+    #[test]
+    fn a_profile_with_a_model_server_is_asked_about_its_own_login() {
+        let profile = Profile {
+            model_server: Some(ModelServerId::new(1)),
+            ..work(PathBuf::from("/home/sam/.claude-work"))
+        };
+
+        let env = signed_in_env(&profile);
+
+        assert_eq!(env.login, LoginSent::Folder);
+        assert_eq!(env.credentials, FromEnvironment::Remove);
     }
 
     /// Claude Code's answer wins over the credentials file, and a key, which the daemon cannot

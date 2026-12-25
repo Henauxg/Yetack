@@ -194,6 +194,15 @@ Profiles were called accounts: the daemon's own files and the app's `prefs.json`
 `settings.json` and the event logs may hold `bool`s in place of `credentials`, and these still read.
 With each profile goes its spend: what its agents of this daemon spent, at API prices, since the count started (see [Profiles](#profiles-1) under the daemon). An older daemon sends none.
 
+### Model servers
+
+A model server is a program that serves a model to the agents of a profile, such as llama.cpp. The daemon starts it when a message needs it, and stops it when no agent uses it.
+Its settings are a name, a start command, a ready address, an optional stop command, and the minutes without use after which it stops (none: it never stops by itself).
+A profile picks one server or none, whatever its harness, and several profiles can share one.
+The program itself still finds the model by its own settings: the daemon changes no address there.
+The ready address is `http://` only. The daemon only asks it whether the model is ready, and sends no message and no key there. The apps warn when it is on another computer.
+Two servers cannot have the same host and port, since a stop of one would end the other.
+
 ### Scheduled tasks
 
 A task is a prompt that a machine's daemon runs on a schedule, so it runs with the app closed. Its id is the daemon's, and never comes back.
@@ -277,6 +286,13 @@ The scheduled tasks have five requests (see [Scheduled tasks](#scheduled-tasks-1
 
 Each change sends `TasksChanged` with every task to every client, so a second app follows. Tasks are few, so the whole list travels, as the profiles do. It goes unnumbered and unlogged, as a move's progress does: the app asks `tasks.list` at each connection, so a replay needs no task, and the event log does not grow with every prompt at every run. The snapshot leaves them out too. `tasks.list` also tells an older daemon by its ``unknown method``. A change that finds a client's queue full is lost for that client, and the next change brings the whole list again. The requests and the message came after protocol 20, which they leave as it is. An older app skips the message as one it cannot decode.
 A task names agents by their ids (the existing agent its runs go to, the agent of the last run), so the app gives them its own ids, as for any agent id.
+
+The model servers have six requests (see [Model servers](#model-servers-1) under the daemon):
+- `model_servers.list` answers `ModelServers`: each server with its state (stopped, starting, running, stopping, or failed with its reason and the last lines of its output).
+- `model_servers.add` and `model_servers.change` answer `ModelServer`. A server that the daemon runs keeps its commands and its address: the user stops it first. Its stop command can change once a stop failed.
+- `model_servers.remove`, `model_servers.start` and `model_servers.stop` answer `Done`. A server that a profile picks cannot be removed.
+
+Each change sends `ModelServersChanged` with every server to every client, as `TasksChanged` does for the tasks. The app asks `model_servers.list` at each connection, so an older daemon, which answers ``unknown method``, gets no pick in the app.
 
 A card sends its answer once. The daemon takes a repeat of an item's answer as done, and refuses a different one, since Claude Code has the first.
 
@@ -393,6 +409,7 @@ A client that answers pings and goes silent for 90 seconds is disconnected too (
   - `CLAUDE_CODE_OAUTH_TOKEN` is always removed: it would take the place of any folder's login.
   - `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed, unless the profile takes its credentials from the environment. Claude Code prefers either one to the folder's login, so one of them in the daemon's environment would otherwise run every profile.
   - The route switches (listed in `profiles/route.rs`: `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, `ANTHROPIC_BASE_URL`, the providers' own addresses and keys) are removed on the same rule: they would send every profile's agents to that provider. A profile picks a provider in its folder's `settings.json` instead. The providers' credentials, such as `AWS_PROFILE`, stay: Claude Code ignores them without a switch, and the agents' commands may need them.
+  - A profile with a model server gets a made-up `ANTHROPIC_AUTH_TOKEN`. Claude Code sends the login of its folder to whatever server `ANTHROPIC_BASE_URL` names, so a model server would otherwise get the user's Claude login. The profile's `settings.json` wins when it gives a token, a key or an `apiKeyHelper`: the daemon then sets nothing. A process keeps the environment it started with, so the profile's agents restart, once each one rests, when this choice changes. No message goes to a process with the old login, not even into its turn: each waits in the daemon for the new process. An agent cannot restart while Claude Code updates, while a background task runs, while `claude` does not run, or when it may hold a scheduled job. Its chat then says what the message waits for, and the daemon tries again. A turn that already runs keeps the old login to its end, and so does one that Claude Code starts by itself before the restart. The user can also have the login sent, for a proxy that passes the messages on to Anthropic.
 
   The daemon never reads or logs these values. For `profiles.list`, it only checks whether the key, the token and the route switches are set, and it never keeps a custom server's address.
   `claude mcp remove` gets the same environment.
@@ -588,7 +605,7 @@ A daemon older than this record writes nothing, so the file may be empty, or nam
 A stopping daemon removes its socket before it empties the file and lets the lock go, and emptying the file can wait seconds for the disk to write the record. So a daemon that no longer answers may still hold the lock, and a daemon started then refuses to start.
 
 On Unix, the app uses it to stop this computer's background service for an update (see "Updating a machine's daemon" under [Desktop app](#desktop-app-cockpit_desktop)).
-The stop checks the recorded pid and start time (a record without a start time never passes). It sends SIGTERM through a pidfd, so a process that takes the pid after the check gets no signal, then waits up to 10 seconds for the process to end.
+The stop checks the recorded pid and start time (a record without a start time never passes). It sends SIGTERM through a pidfd, so a process that takes the pid after the check gets no signal, then waits up to 30 seconds for the process to end, as systemd does: the daemon may stop its model servers for 20.
 It does not wait for the lock to be free: a systemd unit with `RestartSec=0` may start the old daemon again at once.
 `serve` leaves its agents marked as running on SIGTERM, so the next daemon resumes them.
 Reading the holder takes a free lock for a moment, so a daemon that starts then refuses to start. On Windows, the lock keeps other processes from reading the file.
@@ -688,6 +705,26 @@ The daemon counts what each profile's agents spent, at API prices (module `hub::
 The count covers only this daemon's agents: another machine's daemon keeps its own, and a `claude` the user runs in a terminal counts nowhere.
 `account-spend.json` keeps each profile's count and the time it started: the first time the daemon counted or listed the profile, or its last `profiles.reset_spend`, which starts it again from zero. It is written at each change without waiting for the disk, so a crash of the machine may lose the last turns. A file that does not read starts every count again.
 `profiles.list`, `profiles.add` and `profiles.change` answer each profile with its count. Each change sends `ProfileSpendChanged`, an event of the daemon's log, which a restart does not read back: the file holds the counts. Removing a profile forgets its count.
+
+### Model servers
+
+`model_server` runs the servers, and `hub/model_servers.rs` decides when. `settings.json` keeps their settings beside the profiles.
+
+**Before a turn.** The daemon asks the ready address before each turn of an agent whose profile picks a server, since a server can end by itself. A 200 starts the turn. Meanwhile the message waits in the agent's queue, as one sent during a turn does.
+
+- When nothing answers, the daemon runs the start command and asks the address again until it answers 200, for 3 minutes at most.
+- When something answers that it is not ready, someone else started a server there: the daemon waits for it, and never stops it.
+- A start command may end once the server runs, or stay with it. Its exit code and the address decide, never the end of its output, which a server in the background can hold open.
+- A failed start keeps the messages in the queue, and gives the reason and the command's last lines. They go once the user tries again, sends another message, or picks another server or none for the profile.
+- Opening an agent starts no server. After a restart of the daemon, an agent whose turn was cut off waits for the model before its program starts, since it goes on with that turn by itself. If the model fails, the turn stays stopped.
+
+**Without use.** A server is in use while one of its agents is in a turn, has a subagent or background work, or has a message that waits for the model. A turn that waits for the user's answer counts. Once no agent used it for its time, the daemon stops it.
+
+**The stop.** The daemon runs the stop command, then ends what is left of the start command: its process group on Unix, its job on Windows. A server never shares an agent's group or job, so an agent's end leaves it running. The daemon then checks that the address went quiet, and says so when it still answers.
+
+- The daemon stops only the servers it started. A client can ask for one to stop at any time.
+- As the daemon ends, it stops them all at once, for 20 seconds at most, or as long as the app waits for its own daemon.
+- `model-servers.json` lists those that run or still load, for the next daemon. On Linux a server outlives a daemon that was killed: the next one takes over those that still answer, and leaves out what an earlier boot of the machine started. On Windows a server ends with its daemon, and macOS does not say which boot started one: what answers there is the user's. A server on another computer runs on whatever happens to this one, so the next daemon takes it over on every system.
 
 ### Subagents for the agent map
 
@@ -1104,6 +1141,10 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
   - The profile's card, "Add a profile" and the chat's sign-in card start it with `profiles.sign_in`, and show the page and the code that the daemon answers. On the desktop, a link shows the command that does the same in a terminal.
   - The daemon tells every client that the sign-in ended, with `ProfileSignInEnded`. The app then asks for the profiles' sign-ins again, or says why it failed.
   - The app opens the page only at an `https` address, since the address comes from the daemon.
+- **Model servers** (`state/model_servers.rs`, `ui/model_servers.rs`): the Profiles page lists the machine's servers under its profiles. A card shows a server's state, starts or stops it, and holds its settings.
+  - A profile's card and "Add a profile" have a switch, off for most profiles. Turned on, it opens the list of servers, which also adds one, and it goes back off when the list closes without a pick. What the switch does and its words are in the shared state, for the phone too. A Claude Code profile with a server has a checkbox that sends its Claude login there, off by default, with what each choice does. Such a profile shows no plan, no sign-in and no choice of the environment's key.
+  - While the model starts, the chat's last line says "Starting the model" with the time, and the sidebar counts that time.
+  - When it did not start, a card in the chat gives the reason and the command's last lines. "Try again" starts the server, "Edit the message" puts the waiting message back in the composer, and "Server settings" opens the server's card.
 - **Copying profiles** (`state/profile_copy.rs`, `ui/profile_copy.rs`): the Profiles page's "Copy to another machine" copies the shown machine's profiles to another machine whose daemon answers and knows profiles: their names, colors, order and whether they use the environment's key. Logins never travel: each new profile signs in on its own machine, with the command its card shows. A provider that a profile's `settings.json` picks stays behind too, and its row says so.
   - A profile the target has by name, whatever its case, stays as it is. A new one goes in a folder the target's daemon picks (`profiles.add` without a folder). A profile that takes the environment's key says so when the target's daemon answered that it has none.
   - The default profile comes unticked: ticked, it renames the target's default profile, whose login stays, and gives it its environment choice, which its row names when that changes the target's. When the target's default has the name of another profile here, the copy keeps it as it is.
@@ -1277,6 +1318,7 @@ The paths are in `crates/cockpit_mobile/src/`.
   - The page of an agent that starts takes the form's place. If the user left the form meanwhile, the agent only joins the list.
   - The first message takes images as a chat's does (`ui/attachments.rs`), and Start waits while the page reads them. They stay in memory: the form kept on disk has none.
   - A "/" word lists the commands and skills over the fields above it (`first_message`, `ui/slash_list.rs`). The agent has not started, so they are those of another agent, chosen as on the desktop (`state::field_palette`), and a note says so when that one runs in another folder.
+- The phone shows the start of an agent's model and the card of a failed one, with Try again and Edit the message. It lists, adds and changes no model server.
 - The move page (`relocate`, `ui/relocate.rs`) moves or forks a conversation to another folder, profile or machine. The form, its checks and its steps are the shared state's (`state::relocate`, `state::transfer`, `state::move_progress`), and its words are both apps' (`state::move_page`).
   - The agent menu's row "Working folder" opens a sheet (`ui/working_folder.rs`): Fork to and Move to, then the branch's name to copy, the uncommitted files and the branch on GitHub.
   - Each row of the page shows where the conversation is and where it goes. The machine and the profile open menus that slide up (`ui/relocate_sheets.rs`), and the folder its screen.
@@ -1358,6 +1400,8 @@ On a Windows computer:
 - A terminal runs a shell as the daemon's user, in the agent's folder: it can do what the agents' commands can. A client names the shell from the daemon's list, and the daemon runs no other program. Its output goes only to clients that passed the peer checks.
 - The Claude command runs a program of the user's choice on the server, for every agent. This gives a client no new power: a client that passes the peer checks can already run any command through an agent or a terminal. An agent's session cannot set it, so a command an agent runs cannot change it through the daemon. Only `settings.json`, in the state folder of mode 700, keeps it. A command an agent runs can still write that file, as any process of the user can, and the daemon reads it at its next start: Claude Code's sandbox is meant to stop that, as for the socket (see above).
 - The command of an ACP profile is the same: only a full session sets it, with the `profiles.` requests, and `settings.json` alone keeps it. It gives a client no new power either. Listing or checking the profiles never runs it: only starting an agent does, and listing the program's past sessions, which runs it in the home folder. A profile names the variables that get its folder, and holds no variable's value, so that no key is stored there.
+- The commands of a model server are the same as an ACP profile's: only a full session sets, starts or stops one, and `settings.json` alone keeps them. They run as the user, without a shell, with no input and in the home folder. Other users of the machine can read a command's arguments, so a key does not belong there. The daemon asks the ready address over plain HTTP, follows no redirect, and reads only the status.
+- A server on 127.0.0.1 answers every user of the machine. Yetack does not check who listens at a server's address: another user who takes the port first gets the messages, as with any program that calls a local model.
 - An ACP program is trusted as `claude` is, and what it writes is not. Its text, titles and paths may come from a file or a page it read. The daemon answers a permission request only by the kind of its options, never by their names or by the title of the call.
 - The Claude command's program runs before `claude`, outside Claude Code's sandbox. A wrapper that reads the agent's folder runs what the agent's commands wrote there, which the sandbox lets them write: with `nix develop -c claude`, an agent that edits `flake.nix` chooses what the next start runs. direnv runs a changed `.envrc` only once the user allows it again. [servers.md § How the daemon runs Claude Code](./servers.md) says so to the user.
 - An update of Claude Code runs `claude update`, a fixed command with nothing from the client in it, through the Claude command and in the home folder. Only a full session can ask for one, or for an agent's restart.

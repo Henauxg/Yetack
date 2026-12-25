@@ -7,8 +7,8 @@ use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval,
     BackgroundTaskId, BuildCommit, Capability, Catchup, ClaudeCommandLine, CostUsd,
     CredentialSource, DaemonId, EffortSource, HarnessInfo, HarnessKind, ItemBody, ItemId, Mark,
-    PendingId, PermissionMode, Position, Profile, ProfileId, ReleaseVersion, SessionUse,
-    SignInWait, Subagent, SubagentRun, SubagentStatus, Timestamp, TranscriptItem,
+    ModelServerLogin, PendingId, PermissionMode, Position, Profile, ProfileId, ReleaseVersion,
+    SessionUse, SignInWait, Subagent, SubagentRun, SubagentStatus, Timestamp, TranscriptItem,
 };
 use serde_json::Value;
 
@@ -52,6 +52,7 @@ pub fn summary(id: u32, status: AgentStatus) -> AgentSummary {
         starting_since: None,
         next_scheduled_at: None,
         task: None,
+        model_wait: None,
     }
 }
 
@@ -64,6 +65,8 @@ pub fn profile_of(harness: HarnessKind, id: u32, name: &str) -> Profile {
         credentials: CredentialSource::SignIn,
         harness,
         program: None,
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     }
 }
 

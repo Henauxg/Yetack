@@ -17,6 +17,7 @@ mod in_app_daemon;
 mod lock_holder;
 mod machine_load;
 mod mcp_remove;
+mod model_server;
 mod process;
 mod profiles;
 mod project_memory;

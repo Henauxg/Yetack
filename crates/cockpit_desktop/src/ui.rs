@@ -45,6 +45,7 @@ mod mcp;
 mod mcp_sign_in;
 mod menu;
 mod messages;
+mod model_servers;
 mod move_bar;
 mod new_agent_page;
 mod no_daemon;

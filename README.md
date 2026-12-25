@@ -67,6 +67,16 @@ Install the program, add a profile and pick it from the list. **Another program*
 The program keeps its own models, modes and settings, and shows them in the composer's menus.
 You can resume its past conversations and fork one in its folder, when the program has a way to.
 
+## A model on your own machine
+
+Yetack can start your local model server, such as llama.cpp, when an agent needs it, and stop it when no agent uses it.
+
+1. Open **Profiles** and click **Add a model server**. Give the command that starts it and the address that answers once the model is ready, such as `http://127.0.0.1:8080/health`.
+2. Pick the server in a profile. Yetack then starts it for the first message.
+3. Tell the program where the model is, in its own settings. For Claude Code, set `ANTHROPIC_BASE_URL` under `env` in the `settings.json` of the profile's folder.
+
+A Claude Code profile with a model server sends a made-up token there, so your Claude login stays on your machine.
+
 ## Add a server
 
 A server needs Linux on x86_64 or ARM, SSH access with a key, and Claude Code or Codex installed.

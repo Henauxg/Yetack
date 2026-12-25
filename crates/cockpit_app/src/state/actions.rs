@@ -45,9 +45,9 @@ use super::ui_state::{
 use super::utf16_offset::Utf16Offset;
 use super::{
     blocks_view, claude_defaults, composer, docks, export, file_edits, file_reread, file_tree,
-    folder_field, grouping, harnesses, list_search, machine_sources, open_file, past_sessions,
-    profiles, projects, quotes, reopen_files, send_later, sending, stop_session, terminals,
-    title_emoji,
+    folder_field, grouping, harnesses, list_search, machine_sources, model_servers, open_file,
+    past_sessions, profiles, projects, quotes, reopen_files, send_later, sending, stop_session,
+    terminals, title_emoji,
 };
 use crate::format::{self, EFFORT_CHOICES, MODEL_CHOICES};
 use crate::machine::MachineId;
@@ -3287,6 +3287,9 @@ pub fn close_warning(state: &AppState, entry: &AgentEntry, drafts: &Drafts) -> O
     match profiles::turn_status(&entry.summary) {
         AgentStatus::Working => losses.push("is working"),
         AgentStatus::NeedsYou => losses.push("waits for your answer"),
+        AgentStatus::Idle if model_servers::waits(&entry.summary) => {
+            losses.push("has a message that waits for its model");
+        }
         AgentStatus::Idle | AgentStatus::Exited => {}
     }
     if drafts
@@ -3948,9 +3951,9 @@ mod tests {
     use cockpit_protocol::{
         AgentDetails, AskedQuestion, Base64, ChangedFile, CommandKind, CommitHash,
         CredentialSource, Decline, EditTexts, ErrorBody, ErrorCode, FileEdit, FreeText,
-        HarnessInfo, HistoryPage, ImageMediaType, Method, NoticeKind, OlderItems, Position,
-        Profile, QuestionOption, Repository, Requirement, ResponseBody, SessionUse, Timestamp,
-        ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
+        HarnessInfo, HistoryPage, ImageMediaType, Method, ModelServerLogin, ModelWait, NoticeKind,
+        OlderItems, Position, Profile, QuestionOption, Repository, Requirement, ResponseBody,
+        SessionUse, Timestamp, ToolCall, ToolCallStatus, TranscriptItem, UserMessage,
     };
 
     use super::*;
@@ -4980,6 +4983,21 @@ mod tests {
         assert_eq!(sent_close(&confirmed), Some(AgentId::new(2)));
         assert_eq!(state.ui.dialog, None);
         assert_eq!(sidebar(&state), [3, 1]);
+    }
+
+    /// The daemon alone holds its text.
+    #[test]
+    fn an_agent_whose_message_waits_for_its_model_asks_first() {
+        let mut state = idle_ordered();
+        let agent = AgentId::new(2);
+        let since = Timestamp::from_unix_millis(1_000);
+        let summary = &mut state.agents.get_mut(&agent).unwrap().summary;
+        summary.model_wait = Some(ModelWait::Starting { since });
+
+        let sent = request_close(&mut state, &mut Drafts::default(), agent);
+
+        assert!(sent.is_empty());
+        assert_eq!(state.ui.dialog, Some(Dialog::CloseAgent(agent)));
     }
 
     #[test]
@@ -8439,6 +8457,8 @@ mod tests {
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             }];
             known.sign_ins.checked_at = Some(SystemTime::UNIX_EPOCH);
         }

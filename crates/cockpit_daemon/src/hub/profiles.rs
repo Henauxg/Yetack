@@ -6,8 +6,9 @@ use std::path::PathBuf;
 
 use cockpit_protocol::{
     AgentId, CONSOLE_LOGIN_FLAG, CredentialSource, EnvironmentCredentials, ErrorBody, ErrorCode,
-    Event, HarnessKind, Profile, ProfileAddParams, ProfileChangeParams, ProfileId,
-    ProfilePlanUsage, ProfileState, ResponseBody, SignIn, SignInWait,
+    Event, HarnessKind, ModelServerChoice, ModelServerId, ModelServerLogin, Profile,
+    ProfileAddParams, ProfileChangeParams, ProfileId, ProfilePlanUsage, ProfileState, ResponseBody,
+    SignIn, SignInWait,
 };
 
 use crate::daemon_config::HOME_ENV;
@@ -18,7 +19,8 @@ use crate::hub::state::{self, Hub};
 use crate::hub::{agents, errors};
 use crate::profiles::{
     API_KEY_ENV, AUTH_TOKEN_ENV, CheckedLogin, KnownLogin, ProfileList, Programs, ResolvedPrograms,
-    SignInShell, check_logins, environment_credentials, profile_state, sign_in_command,
+    SignInShell, check_logins, environment_credentials, keeps_login, profile_state,
+    sign_in_command,
 };
 use crate::sessions::ProfileFolder;
 use crate::store::{DaemonSettings, LogName};
@@ -348,7 +350,18 @@ impl Hub {
         }
     }
 
+    /// The server a profile picks exists.
+    fn check_server(&self, server: Option<ModelServerId>) -> Result<(), ErrorBody> {
+        match server {
+            Some(server) => self.settings.model_servers.get(server).map(|_| ()),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn profiles_add(&mut self, params: ProfileAddParams, reply: Reply) {
+        if let Err(error) = self.check_server(params.model_server) {
+            return agents::respond(reply, Err(error));
+        }
         let mut profiles = self.settings.profiles.clone();
         let home = std::env::var_os(HOME_ENV).map(PathBuf::from);
         let added = profiles.add(params, home.as_deref(), &self.config.claude_config_dir);
@@ -360,12 +373,35 @@ impl Hub {
     }
 
     pub(super) fn profiles_change(&mut self, params: ProfileChangeParams, reply: Reply) {
+        let picked = match params.model_server {
+            Some(ModelServerChoice::Server(server)) => Some(server),
+            Some(ModelServerChoice::None) | None => None,
+        };
+        if let Err(error) = self.check_server(picked) {
+            return agents::respond(reply, Err(error));
+        }
+        let id = params.profile;
+        let server = |hub: &Self| {
+            hub.profile(id)
+                .ok()
+                .and_then(|profile| profile.model_server)
+        };
+        let login_stays = |hub: &Self| hub.profile(id).is_ok_and(|profile| keeps_login(&profile));
+        let before = server(self);
+        let login_stayed = login_stays(self);
         let mut profiles = self.settings.profiles.clone();
         let changed = profiles.change(params, &self.config.claude_config_dir);
         let saved = changed.and_then(|profile| {
             self.save_profiles(profiles)?;
             Ok(profile)
         });
+        // First: a message that waited for the old server may go at once.
+        if login_stays(self) != login_stayed {
+            self.login_choice_changed(id);
+        }
+        if server(self) != before {
+            self.recheck_model_waits(id);
+        }
         self.answer_with_state(saved, reply);
     }
 
@@ -472,6 +508,15 @@ impl Hub {
                 id.get()
             );
         };
+        if let Some(server) = profile.model_server
+            && let Ok(server) = self.settings.model_servers.get(server)
+            && profile.model_server_login == ModelServerLogin::Placeholder
+        {
+            return format!(
+                "The model server {} refused the sign-in of the profile {}. If the server needs a key, set it in the settings of the profile's program, then send your message again.",
+                server.settings.name, profile.name
+            );
+        }
         let kind = self.known_logins.get(&id).and_then(KnownLogin::kind);
         let programs = ResolvedPrograms::resolve(&self.login_programs());
         let program = &programs.of(&profile).name;
@@ -742,6 +787,8 @@ mod tests {
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             },
             sign_in: SignIn::Unknown,
             sign_in_command: "claude auth login".to_owned(),
@@ -790,6 +837,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         let work = profiles
             .add(params, None, &hub.config.claude_config_dir)

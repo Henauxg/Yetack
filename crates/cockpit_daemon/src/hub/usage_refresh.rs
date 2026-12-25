@@ -22,6 +22,14 @@ impl Hub {
     /// login: its harness is not asked, since `claude` would make the folder.
     pub(super) fn profiles_refresh_usage(&self, profile: ProfileId, reply: Reply) {
         match self.profile(profile) {
+            // Its requests go to a server without a plan, which may not run.
+            Ok(found) if found.model_server.is_some() => respond(
+                reply,
+                Err(ErrorBody::new(
+                    ErrorCode::Unsupported,
+                    "a profile with a model server has no plan usage".to_owned(),
+                )),
+            ),
             Ok(found) if found.harness == cockpit_protocol::HarnessKind::Codex => {
                 self.refresh_codex_usage(&found, reply);
             }

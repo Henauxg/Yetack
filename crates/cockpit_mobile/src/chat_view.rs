@@ -320,7 +320,7 @@ pub fn view(
     let mut chat = Chat {
         entry,
         program: Product::of_summary(state, summary),
-        sign_in_end: profiles::sign_in_turn(entry).map(|turn| turn.turn_end),
+        sign_in_end: profiles::sign_in_turn(state, entry).map(|turn| turn.turn_end),
         awaiting: &units.awaiting,
         allowed: &units.allowed,
         leaving: &units.leaving,

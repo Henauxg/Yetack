@@ -11,7 +11,7 @@ use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
 
 use super::agent_menu::MenuButton;
-use super::cards::{ApprovalStepView, PlanCard, QuestionCard, SignInCard};
+use super::cards::{ApprovalStepView, ModelFailedCard, PlanCard, QuestionCard, SignInCard};
 use super::chat_scroll::{self, ChatScroll};
 use super::composer::Composer;
 use super::exited_bar::ExitedBarView;
@@ -122,6 +122,7 @@ pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
                 }
                 MessagesOnTheirWay { agent }
                 WorkingLine { line: work_line }
+                ModelFailedCard { agent }
                 QuoteLayer { agent, chat: chat_scroll::scroll_id(agent) }
             }
         }
@@ -165,7 +166,7 @@ fn use_cards_leave(phone: Phone, agent: AgentId) {
 fn WorkingLine(line: Option<WorkLine>) -> Element {
     let Clock(now) = use_context();
     let there_at_mount = use_hook(|| line.is_some());
-    let starts = |line: &WorkLine| matches!(line, WorkLine::Starting { .. });
+    let starts = |line: &WorkLine| line.is_start();
     let drawn = use_presence(line).filter(|shown| !shown.leaving || starts(&shown.value));
     let Some(shown) = drawn else {
         return rsx! {};

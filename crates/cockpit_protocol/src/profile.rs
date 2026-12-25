@@ -9,6 +9,7 @@ use strum::VariantArray;
 use crate::acp_program::AcpProgram;
 use crate::harness::HarnessKind;
 use crate::ids::ProfileId;
+use crate::model_server::{ModelServerId, ModelServerLogin};
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
 use crate::time::Timestamp;
 use crate::usage::CostUsd;
@@ -73,6 +74,12 @@ pub struct Profile {
     /// Set for an ACP profile alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<AcpProgram>,
+    /// The model server its agents' messages wait for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_server: Option<ModelServerId>,
+    /// For a Claude Code profile with a model server.
+    #[serde(default, skip_serializing_if = "ModelServerLogin::is_placeholder")]
+    pub model_server_login: ModelServerLogin,
 }
 
 /// What the profile's agents sign in to Claude with.

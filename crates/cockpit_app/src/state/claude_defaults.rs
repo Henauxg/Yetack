@@ -308,7 +308,7 @@ mod tests {
     use cockpit_client::RequestError;
     use cockpit_protocol::{
         AgentId, AgentStatus, Catchup, ClaudeRoute, CredentialSource, EnvironmentCredentials,
-        ErrorBody, ErrorCode, HarnessKind, Profile, ResponseBody, SignIn,
+        ErrorBody, ErrorCode, HarnessKind, ModelServerLogin, Profile, ResponseBody, SignIn,
     };
 
     use super::*;
@@ -617,6 +617,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }];
         let mut first = needed(&mut state);
         answer(
@@ -716,6 +718,8 @@ mod tests {
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             },
             sign_in,
             sign_in_command: String::new(),
