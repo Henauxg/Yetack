@@ -72,7 +72,8 @@ pub struct AgentLoad {
     /// The processes' resident memory, summed: a page that several of them share counts once
     /// for each.
     pub memory_bytes: u64,
-    /// `claude` and every process under it.
+    /// `claude` and every process under it. An npm `claude` and the `cmd.exe` that runs it count
+    /// as one.
     pub processes: u32,
     /// The processes under `claude` that use the most CPU, then memory, heaviest first.
     pub heaviest: Vec<CommandLoad>,

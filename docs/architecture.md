@@ -703,7 +703,7 @@ An agent's CPU includes the time of the children each process reaped, so a comma
 The `/proc` files stay open between samples, since a read costs about a tenth of an open. A file opened under `/proc/<pid>` stays bound to that process, so a reused pid is never read in its place.
 The daemon walks at most 4,096 processes, and keeps at most 4,096 files open, no more than a quarter of its open-file limit.
 On Windows, an agent's processes are those of its Job Object.
-Each agent's answer also gives its `claude` alone: its CPU and memory, how long it has run and the CPU time it used. On Windows, an npm `claude.cmd` counts its `cmd.exe` and the `claude` under it. This part of the answer is optional, so an older daemon or app still speaks the same protocol.
+Each agent's answer also gives its `claude` alone: its CPU and memory, how long it has run and the CPU time it used. On Windows, an npm `claude.cmd` counts its `cmd.exe` and the `claude` under it, as one process in the agent's count. This part of the answer is optional, so an older daemon or app still speaks the same protocol.
 
 `agent.stop_process` ends one of an agent's processes, but never `claude` itself.
 It checks that the process is the agent's, then acts through the same pidfd on Unix, or the same handle on Windows, so a reused pid is never hit.
