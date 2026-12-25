@@ -602,7 +602,7 @@ pub fn remove_rule(state: &mut AppState, id: ProjectId, index: usize) {
 }
 
 /// Deletes a kept project. Its agents go where the rules put them now, and the ones moved to it
-/// by hand lose that choice.
+/// by hand lose that choice, as the new agent form does.
 pub fn delete(state: &mut AppState, id: ProjectId) {
     let projects = &mut state.prefs.projects;
     projects.list.retain(|project| project.id != id);
@@ -610,6 +610,10 @@ pub fn delete(state: &mut AppState, id: ProjectId) {
         agents.retain(|_, chosen| *chosen != Some(id));
     }
     projects.agents.retain(|_, agents| !agents.is_empty());
+    if let Some(form) = state.ui.pages.new_agent_mut() {
+        form.project
+            .take_if(|picked| *picked == ProjectKey::Kept(id));
+    }
 }
 
 /// Moves a kept project just above `before`, or to the end of the kept ones.

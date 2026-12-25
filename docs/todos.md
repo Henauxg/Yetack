@@ -109,7 +109,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **What the phone's dictation lacks.** It gives Android's recognizer no speech hints, as the desktop gives Whisper, so names from the project may come out wrong. Not tried on a real phone.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
 - **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
-- **The phone cannot change a project.** It makes one and moves agents to it, and has no page to rename, color or delete it, or to give it rules. Its projects are its own, apart from the desktop's.
+- **The phone's projects are its own.** They are apart from the desktop's, and the phone cannot change their order, which the desktop does by a drag.
 - **What the phone's new agent form lacks.** Its first message takes no image and lists no commands on "/", and the profile menu has no "Manage profiles", since the phone has no page for them.
 
 ## Not checked yet

@@ -17,6 +17,7 @@ use super::new_agent::NewAgent;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
+use super::projects::{ProjectPage, ProjectsPage};
 use super::relocate::RelocatePage;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
@@ -121,6 +122,8 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },
                 Screen::Stop(machine) => rsx! { Stopped { machine } },
+                Screen::Projects => rsx! { ProjectsPage {} },
+                Screen::Project => rsx! { ProjectPage {} },
                 Screen::Agent(agent) => rsx! { AgentPage { agent, leaving } },
                 Screen::Tabs(agent) => rsx! { TabsPage { agent } },
                 Screen::Files(agent) => rsx! { FilesPage { agent } },

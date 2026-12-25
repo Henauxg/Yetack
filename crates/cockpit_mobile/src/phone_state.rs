@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{GroupBy, PaneState, ProjectSplit};
+use cockpit_app::prefs::{GroupBy, PaneState, ProjectId, ProjectSplit};
 use cockpit_app::state::agent_map::MapView;
 use cockpit_app::state::docks::Dock;
 use cockpit_app::state::file_tree::{self, RowKind, TreeFilter, TreeRow};
 use cockpit_app::state::machine_load::LoadView;
-use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
     AppState, FormMenu, GitShown, Outgoing, RelocateMenu, SelectionRule, Shown, ShownServers,
@@ -28,6 +28,7 @@ use crate::blocks_places::AskedBlock;
 use crate::key::PhoneKey;
 use crate::map_view;
 use crate::needs_user::NeedsUser;
+use crate::project_places::EditedProject;
 use crate::server::{ConfirmedKey, Server};
 
 /// The most screens over the agents list, each once: an agent's page, its blocks, its map, a
@@ -47,6 +48,10 @@ pub enum Screen {
     SshKey,
     /// What a server waits for the user to settle.
     Stop(MachineId),
+    /// The projects, each of which opens its page.
+    Projects,
+    /// The page that edits the project `PhoneState::edited_project` names.
+    Project,
     Agent(AgentId),
     /// The agent's chat, its open files and its terminals, as cards.
     Tabs(AgentId),
@@ -113,6 +118,10 @@ pub enum Picker {
     Relocate(AgentId, RelocateMenu),
     /// The field of the agent's title.
     Rename(AgentId),
+    /// The field of a new rule of the project.
+    ProjectRule(ProjectId),
+    /// The question before the project is deleted.
+    DeleteProject(ProjectId),
     /// The actions on the MCP server whose page shows.
     McpServer(AgentId),
     /// The actions on the subagent whose page shows.
@@ -215,6 +224,8 @@ pub struct PhoneState {
     pub form: AddServerForm,
     /// The project the list keeps to.
     pub project: Option<ProjectKey>,
+    /// The project whose page opened last.
+    pub edited_project: Option<EditedProject>,
     /// The machine the list keeps to.
     pub machine: Option<MachineId>,
     /// The agent opened last, which its row shows.
@@ -623,6 +634,9 @@ impl PhoneState {
                 map_view::is_listed(state, *agent, *item) == Some(true)
             }
             Picker::NewAgent(_) => state.ui.pages.new_agent().is_some(),
+            Picker::ProjectRule(project) | Picker::DeleteProject(project) => {
+                projects::kept(state, *project).is_some()
+            }
             Picker::Relocate(agent, _) => state.ui.pages.relocate(*agent).is_some(),
             Picker::Project
             | Picker::Machine
@@ -685,6 +699,8 @@ impl PhoneState {
                 | Screen::RelocateFolder(_)
                 | Screen::AddServer
                 | Screen::SshKey
+                | Screen::Projects
+                | Screen::Project
                 | Screen::Agent(_)
                 | Screen::Tabs(_)
                 | Screen::Blocks(_)

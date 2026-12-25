@@ -35,6 +35,7 @@ mod notes;
 mod parts;
 mod pickers;
 mod presence;
+mod projects;
 mod quotes;
 mod relocate;
 mod relocate_sheets;

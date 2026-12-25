@@ -10,7 +10,7 @@ use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::mcp_sign_in::{Finish, Poll, SignIn as McpSignIn, Waiting};
 use cockpit_app::state::mcp_sign_in_page::SignInPage;
 use cockpit_app::state::profiles::SignIns;
-use cockpit_app::state::projects::ProjectKey;
+use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::resume::{self, FolderState, Refusal};
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::{
@@ -90,6 +90,12 @@ pub enum Scene {
     Menu,
     RowMenu,
     AgentProject,
+    Projects,
+    EditProject,
+    NewProject,
+    TemporaryProject,
+    ProjectRule,
+    DeleteProject,
     Blocks,
     McpServers,
     McpServer,
@@ -342,6 +348,28 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
         }
         Scene::RowMenu => phone.picker = Some(Picker::AgentRow(idle_agent())),
         Scene::AgentProject => phone.picker = Some(Picker::AgentProject(idle_agent())),
+        Scene::Projects => {
+            make_temporary(&mut state);
+            phone.open(Screen::Projects);
+        }
+        Scene::EditProject => phone.open_project(project_key(LEDGER)),
+        Scene::NewProject => {
+            phone.open(Screen::Projects);
+            phone.new_project(&mut state);
+        }
+        Scene::TemporaryProject => {
+            let key = make_temporary(&mut state);
+            phone.open_project(key);
+        }
+        Scene::ProjectRule | Scene::DeleteProject => {
+            phone.open_project(project_key(LEDGER));
+            let id = ProjectId::new(LEDGER);
+            phone.picker = Some(if scene == Scene::ProjectRule {
+                Picker::ProjectRule(id)
+            } else {
+                Picker::DeleteProject(id)
+            });
+        }
         Scene::Blocks => {
             let agent = open_first(&mut state, &mut phone);
             phone.open_block(&mut state, agent, Block::Tasks);
@@ -757,11 +785,12 @@ struct DemoProject {
     color: ProfileColor,
 }
 
+const TIDE_CHARTS: u32 = 1;
 const LEDGER: u32 = 2;
 
 const PROJECTS: [DemoProject; 3] = [
     DemoProject {
-        id: 1,
+        id: TIDE_CHARTS,
         name: "Tide charts",
         repository: TIDES,
         color: ProfileColor::Violet,
@@ -789,6 +818,12 @@ fn project(demo: &DemoProject) -> Project {
             demo.repository,
         ))],
     }
+}
+
+/// Deletes the project of the tides, whose repository then makes a temporary one.
+pub fn make_temporary(state: &mut AppState) -> ProjectKey {
+    projects::delete(state, ProjectId::new(TIDE_CHARTS));
+    ProjectKey::Repository(Repository::from_remote(TIDES))
 }
 
 fn project_key(id: u32) -> ProjectKey {
@@ -1157,6 +1192,12 @@ mod tests {
                 "menu",
                 "row-menu",
                 "agent-project",
+                "projects",
+                "edit-project",
+                "new-project",
+                "temporary-project",
+                "project-rule",
+                "delete-project",
                 "blocks",
                 "mcp-servers",
                 "mcp-server",

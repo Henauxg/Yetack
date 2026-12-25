@@ -282,11 +282,19 @@ fn GroupView(group: Group) -> Element {
 fn GroupHeadView(head: GroupHead) -> Element {
     let phone: Phone = use_context();
     let group: GroupKey = head.group.clone();
+    let held = group.clone();
     rsx! {
         button {
             class: "project-head",
             aria_expanded: !head.folded,
             onclick: move |_| phone.update(|state, _| grouping::toggle_folded(state, &group)),
+            // A long press, or a mouse's right button.
+            oncontextmenu: move |event| {
+                event.prevent_default();
+                if let GroupKey::Project(project) = held.clone() {
+                    phone.change_phone(|own| own.open_project(project));
+                }
+            },
             span { class: "chev", Icon { kind: IconKind::ChevronDown, size: 16 } }
             match head.icon {
                 GroupIcon::Machine => rsx! {
