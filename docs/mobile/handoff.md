@@ -30,30 +30,35 @@ On `main` since the last handoff of 2026-12-22:
 | jni 0.22, for the Keystore and the clipboard | `822246f5`, `ea6c5cbb` |
 | `just mobile-apk-github`: the APK built on GitHub, signed on your computer | `d1f58b82` |
 | Dictation | `5dfa5f54` |
-
-`feat/start-and-stop` on `origin` ("Show a program's start, and stop subagents") belongs to another session, and touches both apps. Leave it to its owner, and expect conflicts if it merges while you work.
+| The new agent form is kept when Android ends the app | `a9027154` |
+| The phone keeps its preferences: projects, grouping, filter, open files | `44efa829` |
+| A banner when another agent needs the user, while the app is open | `1d2c0eb3` |
+| "Notifications" in the agent menu mutes one agent's banner | `1fbd9646` |
 
 ## What is left
 
-In the order proposed to the maintainer on 2026-12-25, who has not answered on the order. Ask before a design change, with your recommendation, and make a mockup first where the table says so.
+In the order proposed to the maintainer on 2026-12-25. Ask before a design change, with your recommendation, and make a mockup first where the table says so.
 
 | | What | First |
 |---|---|---|
-| 1 | The new agent form's gaps | nothing for the kept message, a look at the rest |
+| 1 | The new agent form's gaps | a look |
 | 2 | A page for a project | a mockup |
 | 3 | A page for the profiles | a mockup |
 | 4 | A shared terminal at another device's size | a mockup |
-| 5 | Notifications | a design discussion |
+| 5 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
 | 6 | An app lock | ask whether it is still wanted, and where in the order |
 
 1. **The new agent form** (`new_agent.rs`, `ui/new_agent.rs`).
-   - Its first message is lost when Android ends the app. An agent's message is kept by `unsent.rs`, which saves by agent: the form has none yet.
    - It takes no image. The composer's way to attach them is in `ui/attachments.rs` and `ui/pick_images.js`.
    - It lists no commands on "/". An agent's list is `ui/slash_list.rs`: check first what a machine can list before an agent runs.
 2. **A page for a project**: rename, color, delete, and its rules. The logic is shared already (`state/projects.rs` and `state/settings.rs` in `cockpit_app`), and the desktop draws it in `ui/projects_tab.rs`. The phone's projects are its own, apart from the desktop's.
 3. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones.
 4. **A shared terminal.** A full-screen program is drawn for the size of the client typed on last, and looks scattered on the other one until a key is typed there. That client could draw it at the shell's size, smaller or with a scroll. It needs an update that says the size changed, so a protocol change: ask first. It concerns both apps.
-5. **Notifications.** The phone raises none. architecture.md decides a banner while the app is open, when another agent needs an answer: it is not built. In the background, Android ends the link within minutes. A foreground service that holds the link is the way named there, not designed yet. The desktop's levels per agent are shared (`state/notification_levels.rs`), and the agent menu gets their row with this work. It may deserve to come first: a phone is where one is away from the desktop.
+5. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
+   - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
+   - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
+   - Nobody measured what it costs. The app sends a keepalive to each server every 15 seconds, and each daemon a ping every 30: on mobile data that would keep waking the radio, so the interval has to grow first.
+   - The maintainer said on 2026-12-25 that no notification while the phone is locked is fine for now.
 6. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
 To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
@@ -71,6 +76,7 @@ Do not ask these again.
 - **A terminal** asks the keyboard not to learn, and keeps its suggestions. On two devices, the client typed on last sets the size and answers the shell's queries.
 - **Dictation** uses Android's own recognizer, to see whether that is enough. It listens on the phone when it can, and asks once before it uses the speech service, which may send the voice to its maker. The microphone is in all four fields: the message, a quote's comment, a question's "Other" and a new agent's first message. The words go straight in the message, and the tools give way to a cross, the level and a tick (layout B).
 - **APKs** are signed on the maintainer's computer with its debug key. No signing key goes to GitHub.
+- **Notifications.** A banner only when an agent needs the user, not when it finishes. On or off for each agent, in its menu. None in the background for now.
 - **CI's APK** is thrown away: that job only checks.
 
 ## To try on a real phone
@@ -80,6 +86,8 @@ The emulator and the demo stood in for all of this. On the maintainer's phone, o
 - The first start: the app makes its SSH key, in the secure chip if the phone has one. The emulator has none.
 - Log in to a real server, send a message, send another during a turn, stop, resume.
 - Start an agent, move a conversation, and sign in to an MCP server, on a real server.
+- The banner: another agent asks while a chat, a file or a form is open. The swipe up, and Open.
+- Projects, the grouping and open files after Android ended the app.
 - Dictation: the question before the speech service, Android's own permission, a language to download, words after typed text, Send and Start pressed while it listens, French, and names from a project.
 - The long press on an agent's row and on a file's line. The shortened foot under a diff while a quote waits.
 - A terminal with the phone's own keyboard, paste, and the same terminal open on a computer. No keyboard but Google's was ever tried.
