@@ -6,6 +6,7 @@
 
 use std::cmp::Ordering;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use cockpit_protocol::{
     AgentId, ByteCount, HarnessKind, MemoryCopy, MoveProgress, MoveStep, ProfileId, TransferAction,
@@ -23,6 +24,9 @@ use super::transfer::{self, TransferRun};
 use super::ui_state::RelocateAction;
 use crate::format;
 use crate::machine::MachineId;
+
+/// Most steps end before their time shows.
+const TIME_SHOWS_AFTER: Duration = Duration::from_secs(2);
 
 /// Where a fork or a move goes, as its page chose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub struct LocalRun {
     pub to: Destination,
     /// The daemon's latest word on it: `None` until its first step starts.
     pub progress: Option<MoveProgress>,
+    /// When the app heard that the latest step started, or that the copy's files are there.
+    pub(super) step_since: Option<Instant>,
 }
 
 /// A fork or a move that failed once a step had started. Its page shows the step that failed
@@ -54,6 +60,8 @@ pub struct FailedRun {
     steps: Vec<StepKind>,
     /// The index of the step that failed.
     failed: usize,
+    /// How far the copy was.
+    bytes: Option<ByteCount>,
     reason: String,
     unsure: bool,
     /// The page was hidden when it failed.
@@ -72,6 +80,7 @@ impl FailedRun {
             to,
             steps,
             failed,
+            bytes: None,
             reason: failure.message.clone(),
             unsure: failure.unanswered,
             out_of_sight,
@@ -116,8 +125,18 @@ pub struct StepLine {
     pub amount: Option<String>,
     /// From 0 to 100, with `amount`.
     pub percent: Option<u8>,
+    /// When the step under way started.
+    pub since: Option<Instant>,
     /// Why it failed, on the step that failed.
     pub error: Option<String>,
+}
+
+impl StepLine {
+    /// "45 s", for a step that goes on without an amount: a program can take minutes to start.
+    pub fn waited(&self, now: Instant) -> Option<String> {
+        let waited = now.saturating_duration_since(self.since?);
+        (self.amount.is_none() && waited >= TIME_SHOWS_AFTER).then(|| format::duration(waited))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +162,8 @@ pub struct Run {
     steps: Vec<StepKind>,
     /// The index of the step under way, or of the one that failed.
     current: usize,
+    /// When the step under way started.
+    since: Option<Instant>,
     bytes: Option<ByteCount>,
     pub phase: Phase,
 }
@@ -158,12 +179,19 @@ impl Run {
                 (Ordering::Equal, _) => StepState::Current,
                 (Ordering::Greater, _) => StepState::Next,
             };
-            let bytes = self.bytes.filter(|_| step_state == StepState::Current);
+            let is_current = step_state == StepState::Current;
+            let opens = index == self.current && self.opens_copy(&names);
+            let bytes = self.bytes.filter(|_| is_current && !opens);
             StepLine {
                 state: step_state,
-                text: names.step(*kind, step_state == StepState::Done),
+                text: if opens {
+                    format!("Opening the copy in {}", names.program)
+                } else {
+                    names.step(*kind, step_state == StepState::Done)
+                },
                 amount: bytes.map(|bytes| format::bytes_of(bytes.done, bytes.total)),
                 percent: bytes.map(percent),
+                since: self.since.filter(|_| is_current),
                 error: match &self.phase {
                     Phase::Failed { reason, .. } if step_state == StepState::Failed => {
                         Some(format::sentence(reason))
@@ -173,6 +201,13 @@ impl Run {
             }
         });
         lines.collect()
+    }
+
+    /// The files are copied, and Codex starts to read them.
+    fn opens_copy(&self, names: &Names) -> bool {
+        names.is_codex
+            && self.steps.get(self.current) == Some(&StepKind::Copy)
+            && self.bytes.is_some_and(is_whole)
     }
 
     /// "2 of 4", for the agent's row: a narrow sidebar keeps room for the title. "Forking" before
@@ -214,6 +249,9 @@ impl Run {
                 let Some(step) = self.steps.get(self.current) else {
                     return format!("{doing} to {place}");
                 };
+                if self.opens_copy(&names) {
+                    return format!("{doing} to {place}: opening the copy in {}", names.program);
+                }
                 let step = names.bar_step(*step);
                 match self.bytes {
                     Some(bytes) => format!(
@@ -259,8 +297,9 @@ struct Names {
     folder: String,
     /// "Claude Code", which starts there.
     program: &'static str,
-    /// Codex archives a conversation that moved. Yetack sets one of Claude Code aside.
-    archives: bool,
+    /// Codex opens a copy itself, and archives a conversation that moved. Yetack sets one of
+    /// Claude Code aside.
+    is_codex: bool,
 }
 
 impl Names {
@@ -272,7 +311,7 @@ impl Names {
             other_machine: from != to.machine,
             folder: relocate::short_folder(&to.folder),
             program: Product::of_agent(state, to.agent).name(),
-            archives: state
+            is_codex: state
                 .agents
                 .get(&to.agent)
                 .is_some_and(|entry| entry.summary.harness == HarnessKind::Codex),
@@ -315,7 +354,7 @@ impl Names {
 
     /// What becomes of the original once the conversation moved.
     fn put_away(&self, done: bool) -> &'static str {
-        match (self.archives, done) {
+        match (self.is_codex, done) {
             (false, false) => "Setting the old copy aside",
             (false, true) => "Set the old copy aside",
             (true, false) => "Archiving the old copy",
@@ -330,7 +369,7 @@ impl Names {
             StepKind::Copy => "copying the conversation".to_owned(),
             StepKind::Send => "sending the conversation".to_owned(),
             StepKind::Start => format!("starting {}", self.program),
-            StepKind::SetAside if self.archives => "archiving the old copy".to_owned(),
+            StepKind::SetAside if self.is_codex => "archiving the old copy".to_owned(),
             StepKind::SetAside => "setting the old copy aside".to_owned(),
         }
     }
@@ -357,6 +396,10 @@ pub fn noun(action: RelocateAction) -> &'static str {
         RelocateAction::Fork => "fork",
         RelocateAction::Move => "move",
     }
+}
+
+fn is_whole(bytes: ByteCount) -> bool {
+    bytes.done >= bytes.total
 }
 
 fn percent(bytes: ByteCount) -> u8 {
@@ -389,6 +432,10 @@ pub fn arrived(state: &mut AppState, progress: MoveProgress) {
         .iter_mut()
         .find(|run| run.to.agent == progress.agent && run.to.action == action);
     if let Some(run) = found {
+        let part = |progress: &MoveProgress| (progress.step, progress.bytes.is_some_and(is_whole));
+        if run.progress.as_ref().map(part) != Some(part(&progress)) {
+            run.step_since = Some(Instant::now());
+        }
         run.progress = Some(progress);
         return;
     }
@@ -410,6 +457,7 @@ impl LocalRun {
             to: self.to.clone(),
             steps: Vec::new(),
             current: 0,
+            since: None,
             bytes: None,
             phase: Phase::Running { can_give_up: false },
         })
@@ -428,6 +476,7 @@ impl LocalRun {
             to: self.to.clone(),
             steps,
             current,
+            since: self.step_since,
             bytes: progress.bytes.filter(|_| progress.step == MoveStep::Copy),
             phase: Phase::Running { can_give_up: false },
         })
@@ -440,27 +489,25 @@ impl LocalRun {
         out_of_sight: bool,
     ) -> Option<FailedRun> {
         let run = self.run()?;
-        Some(FailedRun::new(
-            run.to,
-            run.steps,
-            run.current,
-            failure,
-            out_of_sight,
-        ))
+        Some(FailedRun {
+            bytes: run.bytes,
+            ..FailedRun::new(run.to, run.steps, run.current, failure, out_of_sight)
+        })
     }
 }
 
 impl FailedRun {
     /// A progress that came after the answer: the step it names, when a later one, is the one
-    /// that failed.
+    /// that failed, and its bytes are the last ones.
     fn caught_up(&mut self, progress: &MoveProgress) {
         let at = progress
             .steps
             .iter()
             .position(|step| *step == progress.step);
-        if let Some(at) = at.filter(|at| *at > self.failed) {
+        if let Some(at) = at.filter(|at| *at >= self.failed) {
             self.steps = progress.steps.iter().copied().map(StepKind::from).collect();
             self.failed = at;
+            self.bytes = progress.bytes.or(self.bytes);
         }
     }
 
@@ -469,12 +516,25 @@ impl FailedRun {
             to: self.to.clone(),
             steps: self.steps.clone(),
             current: self.failed,
-            bytes: None,
+            since: None,
+            bytes: self.bytes,
             phase: Phase::Failed {
                 reason: self.reason.clone(),
                 unsure: self.unsure,
             },
         }
+    }
+}
+
+/// The step of a transfer that shows as under way, among [`transfer_steps`].
+pub(super) fn shown_step(run: &TransferRun) -> StepKind {
+    let is_fork = run.action == RelocateAction::Fork;
+    match run.at() {
+        // A fork's export ends as its program starts there.
+        StepKind::SetAside if is_fork => StepKind::Start,
+        // A stopped agent's export stops nothing.
+        StepKind::Stop if is_fork || !run.stops => StepKind::Send,
+        other => other,
     }
 }
 
@@ -488,13 +548,7 @@ pub(super) fn transfer_steps(run: &TransferRun) -> (Vec<StepKind>, usize) {
     if run.action == RelocateAction::Move {
         steps.push(StepKind::SetAside);
     }
-    let at = run.at();
-    // A fork's export ends as its program starts there, and a stopped agent's export stops nothing.
-    let at = match at {
-        StepKind::SetAside if run.action == RelocateAction::Fork => StepKind::Start,
-        StepKind::Stop if !steps.contains(&StepKind::Stop) => StepKind::Send,
-        other => other,
-    };
+    let at = shown_step(run);
     let current = steps
         .iter()
         .position(|kind| *kind == at)
@@ -522,6 +576,7 @@ fn transfer_run(run: &TransferRun) -> Run {
         to: run.destination(),
         steps,
         current,
+        since: Some(run.step_since()),
         bytes,
         phase,
     }
@@ -918,6 +973,123 @@ mod tests {
     }
 
     #[test]
+    fn the_step_under_way_says_how_long_it_goes_on() {
+        let mut state = state();
+        move_here(&mut state, RelocateAction::Move);
+        arrived(&mut state, progress(MoveStep::Copy, None));
+        arrived(&mut state, progress(MoveStep::Start, None));
+        let started = Instant::now().checked_sub(Duration::from_secs(75)).unwrap();
+        state.local_moves[0].step_since = Some(started);
+
+        // The daemon can name a step twice.
+        arrived(&mut state, progress(MoveStep::Start, None));
+        let lines = of_form(&state, form(&state)).unwrap().lines(&state);
+        arrived(&mut state, progress(MoveStep::SetAside, None));
+        let next = of_form(&state, form(&state)).unwrap().lines(&state);
+
+        let waited = |lines: &[StepLine], now| {
+            let waited = lines.iter().map(|line| line.waited(now));
+            waited.collect::<Vec<_>>()
+        };
+        let now = started + Duration::from_secs(75);
+        assert_eq!(
+            waited(&lines, now),
+            [None, None, Some("1 min 15 s".to_owned()), None]
+        );
+        assert_eq!(
+            waited(&next, now),
+            [None, None, None, None],
+            "it just began"
+        );
+    }
+
+    /// A progress can come twice.
+    #[test]
+    fn the_time_starts_again_once_the_files_are_copied() {
+        let mut state = state();
+        move_here(&mut state, RelocateAction::Move);
+        let bytes = |done| Some(ByteCount { done, total: 100 });
+        arrived(&mut state, progress(MoveStep::Copy, bytes(60)));
+        let copying = Instant::now().checked_sub(Duration::from_secs(75)).unwrap();
+        state.local_moves[0].step_since = Some(copying);
+
+        arrived(&mut state, progress(MoveStep::Copy, bytes(80)));
+        let still_copying = state.local_moves[0].step_since;
+        arrived(&mut state, progress(MoveStep::Copy, bytes(100)));
+        let copied = state.local_moves[0].step_since;
+        arrived(&mut state, progress(MoveStep::Copy, bytes(100)));
+
+        assert_eq!(still_copying, Some(copying));
+        assert!(copied > Some(copying));
+        assert_eq!(state.local_moves[0].step_since, copied);
+    }
+
+    #[test]
+    fn a_step_of_a_transfer_says_how_long_it_goes_on() {
+        let mut state = state();
+        let before = Instant::now();
+        move_there(&mut state);
+
+        let lines = of_form(&state, form(&state)).unwrap().lines(&state);
+
+        let since: Vec<bool> = lines.iter().map(|line| line.since.is_some()).collect();
+        assert_eq!(since, [true, false, false, false]);
+        assert!(lines[0].since >= Some(before));
+    }
+
+    /// Codex can take minutes to start, once the files are there.
+    #[test]
+    fn a_copy_whose_files_are_there_says_that_codex_opens_it() {
+        let mut state = state();
+        move_here(&mut state, RelocateAction::Move);
+        let bytes = |done| Some(ByteCount { done, total: 100 });
+        let mut text = |harness, done| {
+            state.agents.get_mut(&agent()).unwrap().summary.harness = harness;
+            arrived(&mut state, progress(MoveStep::Copy, bytes(done)));
+            let line = of_form(&state, form(&state))
+                .unwrap()
+                .lines(&state)
+                .remove(1);
+            (line.text, line.amount)
+        };
+
+        let copied = Some("100 of 100 B".to_owned());
+        let copies = "Copying the conversation".to_owned();
+        assert_eq!(
+            text(HarnessKind::Codex, 60),
+            (copies.clone(), Some("60 of 100 B".to_owned()))
+        );
+        assert_eq!(
+            text(HarnessKind::Codex, 100),
+            ("Opening the copy in Codex".to_owned(), None)
+        );
+        assert_eq!(text(HarnessKind::ClaudeCode, 100), (copies, copied));
+    }
+
+    #[test]
+    fn a_copy_that_codex_cannot_open_fails_under_that_name() {
+        let mut state = state();
+        let sent = move_here(&mut state, RelocateAction::Move);
+        state.agents.get_mut(&agent()).unwrap().summary.harness = HarnessKind::Codex;
+        let whole = ByteCount {
+            done: 100,
+            total: 100,
+        };
+        arrived(&mut state, progress(MoveStep::Copy, Some(whole)));
+        let id = form(&state);
+        let bar = of_form(&state, id).unwrap().bar_text(&state);
+
+        answer(&mut state, &sent, Err("codex did not start in time"));
+
+        assert_eq!(bar, "Moving to …/shop_fix: opening the copy in Codex");
+        let line = of_form(&state, id).unwrap().lines(&state).remove(1);
+        assert_eq!(line.state, StepState::Failed);
+        assert_eq!(line.text, "Opening the copy in Codex");
+        assert_eq!(line.amount, None);
+        assert_eq!(line.error.as_deref(), Some("Codex did not start in time."));
+    }
+
+    #[test]
     fn a_failure_in_the_page_shows_on_its_step() {
         let mut state = state();
         let sent = move_here(&mut state, RelocateAction::Move);
@@ -969,6 +1141,29 @@ mod tests {
                 StepState::Next
             ]
         );
+    }
+
+    /// The answer overtook the last bytes of the copy.
+    #[test]
+    fn the_last_bytes_after_the_failure_say_that_codex_opened_the_copy() {
+        let mut state = state();
+        let sent = move_here(&mut state, RelocateAction::Move);
+        state.agents.get_mut(&agent()).unwrap().summary.harness = HarnessKind::Codex;
+        arrived(&mut state, progress(MoveStep::Copy, None));
+
+        answer(&mut state, &sent, Err("codex exited before it answered"));
+        let whole = ByteCount {
+            done: 100,
+            total: 100,
+        };
+        arrived(&mut state, progress(MoveStep::Copy, Some(whole)));
+
+        let line = of_form(&state, form(&state))
+            .unwrap()
+            .lines(&state)
+            .remove(1);
+        assert_eq!(line.state, StepState::Failed);
+        assert_eq!(line.text, "Opening the copy in Codex");
     }
 
     /// Esc pressed in the agent's move page.

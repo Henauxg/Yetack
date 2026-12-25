@@ -508,21 +508,26 @@ async fn reporting<T>(
     inputs: mpsc::Sender<HubInput>,
 ) -> T {
     let mut copy = std::pin::pin!(copy);
+    // A progress that finds the hub busy is skipped: the next tick says more.
+    let mut sent = None;
+    let mut send = || {
+        let bytes = count.bytes();
+        if bytes.is_some() && bytes != sent {
+            let progress = plan.at(MoveStep::Copy, bytes);
+            if inputs.try_send(HubInput::CopyProgress(progress)).is_ok() {
+                sent = bytes;
+            }
+        }
+    };
     let mut ticks = time::interval(PROGRESS_SPACING);
     ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut sent = None;
     loop {
         tokio::select! {
-            done = &mut copy => return done,
-            _ = ticks.tick() => {
-                let bytes = count.bytes();
-                if bytes.is_some() && bytes != sent {
-                    sent = bytes;
-                    // A progress that finds the hub busy is skipped: the next one says more.
-                    let progress = plan.at(MoveStep::Copy, bytes);
-                    let _ = inputs.try_send(HubInput::CopyProgress(progress));
-                }
+            done = &mut copy => {
+                send();
+                return done;
             }
+            _ = ticks.tick() => send(),
         }
     }
 }
@@ -542,10 +547,14 @@ impl Hub {
     }
 
     /// Tells every client how far a copy is. A client whose queue is half full misses it, as it
-    /// does a terminal's output.
+    /// does a terminal's output, but for the last one: the app then says what comes next.
     pub(super) fn copy_progress(&mut self, progress: MoveProgress) {
+        let is_last = progress
+            .bytes
+            .is_some_and(|bytes| bytes.done >= bytes.total);
+        let spare = if is_last { 0 } else { CLIENT_QUEUE / 2 };
         self.clients
-            .send_unnumbered(&ServerMessage::MoveProgress(progress), CLIENT_QUEUE / 2);
+            .send_unnumbered(&ServerMessage::MoveProgress(progress), spare);
     }
 
     /// Resolves the fork's folder off the hub, then forks in [`Hub::fork_to`].
@@ -3186,6 +3195,47 @@ done
         assert!(received.try_recv().is_err(), "the same bytes go once");
     }
 
+    /// The program of the copy can take minutes to start after its last bytes.
+    #[tokio::test(start_paused = true)]
+    async fn the_bytes_of_a_copy_that_found_the_hub_busy_go_later() {
+        let (sender, mut received) = mpsc::channel(1);
+        let other = copy_plan().at(MoveStep::SetAside, None);
+        sender.try_send(HubInput::CopyProgress(other)).unwrap();
+        let copy = async {
+            time::sleep(PROGRESS_SPACING * 2).await;
+            received.try_recv().unwrap();
+            time::sleep(PROGRESS_SPACING * 2).await;
+            received.try_recv()
+        };
+
+        let later = reporting(copy, CopyCount::at(2, 2), copy_plan(), sender).await;
+
+        let Ok(HubInput::CopyProgress(progress)) = later else {
+            panic!("no progress");
+        };
+        assert_eq!(progress.bytes, Some(ByteCount { done: 2, total: 2 }));
+    }
+
+    /// Its program can fail at once: the page then says that the files were there.
+    #[tokio::test]
+    async fn a_copy_that_ends_between_two_ticks_sends_its_last_bytes() {
+        let (sender, mut received) = mpsc::channel(8);
+        let count = CopyCount::default();
+        let counted = count.clone();
+        let copy = async move {
+            // The first tick comes at once.
+            time::sleep(PROGRESS_SPACING / 5).await;
+            counted.start(2);
+        };
+
+        reporting(copy, count, copy_plan(), sender).await;
+
+        let Ok(HubInput::CopyProgress(progress)) = received.try_recv() else {
+            panic!("no progress");
+        };
+        assert_eq!(progress.bytes, Some(ByteCount { done: 0, total: 2 }));
+    }
+
     #[tokio::test]
     async fn the_bytes_of_a_copy_skip_a_client_whose_queue_is_half_full() {
         let temp = tempfile::tempdir().unwrap();
@@ -3208,6 +3258,11 @@ done
             "the busy client misses it"
         );
         assert_eq!(hub.clients.len(), 2, "and stays");
+
+        let last = copy_plan().at(MoveStep::Copy, Some(ByteCount { done: 2, total: 2 }));
+        hub.handle(HubInput::CopyProgress(last));
+
+        assert_eq!(busy.capacity(), CLIENT_QUEUE / 2 - 1, "the last one comes");
     }
 
     #[test]

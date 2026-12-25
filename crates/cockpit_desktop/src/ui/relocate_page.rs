@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::path_style;
@@ -17,7 +18,7 @@ use cockpit_protocol::{AgentId, ProfileId};
 use dioxus::prelude::*;
 
 use crate::bridge::{self, HIGHLIGHTED_CLASS, HighlightedList, MOVE_FOLDER_ID};
-use crate::connection::Cockpit;
+use crate::connection::{Clock, Cockpit};
 use crate::ui::folder_field::{self, FolderRows};
 use crate::ui::icons::{Icon, IconKind};
 use crate::ui::machine_picker::{self, MachinePicker, MenuSpot};
@@ -366,7 +367,13 @@ fn StepRow(line: StepLine) -> Element {
                 "{line.text}"
                 span { class: "visually-hidden", ", {said}" }
             }
-            span { class: "relocate-step-amount mono", {line.amount.clone().unwrap_or_default()} }
+            span { class: "relocate-step-amount mono",
+                if let Some(amount) = &line.amount {
+                    "{amount}"
+                } else if line.since.is_some() {
+                    StepTime { line: line.clone() }
+                }
+            }
             if let Some(percent) = line.percent {
                 div {
                     class: "relocate-bar relocate-step-bar",
@@ -380,6 +387,18 @@ fn StepRow(line: StepLine) -> Element {
             if let Some(error) = &line.error {
                 p { class: "relocate-step-error", role: "alert", "{error}" }
             }
+        }
+    }
+}
+
+/// How long a step has gone on, which the clock draws again each second.
+#[component]
+fn StepTime(line: StepLine) -> Element {
+    let Clock(clock) = use_context::<Clock>();
+    clock.read();
+    rsx! {
+        if let Some(waited) = line.waited(Instant::now()) {
+            span { class: "relocate-step-time", "{waited}" }
         }
     }
 }

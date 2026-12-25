@@ -2,6 +2,7 @@
 //! steps while it goes.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::move_page::{self, COPY_MEMORY, FactTitles, GIVE_UP, Mode};
@@ -15,7 +16,7 @@ use super::icons::{Icon, IconKind};
 use super::new_agent::FolderPath;
 use super::parts::{AppBar, Button, ButtonKind, Lead};
 use super::presence::use_last;
-use crate::phone::Phone;
+use crate::phone::{Clock, Phone};
 use crate::phone_state::{Picker, Screen};
 use crate::relocate::{Trip, goes_through};
 
@@ -378,6 +379,18 @@ fn Steps(steps: Vec<StepLine>) -> Element {
     }
 }
 
+/// How long a step has gone on, which the clock draws again each second.
+#[component]
+fn StepTime(line: StepLine) -> Element {
+    let Clock(clock) = use_context::<Clock>();
+    clock.read();
+    rsx! {
+        if let Some(waited) = line.waited(Instant::now()) {
+            span { class: "appear", "{waited}" }
+        }
+    }
+}
+
 #[component]
 fn StepRow(line: StepLine) -> Element {
     let (class, said) = match line.state {
@@ -400,7 +413,13 @@ fn StepRow(line: StepLine) -> Element {
                 "{line.text}"
                 span { class: "visually-hidden", ", {said}" }
             }
-            span { class: "leg-amount mono", {line.amount.clone().unwrap_or_default()} }
+            span { class: "leg-amount mono",
+                if let Some(amount) = &line.amount {
+                    "{amount}"
+                } else if line.since.is_some() {
+                    StepTime { line: line.clone() }
+                }
+            }
             if let Some(percent) = line.percent {
                 span {
                     class: "leg-bar",

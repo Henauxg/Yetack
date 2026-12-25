@@ -2,9 +2,11 @@
 //! folder holds the query, the ones found inside the conversations, the session a pasted id
 //! names, and the foot that brings older sessions.
 
+use std::time::Instant;
+
 use cockpit_app::format;
 use cockpit_app::state::past_sessions::{
-    self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus,
+    self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SearchStatus, StartingProgram,
 };
 use cockpit_app::state::product::Product;
 use cockpit_app::state::{Loadable, actions, profiles};
@@ -78,10 +80,13 @@ pub fn ResumeTab(starting: bool) -> Element {
                     div { class: "session-list", role: "status", aria_label: "Loading the sessions",
                         // Keyed by who is asked: another profile's program starts the line's wait
                         // again.
-                        for (asked, line) in starting_program {
+                        for (asked, program) in starting_program {
                             div { key: "{asked:?}", class: "resume-fold resume-starting",
                                 div { class: "resume-fold-clip",
-                                    span { class: "page-note", "{line}" }
+                                    span { class: "page-note",
+                                        "{program.words}"
+                                        ProgramWait { program }
+                                    }
                                 }
                             }
                         }
@@ -408,11 +413,22 @@ fn SessionRow(
     }
 }
 
+/// ", 45 s", which the clock draws again each second. A screen reader hears the words alone, once.
+#[component]
+fn ProgramWait(program: StartingProgram) -> Element {
+    let Clock(clock) = use_context::<Clock>();
+    clock.read();
+    let waited = program.waited(Instant::now());
+    rsx! {
+        span { aria_hidden: true, ", {waited}" }
+    }
+}
+
 /// "The 100 newest of 540 sessions." and the button that brings the next ones.
 #[component]
 fn FootLine(foot: Foot) -> Element {
     let cockpit: Cockpit = use_context();
-    let loading = foot.older == OlderSessions::Loading;
+    let loading = foot.older.is_loading();
     rsx! {
         div { class: "resume-foot",
             span { class: "resume-foot-text", "{foot.text}" }
@@ -437,6 +453,7 @@ fn FootLine(foot: Foot) -> Element {
 mod tests {
     use std::cell::Cell;
     use std::collections::BTreeMap;
+    use std::time::UNIX_EPOCH;
 
     use cockpit_app::state::fixtures::acp_state;
     use cockpit_app::state::pages::Page;
@@ -477,7 +494,8 @@ mod tests {
         known.sessions = Loadable::Loaded(Vec::new());
         known.session_counts = Some(SessionCounts::new());
         known.older_sessions = BTreeMap::from(
-            [ProfileId::DEFAULT, goose()].map(|profile| (profile, OlderSessions::Loading)),
+            [ProfileId::DEFAULT, goose()]
+                .map(|profile| (profile, OlderSessions::Loading(Instant::now()))),
         );
         state.ui.pages.open(Page::NewAgent(NewAgentForm {
             tab: NewAgentTab::Resume,
@@ -491,6 +509,7 @@ mod tests {
     fn Tab() -> Element {
         let cockpit = connection::use_test_cockpit(two_programs);
         COCKPIT.with(|slot| slot.set(Some(cockpit)));
+        use_context_provider(|| Clock(Signal::new(UNIX_EPOCH)));
         rsx! {
             ResumeTab { starting: false }
         }
@@ -499,7 +518,7 @@ mod tests {
     /// The line waits a second before it shows, from the moment its element is made.
     #[test]
     fn another_program_starts_the_wait_of_its_line_again() {
-        let line = "Starting goose to list its sessions…";
+        let line = "Starting goose to list its sessions";
         let mut dom = VirtualDom::new(Tab);
         dom.rebuild_in_place();
         let mut cockpit = COCKPIT.with(Cell::get).expect("the tab gives its signals");

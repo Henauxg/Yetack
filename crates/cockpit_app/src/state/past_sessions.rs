@@ -134,8 +134,30 @@ pub enum SearchRun {
 pub enum OlderSessions {
     #[default]
     Idle,
-    Loading,
+    /// Asked for at that moment.
+    Loading(Instant),
     Failed(String),
+}
+
+impl OlderSessions {
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading(_))
+    }
+}
+
+/// The program the daemon starts to ask it for its sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartingProgram {
+    /// "Starting opencode to list its sessions".
+    pub words: String,
+    pub since: Instant,
+}
+
+impl StartingProgram {
+    /// "45 s".
+    pub fn waited(&self, now: Instant) -> String {
+        format::duration(now.saturating_duration_since(self.since))
+    }
 }
 
 /// What the tab shows under its search field, once the past sessions loaded.
@@ -233,9 +255,7 @@ pub fn listed(known: &mut MachineState, totals: Option<Vec<SessionCount>>) {
     });
     // A page on its way still brings its sessions: asking for it again would start the program
     // twice.
-    known
-        .older_sessions
-        .retain(|_, older| *older == OlderSessions::Loading);
+    known.older_sessions.retain(|_, older| older.is_loading());
 }
 
 /// What the tab lists for the page's profile, as far as it loaded: `sessions.list`, and the first
@@ -264,21 +284,26 @@ pub fn listing(state: &AppState) -> Loadable<()> {
     }
     match known.older_sessions.get(&profile) {
         None | Some(OlderSessions::Idle) => Loadable::NotRequested,
-        Some(OlderSessions::Loading) => Loadable::Loading,
+        Some(OlderSessions::Loading(_)) => Loadable::Loading,
         Some(OlderSessions::Failed(message)) => Loadable::Failed(message.clone()),
     }
 }
 
 /// What the tab says while the daemon starts the profile's program to ask it for its sessions,
 /// which can take long. It reads those of Claude Code itself.
-pub fn starting_program(state: &AppState) -> Option<String> {
+pub fn starting_program(state: &AppState) -> Option<StartingProgram> {
     let form = form(state)?;
     let profile = profiles::new_agent_profile(state, form);
     let known = state.machines.get(form.machine)?;
-    let asked = known.older_sessions.get(&profile) == Some(&OlderSessions::Loading);
-    (asked && harness(state) != HarnessKind::ClaudeCode).then(|| {
+    let Some(&OlderSessions::Loading(since)) = known.older_sessions.get(&profile) else {
+        return None;
+    };
+    (harness(state) != HarnessKind::ClaudeCode).then(|| {
         let program = profiles::product(state, form.machine, profile);
-        format!("Starting {} to list its sessions…", program.named())
+        StartingProgram {
+            words: format!("Starting {} to list its sessions", program.named()),
+            since,
+        }
     })
 }
 
@@ -740,8 +765,8 @@ pub fn show_older(state: &mut AppState) -> Vec<Outgoing> {
     let Some(known) = state.machines.get_mut(machine) else {
         return Vec::new();
     };
-    if known.older_sessions.get(&profile) == Some(&OlderSessions::Loading) || !known.is_connected()
-    {
+    let older = known.older_sessions.get(&profile);
+    if older.is_some_and(OlderSessions::is_loading) || !known.is_connected() {
         return Vec::new();
     }
     let oldest = known
@@ -763,7 +788,8 @@ pub fn show_older(state: &mut AppState) -> Vec<Outgoing> {
         program: program_of(known, profile).cloned(),
         after: cursor.as_ref().map(|cursor| cursor.id.clone()),
     };
-    known.older_sessions.insert(profile, OlderSessions::Loading);
+    let loading = OlderSessions::Loading(Instant::now());
+    known.older_sessions.insert(profile, loading);
     vec![Outgoing {
         request: Request::SessionsOlder(SessionsOlderParams {
             profile,
@@ -855,7 +881,8 @@ pub(super) fn profiles_changed(known: &mut MachineState, profiles: &[Profile]) {
             counts.remove(&profile);
         }
         // The answer of a page on its way is dropped: see [`page_follows`].
-        if known.older_sessions.get(&profile) != Some(&OlderSessions::Loading) {
+        let older = known.older_sessions.get(&profile);
+        if !older.is_some_and(OlderSessions::is_loading) {
             known.older_sessions.remove(&profile);
         }
     }
@@ -2159,7 +2186,7 @@ mod tests {
             }))
         );
         assert!(again.is_empty(), "one page at a time");
-        assert_eq!(loading, Some(OlderSessions::Loading));
+        assert!(loading.is_some_and(|older| older.is_loading()));
         assert_eq!(
             after.map(|foot| foot.text),
             Some("The 3 newest of 4 sessions.".to_owned())
@@ -2323,22 +2350,22 @@ mod tests {
         let (mut state, _) = program_tab();
         let before = starting_program(&state);
         needed_requests(&mut state);
-        let started = starting_program(&state);
+        let started = starting_program(&state).unwrap();
+        let loading = OlderSessions::Loading(started.since);
         the_machine_mut(&mut state)
             .older_sessions
-            .insert(ProfileId::DEFAULT, OlderSessions::Loading);
+            .insert(ProfileId::DEFAULT, loading);
         form_mut(&mut state).unwrap().profile = Some(ProfileId::DEFAULT);
 
         assert_eq!(before, None);
-        assert_eq!(
-            started.as_deref(),
-            Some("Starting opencode to list its sessions…")
-        );
+        assert_eq!(started.words, "Starting opencode to list its sessions");
+        let later = started.since + Duration::from_secs(75);
+        assert_eq!(started.waited(later), "1 min 15 s");
         assert_eq!(starting_program(&state), None, "Claude Code starts nothing");
         the_machine_mut(&mut state).profiles = vec![profile_of(HarnessKind::Codex, 0, "Personal")];
         assert_eq!(
-            starting_program(&state).as_deref(),
-            Some("Starting Codex to list its sessions…")
+            starting_program(&state).map(|starting| starting.words),
+            Some("Starting Codex to list its sessions".to_owned())
         );
     }
 
@@ -2372,7 +2399,7 @@ mod tests {
             work_requests.first().map(|outgoing| &outgoing.request),
             Some(Request::SessionsOlder(params)) if params.profile == work
         ));
-        assert_eq!(work_after_failure, Some(OlderSessions::Loading));
+        assert!(work_after_failure.is_some_and(|older| older.is_loading()));
         assert_eq!(
             default_after_failure,
             Some(OlderSessions::Failed("the request timed out".to_owned()))

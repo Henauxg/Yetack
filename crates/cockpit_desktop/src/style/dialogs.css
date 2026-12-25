@@ -691,6 +691,10 @@
   color: var(--dim);
 }
 
+.relocate-step-time {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
 /* Under the step's text, once the bytes are known. */
 .relocate-step-bar {
   grid-column: 2 / -1;

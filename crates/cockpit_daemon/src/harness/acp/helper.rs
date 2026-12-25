@@ -17,8 +17,9 @@ use tokio::time;
 use crate::harness::acp::{AcpCommand, wire};
 use crate::harness::helper_process::HelperProcess;
 use crate::harness::kept_session::{self, KeptSession, MAX_LISTED};
+use crate::process::START_TIMEOUT;
 
-/// How long the program has to start and answer. A first start can take most of a minute.
+/// How long the program has to do what it is asked, once it has started within [`START_TIMEOUT`].
 const ANSWER_TIME: Duration = Duration::from_secs(90);
 /// The longest id the daemon keeps of a session the program made.
 const MAX_ID_BYTES: usize = 1024;
@@ -30,6 +31,8 @@ pub(crate) enum HelperError {
     NotRun(#[from] io::Error),
     #[error("the profile's program exited before it answered")]
     Exited,
+    #[error("the profile's program did not start in time")]
+    NotStarted,
     #[error("the profile's program did not answer in time")]
     TimedOut,
     #[error("the profile's program does not list its past sessions")]
@@ -50,19 +53,22 @@ struct Helper {
 }
 
 impl Helper {
-    async fn start(command: AcpCommand) -> Result<Self, HelperError> {
-        let prepared = tokio::task::spawn_blocking(move || command.prepare()).await;
-        let (_, command) = prepared.map_err(io::Error::other)?;
-        Ok(Self {
-            process: HelperProcess::start(command?)?,
-            requests: 0,
-        })
-    }
-
-    async fn initialize(&mut self) -> Result<AgentCapabilities, HelperError> {
-        let answer = self.ask(wire::initialize()).await?;
-        let answer = wire::read_initialize(answer).map_err(HelperError::Refused)?;
-        Ok(answer.capabilities)
+    /// Starts the program, which says what it can do.
+    async fn start(command: AcpCommand) -> Result<(Self, AgentCapabilities), HelperError> {
+        let starting = async {
+            let prepared = tokio::task::spawn_blocking(move || command.prepare()).await;
+            let (_, command) = prepared.map_err(io::Error::other)?;
+            let mut helper = Self {
+                process: HelperProcess::start(command?)?,
+                requests: 0,
+            };
+            let answer = helper.ask(wire::initialize()).await?;
+            let answer = wire::read_initialize(answer).map_err(HelperError::Refused)?;
+            Ok((helper, answer.capabilities))
+        };
+        time::timeout(START_TIMEOUT, starting)
+            .await
+            .unwrap_or(Err(HelperError::NotStarted))
     }
 
     async fn ask(
@@ -92,14 +98,10 @@ pub(crate) async fn past_sessions(
     profile: ProfileId,
 ) -> Result<Vec<PastSession>, HelperError> {
     let sign_in = command.opening.sign_in.clone();
-    let listed = in_time(async {
-        let mut helper = Helper::start(command).await?;
-        let listed = list(&mut helper, &sign_in).await;
-        helper.process.end().await;
-        listed
-    });
-    let listed = listed.await?;
-    let listed = listed.into_iter().map(kept_session);
+    let (mut helper, capabilities) = Helper::start(command).await?;
+    let listed = in_time(list(&mut helper, capabilities, &sign_in)).await;
+    helper.process.end().await;
+    let listed = listed?.into_iter().map(kept_session);
     Ok(kept_session::past_sessions(listed, profile))
 }
 
@@ -116,13 +118,10 @@ pub(crate) async fn fork_session(
         cwd: folder,
         mcp_servers: Vec::new(),
     };
-    in_time(async {
-        let mut helper = Helper::start(command).await?;
-        let forked = fork(&mut helper, source, &sign_in).await;
-        helper.process.end().await;
-        forked
-    })
-    .await
+    let (mut helper, capabilities) = Helper::start(command).await?;
+    let forked = in_time(fork(&mut helper, capabilities, source, &sign_in)).await;
+    helper.process.end().await;
+    forked
 }
 
 async fn in_time<T>(work: impl Future<Output = Result<T, HelperError>>) -> Result<T, HelperError> {
@@ -133,10 +132,10 @@ async fn in_time<T>(work: impl Future<Output = Result<T, HelperError>>) -> Resul
 
 async fn fork(
     helper: &mut Helper,
+    capabilities: AgentCapabilities,
     source: SessionRef,
     sign_in: &str,
 ) -> Result<SessionId, HelperError> {
-    let capabilities = helper.initialize().await?;
     if !capabilities.session.fork {
         return Err(HelperError::NoFork);
     }
@@ -178,8 +177,11 @@ fn refused(error: &RpcError, sign_in: &str) -> HelperError {
     })
 }
 
-async fn list(helper: &mut Helper, sign_in: &str) -> Result<Vec<ListedSession>, HelperError> {
-    let capabilities = helper.initialize().await?;
+async fn list(
+    helper: &mut Helper,
+    capabilities: AgentCapabilities,
+    sign_in: &str,
+) -> Result<Vec<ListedSession>, HelperError> {
     if !capabilities.session.list {
         return Err(HelperError::NoList);
     }
@@ -238,6 +240,79 @@ mod tests {
         let listed = SessionList::try_from(json!({"sessions": [listed]})).unwrap();
         let sessions = listed.sessions.into_iter().map(kept_session);
         kept_session::past_sessions(sessions, ProfileId::new(1)).pop()
+    }
+
+    /// The errors and the times of a list and of a fork by a program that answers its first request
+    /// with `answer`, then says nothing.
+    ///
+    /// The clock is paused: it moves on once nothing but a timer is left to wait for. On Windows,
+    /// a read of the program's output holds it.
+    #[cfg(unix)]
+    async fn asked_of(answer: &str) -> [(HelperError, Duration); 2] {
+        use cockpit_protocol::ClaudeCommandLine;
+
+        use crate::harness::acp::{AcpEnv, Opening};
+        use crate::profiles::FromEnvironment;
+        use crate::test_script;
+
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("agent");
+        let marker = temp.path().join("answered");
+        let script = format!(
+            "#!/bin/sh\nread -r line || exit\necho '{answer}'\ntouch '{}'\n\
+             while read -r line; do :; done\n",
+            marker.display()
+        );
+        test_script::write_script(&program, &script);
+        let line = ClaudeCommandLine::parse(&program.display().to_string());
+        let command = AcpCommand {
+            command: line.unwrap().unwrap(),
+            env: AcpEnv {
+                folder: temp.path().to_owned(),
+                folder_variables: Vec::new(),
+                credentials: FromEnvironment::Remove,
+            },
+            folder: temp.path().to_owned(),
+            opening: Opening::default(),
+        };
+        let session = SessionId::new("session-1".to_owned());
+
+        let asked = time::Instant::now();
+        let listing = past_sessions(command.clone(), ProfileId::new(1));
+        let listed = test_script::clock_held_until(marker.clone(), listing).await;
+        let listed = (listed.unwrap_err(), asked.elapsed());
+        let asked = time::Instant::now();
+        let forking = fork_session(command, &session, temp.path().to_owned());
+        let forked = test_script::clock_held_until(marker, forking).await;
+        [listed, (forked.unwrap_err(), asked.elapsed())]
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_program_has_the_time_to_start() {
+        for (error, waited) in asked_of("").await {
+            assert!(matches!(error, HelperError::NotStarted), "{error:?}");
+            assert!(waited >= START_TIMEOUT, "{waited:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_starts_and_says_no_more_is_given_up() {
+        let capabilities = json!({
+            "loadSession": true,
+            "sessionCapabilities": {"list": {}, "fork": {}},
+        });
+        let answer = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"protocolVersion": 1, "agentCapabilities": capabilities},
+        });
+
+        for (error, waited) in asked_of(&answer.to_string()).await {
+            assert!(matches!(error, HelperError::TimedOut), "{error:?}");
+            assert!(waited >= ANSWER_TIME, "{waited:?}");
+        }
     }
 
     #[test]

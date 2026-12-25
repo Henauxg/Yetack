@@ -7,6 +7,7 @@ use std::time::Instant;
 use cockpit_app::format;
 use cockpit_app::state::past_sessions::{
     self, Foot, FoundSection, IdSection, OlderSessions, ResumeView, SEARCH_PAUSE, SearchStatus,
+    StartingProgram,
 };
 use cockpit_app::state::product::Product;
 use cockpit_app::state::{Loadable, NewAgentForm, actions};
@@ -81,8 +82,13 @@ pub fn ResumeSession(form: NewAgentForm) -> Element {
                             }
                             // Keyed by who is asked: another profile's program starts the line's
                             // wait again.
-                            for line in starting_program {
-                                p { key: "{asked:?}", class: "sheet-empty program-starting", "{line}" }
+                            for program in starting_program {
+                                p { key: "{asked:?}", class: "sheet-empty program-starting",
+                                    span {
+                                        "{program.words}"
+                                        ProgramWait { program }
+                                    }
+                                }
                             }
                         }
                     },
@@ -102,6 +108,17 @@ pub fn ResumeSession(form: NewAgentForm) -> Element {
                 }
             }
         }
+    }
+}
+
+/// ", 45 s", which the clock draws again each second. A screen reader hears the words alone, once.
+#[component]
+fn ProgramWait(program: StartingProgram) -> Element {
+    let Clock(clock) = use_context::<Clock>();
+    clock.read();
+    let waited = program.waited(Instant::now());
+    rsx! {
+        span { aria_hidden: true, ", {waited}" }
     }
 }
 
@@ -323,7 +340,7 @@ fn FootLine(foot: Foot) -> Element {
             }
             Button {
                 kind: ButtonKind::Plain,
-                busy: foot.older == OlderSessions::Loading,
+                busy: foot.older.is_loading(),
                 onclick: move |()| phone.change(|state, _| past_sessions::show_older(state)),
                 "{past_sessions::SHOW_OLDER}"
             }
