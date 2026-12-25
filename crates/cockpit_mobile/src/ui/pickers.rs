@@ -30,6 +30,7 @@ use super::working_folder::{self, WorkingFolder};
 use super::{attachments, composer};
 use crate::agents_view;
 use crate::composer_view::{self, MenuRow};
+use crate::message_images::MessageTo;
 use crate::phone::Phone;
 use crate::phone_state::{Grouping, Picker, Screen};
 use crate::platform::Platform;
@@ -405,7 +406,11 @@ fn CommandMenu(agent: AgentId) -> Element {
             }
             // Keyed by position: Claude Code may list two commands under one name.
             for (at, row) in rows.into_iter().enumerate() {
-                CommandMenuRow { key: "{at}", agent, row }
+                CommandMenuRow {
+                    key: "{at}",
+                    row,
+                    onpick: move |entry| pick_entry(phone, agent, entry, false),
+                }
             }
         }
     }
@@ -542,7 +547,7 @@ fn TerminalName(shown: DockedTerminal) -> Element {
 
 /// Acts on a row of the slash button's menu, and closes the menu.
 /// `typed`: the list of a "/" word, whose message has the focus and the caret already.
-fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick, typed: bool) {
+pub(super) fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick, typed: bool) {
     let command = matches!(entry, MenuPick::Command(_)) && !typed;
     let mut window = None;
     phone.change_with_drafts(|state, drafts| {
@@ -552,21 +557,20 @@ fn pick_entry(phone: Phone, agent: AgentId, entry: MenuPick, typed: bool) {
     });
     phone.change_phone(|own| own.picker = None);
     if window == Some(WindowAction::ChooseImages) {
-        attachments::choose_images(phone, agent);
+        attachments::choose_images(phone, MessageTo::Agent(agent));
     }
     if command {
         composer::focus_message(agent);
     }
 }
 
-/// A row of the slash button's menu, or of the list of a "/" word being `typed`.
+/// A row of the slash button's menu, or of the list of a "/" word being typed.
 #[component]
-pub fn CommandMenuRow(agent: AgentId, row: MenuRow, #[props(default)] typed: bool) -> Element {
-    let phone: Phone = use_context();
+pub fn CommandMenuRow(row: MenuRow, onpick: EventHandler<MenuPick>) -> Element {
     let pick = row.pick();
     let onclick = move |_| {
         if let Some(entry) = pick.clone() {
-            pick_entry(phone, agent, entry, typed);
+            onpick.call(entry);
         }
     };
     match row {

@@ -23,6 +23,7 @@ mod dictation;
 mod file_pick;
 mod file_view;
 mod files_view;
+mod first_message;
 mod key;
 mod left_keys;
 mod machines_view;

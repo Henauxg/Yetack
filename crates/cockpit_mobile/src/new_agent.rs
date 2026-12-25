@@ -57,11 +57,11 @@ impl PhoneState {
         self.open(Screen::NewAgent);
     }
 
-    /// Goes back from the form. One that starts an agent, or that holds a message or a name, is
-    /// kept for the next time: the back gesture is easy to make by accident.
+    /// Goes back from the form. One that starts an agent, or that holds a message, an image or a
+    /// name, is kept for the next time: the back gesture is easy to make by accident.
     pub fn leave_new_agent(&mut self, state: &mut AppState, drafts: &Drafts) {
         let form = state.ui.pages.new_agent();
-        if !form.is_some_and(|form| form.starting || holds_text(drafts)) {
+        if !form.is_some_and(|form| form.starting || holds_message(drafts)) {
             pages::close(state, PageKey::NewAgent);
         }
         self.back();
@@ -154,7 +154,12 @@ impl PhoneState {
     }
 }
 
-/// Whether the form holds a message or a name, which closing it would lose.
+/// Whether the form holds something that closing it would lose.
+fn holds_message(drafts: &Drafts) -> bool {
+    holds_text(drafts) || !drafts.new_agent.prompt.images.is_empty()
+}
+
+/// Whether the form holds a message's text or a name, which the app keeps on disk.
 pub fn holds_text(drafts: &Drafts) -> bool {
     let draft = &drafts.new_agent;
     !draft.prompt.text.trim().is_empty() || !draft.name.trim().is_empty()
@@ -179,11 +184,12 @@ pub fn can_start(form: &NewAgentForm, folder: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::prompt_box::{self, PromptField};
     use cockpit_app::state::{self, ConnectionState, NewAgentTab, Outgoing, machines};
-    use cockpit_protocol::{Method, ResponseBody};
+    use cockpit_protocol::{Base64, Image, ImageMediaType, Method, Request, ResponseBody};
 
     use super::*;
-    use crate::demo;
+    use crate::{demo, saved_form};
 
     /// The demo, with the form open over its list.
     fn on_the_form() -> (AppState, PhoneState, Drafts) {
@@ -280,6 +286,33 @@ mod tests {
             (Some(NewAgentTab::Resume), "Fix the tides".to_owned())
         );
         assert_eq!(drafts.new_agent.prompt.text, "");
+    }
+
+    /// The app keeps no image on disk, so the form's stay in memory alone.
+    #[test]
+    fn back_keeps_a_form_that_holds_an_image_alone() {
+        let (mut state, mut phone, mut drafts) = on_the_form();
+        let image = Image {
+            media_type: ImageMediaType::Png,
+            data: Base64::encode(b"shot"),
+        };
+        let field = PromptField::NewAgent;
+        prompt_box::add_image(&mut state, &mut drafts, field, image.clone()).unwrap();
+
+        phone.leave_new_agent(&mut state, &drafts);
+        let on_disk = saved_form::collect(&state, &drafts, &phone.servers);
+        phone.open_new_agent(&mut state, &mut drafts);
+        let sent = actions::start_agent(&mut state, &drafts);
+
+        assert_eq!(on_disk, None);
+        assert_eq!(drafts.new_agent.prompt.images.first(), Some(&image));
+        let [outgoing] = sent.as_slice() else {
+            panic!("one start: {sent:?}");
+        };
+        let Request::AgentStart(params) = &outgoing.request else {
+            panic!("a start: {outgoing:?}");
+        };
+        assert_eq!(params.prompt.as_ref().unwrap().images, [image]);
     }
 
     #[test]

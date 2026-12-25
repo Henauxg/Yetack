@@ -2,9 +2,27 @@
 
 use std::sync::Arc;
 
-use cockpit_app::state::AppState;
 use cockpit_app::state::sending::{SendingId, SendingPlace};
+use cockpit_app::state::{AppState, Drafts};
 use cockpit_protocol::{AgentId, Image, ItemBody, ItemId};
+
+/// Whose message is being written, which the images picked join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MessageTo {
+    Agent(AgentId),
+    /// The first message of the new agent form.
+    NewAgent,
+}
+
+/// The images of the message being written.
+pub fn written(drafts: &Drafts, to: MessageTo) -> &[Image] {
+    match to {
+        MessageTo::Agent(agent) => drafts
+            .draft(agent)
+            .map_or(&[][..], |draft| draft.images.as_slice()),
+        MessageTo::NewAgent => &drafts.new_agent.prompt.images,
+    }
+}
 
 /// The images of the message `item`, in its order.
 pub fn sent(state: &AppState, agent: AgentId, item: ItemId) -> Vec<Arc<Image>> {

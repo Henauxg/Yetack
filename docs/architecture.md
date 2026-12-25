@@ -1273,7 +1273,8 @@ The paths are in `crates/cockpit_mobile/src/`.
   - The folder has a screen of its own (`ui/folder_page.rs`), which the move page uses too: a path field, the folders its machine lists as the user types, and the recent folders. Leaving that screen takes the folder typed. The other choices are menus that slide up (`ui/new_agent_sheets.rs`).
   - Back, or the ✕, keeps a form that holds a message or a name, since the gesture is easy to make by accident. Cancel drops it.
   - The page of an agent that starts takes the form's place. If the user left the form meanwhile, the agent only joins the list.
-  - The first message is text alone: no image, and no list of commands.
+  - The first message takes images as a chat's does (`ui/attachments.rs`), and Start waits while the page reads them. They stay in memory: the form kept on disk has none.
+  - A "/" word lists the commands and skills over the fields above it (`first_message`, `ui/slash_list.rs`). The agent has not started, so they are those of another agent, chosen as on the desktop (`state::field_palette`), and a note says so when that one runs in another folder.
 - The move page (`relocate`, `ui/relocate.rs`) moves or forks a conversation to another folder, profile or machine. The form, its checks and its steps are the shared state's (`state::relocate`, `state::transfer`, `state::move_progress`), and its words are both apps' (`state::move_page`).
   - The agent menu's row "Working folder" opens a sheet (`ui/working_folder.rs`): Fork to and Move to, then the branch's name to copy, the uncommitted files and the branch on GitHub.
   - Each row of the page shows where the conversation is and where it goes. The machine and the profile open menus that slide up (`ui/relocate_sheets.rs`), and the folder its screen.
