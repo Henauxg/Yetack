@@ -13,6 +13,7 @@ use super::file::FilePage;
 use super::files::FilesPage;
 use super::folder_page::FolderPage;
 use super::images::ImageViewer;
+use super::lock::{self, Finger, LockPage};
 use super::machines::Machines;
 use super::mcp::{McpServerPage, McpServersPage};
 use super::model_servers::{AddModelServer, ModelServerPage};
@@ -24,6 +25,7 @@ use super::profile_order::ProfileOrder;
 use super::profiles::{ProfileList, ProfilePage};
 use super::projects::{ProjectPage, ProjectsPage};
 use super::relocate::RelocatePage;
+use super::settings::SettingsPage;
 use super::ssh_key::SshKey;
 use super::stopped::Stopped;
 use super::subagent_page::SubagentPage;
@@ -44,12 +46,13 @@ const PAGE_SCRIPT: &str = include_str!("app.js");
 #[component]
 pub fn App() -> Element {
     let startup: Startup = use_context();
-    let voice = match &startup.run {
-        Run::Demo(_) => Voice::MadeUp,
-        Run::Live(_) | Run::Still => Voice::Users,
+    let (voice, finger) = match &startup.run {
+        Run::Demo(_) => (Voice::MadeUp, Finger::MadeUp),
+        Run::Live(_) | Run::Still => (Voice::Users, Finger::Users),
     };
     let phone = use_phone(startup);
     dictate::use_speech(phone, voice);
+    lock::use_lock(phone, finger);
     use_clock();
     use_future(move || async move {
         let mut page = document::eval(PAGE_SCRIPT);
@@ -65,8 +68,9 @@ pub fn App() -> Element {
         let phone = phone.phone.read();
         !phone.screens.is_empty() || phone.is_covered()
     };
+    let locked = use_memo(move || phone.lock.read().is_locked());
     rsx! {
-        div { class: "app",
+        div { class: "app", inert: locked().then_some(true),
             div { class: "screen", inert: covered.then_some(true), Agents {} }
             for depth in 0..MAX_SCREENS {
                 Layer { key: "{depth}", depth }
@@ -76,6 +80,7 @@ pub fn App() -> Element {
             Notes {}
             PickerSheet {}
         }
+        LockPage {}
     }
 }
 
@@ -126,6 +131,7 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Machines => rsx! { Machines {} },
                 Screen::AddServer => rsx! { AddServer {} },
                 Screen::SshKey => rsx! { SshKey {} },
+                Screen::Settings => rsx! { SettingsPage {} },
                 Screen::Stop(machine) => rsx! { Stopped { machine } },
                 Screen::Projects => rsx! { ProjectsPage {} },
                 Screen::Project => rsx! { ProjectPage {} },

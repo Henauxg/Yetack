@@ -1,5 +1,5 @@
 /// <reference lib="deno.ns" />
-import { assertEquals, loadPageScript } from "./page_script_testing.js";
+import { assertEquals, loadPageScript } from "../../../cockpit_app/page_scripts/testing.js";
 
 const { matchesIn, stopsOf, firstBelow, placed, nearView, sameRange } = await loadPageScript(
   new URL("./find_stops.js", import.meta.url),

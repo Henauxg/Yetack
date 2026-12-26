@@ -62,7 +62,8 @@ for abi in $abis; do
     mkdir -p "$project/app/src/main/res" "$project/app/src/main/$classes"
     cp -R "$root/crates/$package/android/res/." "$project/app/src/main/res/"
     # dx takes MainActivity.kt alone.
-    cp "$root/crates/$package/android/Speech.kt" "$project/app/src/main/$classes/"
+    cp "$root/crates/$package/android/AppLock.kt" "$root/crates/$package/android/Speech.kt" \
+        "$project/app/src/main/$classes/"
     "$dx" build --android --target "$(triple "$abi")" --package "$package" --features app \
         --cargo-args=--locked
     [ -f "$project/app/src/main/jniLibs/$abi/libmain.so" ] || fail "dx built no $abi library"

@@ -1,6 +1,6 @@
 //! What the app keeps in its own folder: the servers, the host keys the user confirmed, the
 //! messages not sent yet, the new agent form that holds one, the agent whose page is open, the
-//! preferences, and the choices for dictation.
+//! preferences, the choices for dictation, and those for the app's lock.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,7 @@ use cockpit_app::prefs::Prefs;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::app_lock::LockSettings;
 use crate::dictation::DictationSettings;
 use crate::private_file;
 use crate::saved_agent::SavedAgent;
@@ -20,6 +21,7 @@ const SERVERS_FILE: &str = "servers.json";
 const UNSENT_FILE: &str = "unsent.json";
 const OPEN_PAGE_FILE: &str = "open_page.json";
 const DICTATION_FILE: &str = "dictation.json";
+const LOCK_FILE: &str = "lock.json";
 const PREFS_FILE: &str = "prefs.json";
 const KNOWN_HOSTS_FILE: &str = "known_hosts";
 
@@ -140,6 +142,15 @@ impl Storage {
 
     pub fn save_dictation(&self, settings: &DictationSettings) -> Result<(), StorageError> {
         write(self.folder.join(DICTATION_FILE), settings)
+    }
+
+    /// A missing file leaves the lock on.
+    pub fn lock(&self) -> Result<LockSettings, StorageError> {
+        read(self.folder.join(LOCK_FILE))
+    }
+
+    pub fn save_lock(&self, settings: LockSettings) -> Result<(), StorageError> {
+        write(self.folder.join(LOCK_FILE), &settings)
     }
 
     fn servers_file(&self) -> PathBuf {
@@ -290,6 +301,24 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             saved
         );
+    }
+
+    #[test]
+    fn the_choices_for_the_lock_read_back_from_their_pinned_form() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        assert_eq!(storage.lock().unwrap(), LockSettings::default());
+        let file = temp.path().join("lock.json");
+        for after in ["leaving", "minute", "five_minutes", "quarter_hour", "hour"] {
+            let saved = serde_json::json!({ "on": false, "after": after });
+            std::fs::write(&file, saved.to_string()).unwrap();
+
+            storage.save_lock(storage.lock().unwrap()).unwrap();
+
+            let text = std::fs::read_to_string(&file).unwrap();
+            let again: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(again, saved);
+        }
     }
 
     #[test]

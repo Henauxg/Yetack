@@ -18,6 +18,7 @@ typealias BuildConfig = io.github.henauxg.yetack.BuildConfig
 class MainActivity : WryActivity() {
     private var page: WebView? = null
     private var speech: Speech? = null
+    private var lock: AppLock? = null
 
     // How many times in a row the page's process ended soon after a start.
     private var pagesGone = 0
@@ -25,10 +26,11 @@ class MainActivity : WryActivity() {
     // The page has one address: its own screens are what back goes through.
     override val handleBackNavigation = false
 
-    // The page loads after this call, so it finds the speech recognizer from its start.
+    // The page loads after this call, so it finds what the app offers it from its start.
     override fun onWebViewCreate(webView: WebView) {
         page = webView
         speech = Speech(this, webView).also { webView.addJavascriptInterface(it, "yetackSpeech") }
+        lock = AppLock(this, webView).also { webView.addJavascriptInterface(it, "yetackLock") }
     }
 
     override fun onRequestPermissionsResult(
@@ -40,17 +42,41 @@ class MainActivity : WryActivity() {
         if (requestCode == Speech.MICROPHONE_REQUEST) speech?.permissionAnswered()
     }
 
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == AppLock.REQUEST) lock?.closed(resultCode)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lock?.started()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lock?.resumed()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        lock?.paused()
+    }
+
     override fun onStop() {
         super.onStop()
         speech?.leave()
+        lock?.stopped()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (started) startAfresh()
         started = true
         pagesGone = takePagesGone()
-        // The app reads it as it starts, in the call below.
+        // The app reads both as it starts, in the call below.
         if (pagesGone == 1) Os.setenv("YETACK_REOPENS_PAGE", "1", true)
+        if (AppLock.isSecure(this)) Os.setenv("YETACK_HAS_PIN", "1", true)
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(
             this,

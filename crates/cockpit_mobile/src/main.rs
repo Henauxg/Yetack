@@ -8,6 +8,7 @@ mod add_server_form;
 mod agent_actions;
 mod agents_view;
 mod app;
+mod app_lock;
 mod arguments;
 mod banner;
 mod blocks_places;
@@ -66,6 +67,7 @@ use cockpit_app::state;
 use cockpit_app::state::AppState;
 use tracing_subscriber::EnvFilter;
 
+use crate::app_lock::{AppLock, LockSettings};
 use crate::arguments::Arguments;
 use crate::dictation::{Dictation, DictationSettings};
 use crate::page_images::PageImages;
@@ -81,11 +83,12 @@ fn main() -> anyhow::Result<()> {
     init_log();
     let arguments = Arguments::parse(arguments::command_line())?;
     let platform = Platform::new()?;
-    let (state, phone, dictation, run) = match arguments.demo {
+    let (state, phone, dictation, lock, run) = match arguments.demo {
         Some(scene) => {
             let (state, phone) = demo::scene(scene);
             let samples = demo::samples(&state);
-            (state, phone, demo::dictation(scene), Run::Demo(samples))
+            let (dictation, lock) = (demo::dictation(scene), demo::lock(scene));
+            (state, phone, dictation, lock, Run::Demo(samples))
         }
         None => {
             let (state, phone, run) = start(&platform, arguments.data, platform::reopens_page());
@@ -93,7 +96,8 @@ fn main() -> anyhow::Result<()> {
                 Run::Live(storage) => saved_dictation(storage),
                 Run::Demo(_) | Run::Still => Dictation::default(),
             };
-            (state, phone, dictation, run)
+            let lock = AppLock::new(saved_lock(&run), platform::has_pin());
+            (state, phone, dictation, lock, run)
         }
     };
     platform::launch(Startup {
@@ -101,6 +105,7 @@ fn main() -> anyhow::Result<()> {
         state,
         phone,
         dictation,
+        lock,
         run,
         images: PageImages::default(),
     });
@@ -174,6 +179,17 @@ fn saved_dictation(storage: &Storage) -> Dictation {
     Dictation::with_settings(settings)
 }
 
+/// The lock is on if the app has no saved choice, or cannot read it.
+fn saved_lock(run: &Run) -> LockSettings {
+    let Run::Live(storage) = run else {
+        return LockSettings::default();
+    };
+    storage.lock().unwrap_or_else(|error| {
+        tracing::warn!("{}", state::error_chain(&error));
+        LockSettings::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use cockpit_app::machine::MachineId;
@@ -243,6 +259,24 @@ mod tests {
         assert_eq!(Grouping::of(&again), Grouping::Machine);
         assert_eq!(damaged.prefs, defaults, "the app starts all the same");
         assert_eq!(Grouping::of(&damaged), Grouping::ProjectThenMachine);
+    }
+
+    #[test]
+    fn the_lock_is_on_until_the_file_says_otherwise() {
+        let temp = tempfile::tempdir().unwrap();
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        let run = Run::Live(storage.clone());
+        let off = LockSettings {
+            on: false,
+            ..LockSettings::default()
+        };
+
+        assert!(saved_lock(&run).on);
+        storage.save_lock(off).unwrap();
+        assert_eq!(saved_lock(&run), off);
+        std::fs::write(temp.path().join("lock.json"), "damaged").unwrap();
+        assert!(saved_lock(&run).on);
+        assert!(saved_lock(&Run::Still).on);
     }
 
     #[test]

@@ -107,13 +107,20 @@ pub fn DraftField(
 
 /// Something to turn on and off, with what it does as it stands.
 #[component]
-pub fn SwitchRow(label: String, hint: String, on: bool, onclick: EventHandler<()>) -> Element {
+pub fn SwitchRow(
+    label: String,
+    hint: String,
+    on: bool,
+    #[props(default)] disabled: bool,
+    onclick: EventHandler<()>,
+) -> Element {
     rsx! {
         button {
             class: "switch-row",
             r#type: "button",
             role: "switch",
             aria_checked: on,
+            disabled,
             onclick: move |_| onclick.call(()),
             span { class: "choice-text",
                 span { class: "switch-label", "{label}" }

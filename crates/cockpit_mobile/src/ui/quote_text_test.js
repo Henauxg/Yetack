@@ -1,8 +1,5 @@
 /// <reference lib="deno.ns" />
-import {
-  assertEquals,
-  loadPageScript,
-} from "../../../cockpit_desktop/src/ui/page_script_testing.js";
+import { assertEquals, loadPageScript } from "../../../cockpit_app/page_scripts/testing.js";
 
 const { nearestPlace, packText, placeInPacked } = await loadPageScript(
   new URL("./quote_text.js", import.meta.url),

@@ -212,11 +212,12 @@ pub fn use_speech(phone: Phone, voice: Voice) {
     use_last_words_awaited(phone);
 }
 
-/// Nobody sees that the phone listens once another screen or a menu covers the field.
+/// Nobody sees that the phone listens once another screen, a menu or the lock covers the field.
 fn use_ended_out_of_sight(phone: Phone) {
     let place = use_memo(move || {
         let own = phone.phone.read();
-        (own.screens.last().copied(), own.is_covered())
+        let is_locked = phone.lock.read().is_locked();
+        (own.screens.last().copied(), own.is_covered() || is_locked)
     });
     use_effect(move || {
         let (screen, covered) = place();
@@ -257,6 +258,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::app_lock::AppLock;
     use crate::phone::testing;
     use crate::phone_state::{PhoneState, Picker, Screen};
     use crate::{composer_view, demo, quotes_view};
@@ -540,6 +542,25 @@ mod tests {
             assert_eq!(phone.dictation.peek().session, None, "{by}");
             assert_eq!(message(phone, agent).as_deref(), Some("Now run it"), "{by}");
         }
+    }
+
+    /// The user may leave while Android asks about the microphone, and answer once the app locked.
+    #[tokio::test(start_paused = true)]
+    async fn the_phone_does_not_listen_under_the_lock() {
+        let (state, own, agent) = demo::opened();
+        let (mut dom, phone) = app(state, own);
+        dom.in_scope(ScopeId::APP, || phone.dictate(Field::Message(agent)));
+        testing::run_for(&mut dom, Duration::from_millis(50)).await;
+        let starting = phone.dictation.peek().session.is_some();
+
+        dom.in_scope(ScopeId::APP, || {
+            let mut lock = phone.lock;
+            lock.set(AppLock::made_up(/* is_locked */ true));
+        });
+        testing::run_for(&mut dom, Duration::from_millis(50)).await;
+
+        assert!(starting);
+        assert_eq!(phone.dictation.peek().session, None);
     }
 
     #[tokio::test(start_paused = true)]

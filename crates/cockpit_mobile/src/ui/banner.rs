@@ -152,12 +152,13 @@ pub fn AgentBanner() -> Element {
 }
 
 /// Closes the banner once its time is over, or once it no longer shows. Its time counts while the
-/// app is in front: one that comes behind other apps waits for the user.
+/// user sees the app: one that comes behind other apps, or under the lock, waits.
 fn use_life(phone: Phone, named: Memo<Option<Named>>) {
     let mut counting = use_hook(|| CopyValue::new(None::<Task>));
     let shown = use_memo(move || named.read().as_ref().map(|named| named.banner.number));
+    let seen = use_memo(move || phone.is_seen());
     use_effect(move || {
-        let (shown, in_front) = (shown(), (phone.is_in_front)());
+        let (shown, seen) = (shown(), seen());
         if let Some(task) = counting.take() {
             task.cancel();
         }
@@ -173,7 +174,7 @@ fn use_life(phone: Phone, named: Memo<Option<Named>>) {
             }
             return;
         };
-        if in_front {
+        if seen {
             counting.set(Some(spawn(async move {
                 tokio::time::sleep(LIFE).await;
                 phone.change_phone(|own| own.close_banner(number));
@@ -188,6 +189,7 @@ mod tests {
     use cockpit_protocol::AgentStatus;
 
     use super::*;
+    use crate::app_lock::AppLock;
     use crate::demo;
     use crate::phone::testing;
     use crate::phone_state::{PhoneState, Screen};
@@ -250,6 +252,27 @@ mod tests {
         testing::run_for(&mut dom, LIFE + MOMENT).await;
 
         assert!(behind);
+        assert!(!is_up(phone));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_banner_that_comes_under_the_lock_waits_for_the_user() {
+        let (mut dom, phone) = opened();
+        let set_locked = |dom: &VirtualDom, locked| {
+            dom.in_scope(ScopeId::APP, || {
+                let mut lock = phone.lock;
+                lock.set(AppLock::made_up(locked));
+            });
+        };
+        set_locked(&dom, true);
+        dom.in_scope(ScopeId::APP, || raise(phone));
+
+        testing::run_for(&mut dom, LIFE * 10).await;
+        let locked = is_up(phone);
+        set_locked(&dom, false);
+        testing::run_for(&mut dom, LIFE + MOMENT).await;
+
+        assert!(locked);
         assert!(!is_up(phone));
     }
 

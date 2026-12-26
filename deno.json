@@ -17,7 +17,7 @@
     "checkJs": true,
     "strict": false,
     "lib": ["dom", "dom.iterable", "esnext"],
-    "types": ["./page_scripts.d.ts"]
+    "types": ["./crates/cockpit_app/page_scripts/page_scripts.d.ts"]
   },
   "exclude": ["crates/cockpit_app/assets/"]
 }

@@ -6752,3 +6752,46 @@ button.map-row:active {
     display: none;
   }
 }
+
+/* The lock, and the settings. */
+
+.lock-page {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px 40px 96px;
+  background: var(--bg);
+}
+.lock-page.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+.lock-page h1 {
+  margin-bottom: 8px;
+  font-size: 20px;
+  font-weight: 600;
+}
+.lock-page .button {
+  min-height: 44px;
+  padding: 0 22px;
+}
+.settings > .profile-section:first-child {
+  border-top-color: transparent;
+}
+.settings .choice {
+  padding: 4px 0;
+}
+.settings .choice > .icon {
+  color: var(--muted);
+}
+.settings .fold-clip > .button {
+  align-self: flex-start;
+}
+.switch-row:disabled .switch-label,
+.switch-row:disabled .switch {
+  opacity: 0.55;
+}

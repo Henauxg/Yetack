@@ -33,6 +33,9 @@ const FLAG_ACTIVITY_NEW_TASK: i32 = 0x1000_0000;
 /// `MainActivity.kt` sets it in an app that starts again because its web view ended.
 const REOPENS_PAGE_VAR: &str = "YETACK_REOPENS_PAGE";
 
+/// `MainActivity.kt` sets it on a phone that has a PIN, a pattern or a password.
+const HAS_PIN_VAR: &str = "YETACK_HAS_PIN";
+
 /// The Java machine, and the app's context in it.
 pub struct Android {
     vm: JavaVM,
@@ -354,6 +357,11 @@ impl Platform {
 /// `MainActivity.kt` says so.
 pub fn reopens_page() -> bool {
     std::env::var_os(REOPENS_PAGE_VAR).is_some()
+}
+
+/// Whether the phone has a PIN, a pattern or a password as the app starts.
+pub fn has_pin() -> bool {
+    std::env::var_os(HAS_PIN_VAR).is_some()
 }
 
 pub fn launch(startup: Startup) {

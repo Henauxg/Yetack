@@ -4,7 +4,8 @@ window.yetackBack = () => {
   const selection = document.getSelection();
   const { anchorNode: anchor } = selection;
   const holder = anchor instanceof Element ? anchor : anchor?.parentElement;
-  if (holder?.closest(".quotable, .code-lines") && !selection.isCollapsed) {
+  const inReach = holder?.closest(".quotable, .code-lines") && !holder.closest("[inert]");
+  if (inReach && !selection.isCollapsed) {
     selection.removeAllRanges();
     return true;
   }

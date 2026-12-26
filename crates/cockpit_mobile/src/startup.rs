@@ -4,6 +4,7 @@ use cockpit_app::sample::SampleAgent;
 use cockpit_app::state::AppState;
 use cockpit_protocol::AgentId;
 
+use crate::app_lock::AppLock;
 use crate::dictation::Dictation;
 use crate::page_images::PageImages;
 use crate::phone_state::PhoneState;
@@ -17,6 +18,7 @@ pub struct Startup {
     pub state: AppState,
     pub phone: PhoneState,
     pub dictation: Dictation,
+    pub lock: AppLock,
     pub run: Run,
     pub images: PageImages,
 }
