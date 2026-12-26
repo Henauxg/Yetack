@@ -44,7 +44,7 @@ use super::{
 };
 use crate::machine::MachineId;
 use crate::path_style;
-use crate::prefs::{ClearedFolders, ProfileColor};
+use crate::prefs::{ClearedFolders, ProfileColor, ProfileLetters};
 
 /// The most transcript items one history request asks for.
 pub const HISTORY_PAGE: u16 = 100;
@@ -288,9 +288,10 @@ pub enum Purpose {
     Reopen,
     /// `profiles.list`: whether each profile is signed in.
     Profiles,
-    /// `profiles.add` from the "Add a profile" page, with the color picked there.
+    /// `profiles.add` from the "Add a profile" page, with the color and the letters picked there.
     ProfileAdded {
         color: ProfileColor,
+        letters: ProfileLetters,
     },
     /// `profiles.change`: a rename or the environment choice.
     ProfileChanged,
@@ -1218,11 +1219,12 @@ pub fn apply_response(
             }
             other => profiles::listed(state, machine, other.map_err(|failure| failure.message)),
         },
-        Purpose::ProfileAdded { color } => {
+        Purpose::ProfileAdded { color, letters } => {
             profiles::added(
                 state,
                 machine,
                 color,
+                &letters,
                 result.map_err(|failure| failure.message),
             );
         }

@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
-use cockpit_app::prefs::{MAX_PROFILE_LETTERS, ProfileColor};
+use cockpit_app::prefs::{MAX_PROFILE_LETTERS, ProfileColor, ProfileLetters};
 use cockpit_app::state::model_servers::{self, ServerSwitch};
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::product::Product;
@@ -44,6 +44,7 @@ use crate::{bridge, local};
 
 /// The ids of the add page's fields, for their labels and the page's script.
 const ADD_NAME_FIELD_ID: &str = "add-profile-name";
+const ADD_LETTERS_FIELD_ID: &str = "add-profile-letters";
 const ADD_FOLDER_FIELD_ID: &str = "add-profile-folder";
 const ADD_COMMAND_FIELD_ID: &str = "add-profile-command";
 const ADD_VARIABLES_FIELD_ID: &str = "add-profile-variables";
@@ -1222,20 +1223,21 @@ fn CardPlan(machine: MachineId, profile: ProfileId) -> Element {
     }
 }
 
-/// The two steps of a new profile: its name, color, folder and environment choice, then, once the
-/// daemon added it, how to sign in to it.
+/// The two steps of a new profile: its name, letters, color, folder and environment choice, then,
+/// once the daemon added it, how to sign in to it.
 #[component]
 pub fn AddProfilePage(form: AddProfileForm) -> Element {
     let cockpit: Cockpit = use_context();
-    let (name, folder, can_add) = {
+    // The fields start from the drafts, then follow the keyboard alone.
+    let seed = use_hook(|| cockpit.drafts.peek().add_profile.clone());
+    let (can_add, name_letters) = {
         let drafts = cockpit.drafts.read();
         let draft = &drafts.add_profile;
-        let can_add = profiles::can_add_profile(&form, draft);
-        (draft.name.clone(), draft.folder.clone(), can_add)
+        (
+            profiles::can_add_profile(&form, draft),
+            ProfileLetters::of_name(&draft.name),
+        )
     };
-    // The fields start from the drafts, then follow the keyboard alone.
-    let name_seed = use_hook(|| name.clone());
-    let folder_seed = use_hook(|| folder.clone());
     let harness = form.program.harness();
     let product = form.program;
     let program = product.name();
@@ -1326,7 +1328,7 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                                 r#type: "text",
                                 spellcheck: false,
                                 placeholder: "Work",
-                                initial_value: "{name_seed}",
+                                initial_value: "{seed.name}",
                                 onmounted: move |event| async move {
                                     // The page may have closed already: nothing to focus then.
                                     let _ = event.data().set_focus(true).await;
@@ -1337,6 +1339,21 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                                         bridge::set_field_text(ADD_FOLDER_FIELD_ID, folder);
                                     }
                                 },
+                                onkeydown: add_on_command_enter,
+                            }
+                        }
+                        div { class: "field-group letters-field",
+                            label { class: "field-label", r#for: ADD_LETTERS_FIELD_ID, title: LETTERS_HELP, "Letters" }
+                            input {
+                                id: ADD_LETTERS_FIELD_ID,
+                                class: "text-input",
+                                r#type: "text",
+                                spellcheck: false,
+                                maxlength: "{MAX_PROFILE_LETTERS}",
+                                title: LETTERS_HELP,
+                                placeholder: name_letters.as_str(),
+                                initial_value: "{seed.letters}",
+                                oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| drafts.add_profile.letters = event.value()),
                                 onkeydown: add_on_command_enter,
                             }
                         }
@@ -1362,7 +1379,7 @@ pub fn AddProfilePage(form: AddProfileForm) -> Element {
                                 r#type: "text",
                                 spellcheck: false,
                                 placeholder: folder_placeholder,
-                                initial_value: "{folder_seed}",
+                                initial_value: "{seed.folder}",
                                 oninput: move |event: FormEvent| cockpit.with_drafts(|_, drafts| profiles::type_profile_folder(drafts, event.value())),
                                 onkeydown: add_on_command_enter,
                             }

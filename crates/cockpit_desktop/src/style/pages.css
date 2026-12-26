@@ -133,6 +133,11 @@
     flex: none;
   }
 
+  /* The colors go under the name and the letters. */
+  .add-profile .form-row {
+    grid-template-columns: minmax(0, 1fr) 74px;
+  }
+
   .page-footer.row {
     flex-direction: column;
     align-items: stretch;

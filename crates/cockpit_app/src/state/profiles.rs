@@ -1496,7 +1496,10 @@ pub fn add_profile(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
                 ModelServerLogin::Placeholder
             },
         }),
-        purpose: Purpose::ProfileAdded { color: form.color },
+        purpose: Purpose::ProfileAdded {
+            color: form.color,
+            letters: ProfileLetters::new(&draft.letters),
+        },
         to: form.machine,
     }]
 }
@@ -1582,18 +1585,20 @@ fn keep_listed(state: &mut AppState, machine: MachineId, result: Result<Response
 }
 
 /// An answer to `profiles.add`: the page shows how to sign in to the profile, which keeps the
-/// color picked. A form that did not send this request, on another machine or opened since, stays
-/// as it is.
+/// color and the letters picked. A form that did not send this request, on another machine or opened
+/// since, stays as it is.
 pub fn added(
     state: &mut AppState,
     machine: MachineId,
     color: ProfileColor,
+    letters: &ProfileLetters,
     result: Result<ResponseBody, String>,
 ) {
     let outcome = match result {
         Ok(ResponseBody::Profile(profile_state)) => {
             let id = profile_state.profile.id;
             set_color(state, machine, id, color);
+            set_letters(state, machine, id, letters.as_str());
             keep_state(state, machine, profile_state);
             Ok(id)
         }
@@ -1645,7 +1650,7 @@ mod tests {
     use crate::state::fixtures::{MACHINE, codex_state, profile_of, the_machine, the_machine_mut};
     use crate::state::folder_field::FieldOwner;
     use crate::state::ui_state::{Dialog, FormMenu};
-    use crate::state::{ConnectionState, actions, folder_field, state_with, summary};
+    use crate::state::{ConnectionState, actions, folder_field, requests, state_with, summary};
 
     fn work() -> ProfileId {
         ProfileId::new(1)
@@ -2596,6 +2601,7 @@ mod tests {
 
         let color = form(&state).color;
         let proposed = type_profile_name(&state, &mut drafts, "Client Work".to_owned());
+        drafts.add_profile.letters = " c l".to_owned();
         let request = add_profile(&mut state, &drafts);
         let twice = add_profile(&mut state, &drafts);
         let new = named(
@@ -2607,6 +2613,7 @@ mod tests {
             &mut state,
             MACHINE,
             color,
+            &ProfileLetters::new("cl"),
             Ok(ResponseBody::Profile(ProfileState {
                 profile: new.clone(),
                 sign_in: SignIn::NotSignedIn,
@@ -2624,7 +2631,11 @@ mod tests {
         let [
             Outgoing {
                 request: Request::ProfilesAdd(params),
-                purpose: Purpose::ProfileAdded { color: sent },
+                purpose:
+                    Purpose::ProfileAdded {
+                        color: sent,
+                        letters,
+                    },
                 to: MACHINE,
             },
         ] = request.as_slice()
@@ -2634,9 +2645,12 @@ mod tests {
         assert_eq!(params.name, "Client Work");
         assert_eq!(params.folder, None);
         assert_eq!(*sent, ProfileColor::Sand);
+        assert_eq!(letters.as_str(), "cl");
         assert_eq!(twice, []);
         assert_eq!(form(&state).added, Some(new.id));
         assert_eq!(color_of(&state, new.id), ProfileColor::Sand);
+        let shown = label(&state, MACHINE, new.id).map(|label| label.letters);
+        assert_eq!(shown, Some(ProfileLetters::new("cl")));
         assert_eq!(
             the_machine(&state).sign_ins.sign_in(new.id),
             Some(SignIn::NotSignedIn)
@@ -2653,6 +2667,42 @@ mod tests {
                 ..ProfilesView::default()
             }))
         );
+    }
+
+    /// None typed takes those of the name, also over those kept for the id of an older profile.
+    #[test]
+    fn a_new_profile_shows_the_letters_typed_else_those_of_its_name() {
+        let shown = |typed: &str| {
+            let mut state = state_with(Vec::new());
+            three_profiles(&mut state);
+            let id = ProfileId::new(3);
+            set_letters(&mut state, MACHINE, id, "old");
+            let mut drafts = Drafts::default();
+            open_add_profile(&mut state, &mut drafts);
+            type_profile_name(&state, &mut drafts, "Client Work".to_owned());
+            drafts.add_profile.letters = typed.to_owned();
+            let sent = add_profile(&mut state, &drafts).pop().expect("a request");
+            requests::apply_response(
+                &mut state,
+                &mut drafts,
+                sent.request.method(),
+                sent.purpose,
+                Ok(ResponseBody::Profile(ProfileState {
+                    profile: named(id, "Client Work", "/home/sam/.claude-client-work"),
+                    sign_in: SignIn::NotSignedIn,
+                    sign_in_command: "claude auth login".to_owned(),
+                    console_sign_in_command: None,
+                    login: None,
+                    spend: None,
+                    route: ClaudeRoute::Anthropic,
+                })),
+                sent.to,
+            );
+            label(&state, MACHINE, id).map(|label| label.letters)
+        };
+
+        assert_eq!(shown(" c l"), Some(ProfileLetters::new("cl")));
+        assert_eq!(shown(" "), Some(ProfileLetters::new("CW")));
     }
 
     /// The folder follows the program picked, as it follows the name.
@@ -2713,6 +2763,7 @@ mod tests {
             &mut state,
             MACHINE,
             ProfileColor::Pink,
+            &ProfileLetters::new(""),
             Err("a profile is already named Client".to_owned()),
         );
 
@@ -2776,6 +2827,7 @@ mod tests {
             &mut state,
             MACHINE,
             ProfileColor::Pink,
+            &ProfileLetters::new(""),
             Err("a profile is already named Client".to_owned()),
         );
 
@@ -3058,6 +3110,7 @@ mod tests {
                 &mut state,
                 MACHINE,
                 ProfileColor::Sand,
+                &ProfileLetters::new(""),
                 Ok(ResponseBody::Profile(ProfileState {
                     profile: new,
                     sign_in: SignIn::SignedIn,

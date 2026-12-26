@@ -1099,7 +1099,7 @@ b {
 .form > .fl {
   flex: none;
 }
-.fl.narrow {
+.field-row > .fl.narrow {
   flex: 0 0 96px;
 }
 .l {

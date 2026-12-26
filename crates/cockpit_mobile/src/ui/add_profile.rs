@@ -1,6 +1,7 @@
 //! "Add a profile". The profile's page opens once its daemon added it, on the sign-in.
 
 use cockpit_app::machine::MachineId;
+use cockpit_app::prefs::{MAX_PROFILE_LETTERS, ProfileLetters};
 use cockpit_app::state::model_servers::{self, ServerSwitch};
 use cockpit_app::state::product::Product;
 use cockpit_app::state::profile_cards::{
@@ -68,7 +69,14 @@ pub fn AddProfile() -> Element {
             model_servers::offered(&state, form.machine),
         )
     };
-    let can_add = profiles::can_add_profile(&form, &phone.drafts.read().add_profile);
+    let (can_add, name_letters) = {
+        let drafts = phone.drafts.read();
+        let draft = &drafts.add_profile;
+        (
+            profiles::can_add_profile(&form, draft),
+            ProfileLetters::of_name(&draft.name),
+        )
+    };
     let has_server = form.model_server.is_some();
     let warning = profile_cards::asks_little(program);
     let warns = warning.is_some();
@@ -94,16 +102,25 @@ pub fn AddProfile() -> Element {
                             TextParts { parts: warning }
                         }
                     }
-                    DraftField {
-                        label: "Name",
-                        id: NAME_FIELD_ID,
-                        seed: seed.name.clone(),
-                        placeholder: "Work",
-                        focus: true,
-                        oninput: move |typed| {
-                            let folder = profiles::type_profile_name(&phone.state.peek(), &mut drafts.write(), typed);
-                            show_folder(folder);
-                        },
+                    div { class: "field-row",
+                        DraftField {
+                            label: "Name",
+                            id: NAME_FIELD_ID,
+                            seed: seed.name.clone(),
+                            placeholder: "Work",
+                            focus: true,
+                            oninput: move |typed| {
+                                let folder = profiles::type_profile_name(&phone.state.peek(), &mut drafts.write(), typed);
+                                show_folder(folder);
+                            },
+                        }
+                        DraftField {
+                            label: "Letters",
+                            seed: seed.letters.clone(),
+                            placeholder: name_letters.as_str(),
+                            max_length: MAX_PROFILE_LETTERS,
+                            oninput: move |typed| drafts.write().add_profile.letters = typed,
+                        }
                     }
                     div { class: "fl",
                         span { class: "l", "Color" }
