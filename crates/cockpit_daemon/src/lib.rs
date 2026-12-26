@@ -1,6 +1,6 @@
 //! The Yetack daemon: Claude Code processes, the hub, the store and the socket server.
 //!
-//! [`serve`] runs it behind its socket: the `yetack` binary calls it for
+//! `serve` runs it behind its socket: the `yetack` binary calls it for
 //! `yetack serve`. [`InAppDaemon`] runs it inside the desktop app, for clients in the
 //! same process.
 
