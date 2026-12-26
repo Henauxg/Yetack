@@ -32,18 +32,24 @@ pub enum HintsTask {
 
 /// The prompt that asks an agent to write the speech hints in `file`, or to update them.
 pub fn prompt(file: &Path, task: HintsTask) -> String {
-    let verb = match task {
-        HintsTask::Write => "Write",
-        HintsTask::Update => "Update",
+    let (verb, first) = match task {
+        HintsTask::Write => ("Write", ""),
+        HintsTask::Update => (
+            "Update",
+            "First remove the names in the file that fail the test below.\n\n",
+        ),
     };
     format!(
         "{verb} the speech hints of this project in `{file}`. Dictation in Yetack reads them to spell the project's names right.\n\
          \n\
-         - List the {MAX_HINTS} names a speech-to-text model is most likely to mishear: the project's crates and packages, its tools and libraries, and the file names and identifiers people say aloud. Leave out common English words.\n\
+         {first}\
+         - List only the names that people say aloud when they work on the project, and that a speech-to-text model would get wrong: invented words, foreign words, unusual spellings and acronyms. For example, without a hint it writes \"Tokyo\" for `tokio` and \"gison\" for `JSON`.\n\
+         - Leave out names made of normal words, even when they are joined or are the name of a crate, a file or a command: `media_service`, `reader_app`, `just check`. The model writes \"media service\", which is clear enough.\n\
+         - Test each name: would someone who has never seen the project write it wrong after hearing it? If not, leave it out.\n\
+         - There is no number to reach, and a short list works better. Dictation reads only the first {MAX_HINTS}, so put the names people say most often first.\n\
          - Write one name per line, as it is spelled, in at most {MAX_HINT_CHARS} characters of letters, digits, spaces and `. _ - / + :`. A line that starts with `#` is a comment.\n\
-         - Put the names people say most often first: dictation keeps only the first {MAX_HINTS}.\n\
          \n\
-         From now on, when the project gains or loses such a name, update the file.",
+         From now on, add a name only if it passes the same test, and remove the names that the project no longer uses.",
         file = file.display(),
     )
 }
@@ -95,9 +101,28 @@ mod tests {
             "Write the speech hints of this project in `/home/dev/calc-parser/.yetack/speech-hints.txt`."
         ));
         assert!(update.starts_with("Update the speech hints"));
-        assert!(write.contains("List the 40 names"));
-        assert!(write.contains("in at most 40 characters"));
-        assert!(write.contains("keeps only the first 40"));
+        for prompt in [&write, &update] {
+            assert!(prompt.contains("in at most 40 characters"));
+            assert!(prompt.contains("reads only the first 40"));
+        }
+    }
+
+    #[test]
+    fn an_update_first_removes_the_names_that_need_no_hint() {
+        let file = Path::new("/home/dev/calc-parser/.yetack/speech-hints.txt");
+        let paragraphs = |task| {
+            let text = prompt(file, task);
+            text.split("\n\n").map(str::to_owned).collect::<Vec<_>>()
+        };
+
+        let write = paragraphs(HintsTask::Write);
+        let mut update = paragraphs(HintsTask::Update);
+
+        assert_eq!(
+            update.remove(1),
+            "First remove the names in the file that fail the test below."
+        );
+        assert_eq!(update.get(1..), write.get(1..));
     }
 
     #[test]
