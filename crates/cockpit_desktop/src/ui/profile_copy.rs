@@ -1,14 +1,16 @@
 //! The "Copy profiles" page: the profiles of one machine, ticked to copy to another, with what
 //! the copy does with each.
 
-use cockpit_app::state::machine_picker;
-use cockpit_app::state::machines::MachineName;
-use cockpit_app::state::profile_copy::{self, CopyProfilesForm, CopyRow};
+use cockpit_app::state::profile_copy::{
+    self, CopyProfilesForm, CopyRow, CopyView, INTRO, NO_TARGET, TITLE,
+};
 use cockpit_app::state::profiles::ProfilesView;
 use dioxus::prelude::*;
 
 use crate::connection::Cockpit;
+use crate::ui::icons::Icon;
 use crate::ui::machine_picker::MachinePicker;
+use crate::ui::machines::machine_icon;
 use crate::ui::profiles::color_style;
 
 const TARGET_ID: &str = "copy-profiles-to";
@@ -22,33 +24,21 @@ pub fn CopyProfilesPage(form: CopyProfilesForm) -> Element {
         menu,
         ..
     } = form;
-    let (from_name, to_name, targets, rows) = {
+    let (view, targets) = {
         let state = cockpit.state.read();
-        let name = |machine| MachineName::of(&state, machine).name;
-        let targets: Vec<_> = machine_picker::all_options(&state)
-            .into_iter()
-            .filter(|option| option.machine != from)
-            .map(|option| {
-                let takes = profile_copy::takes_profiles(&state, option.machine);
-                option.or_blocked((!takes).then_some("older than profiles"))
-            })
-            .collect();
-        let to_name = to.map(name).unwrap_or_default();
         (
-            name(from),
-            to_name,
-            targets,
-            profile_copy::rows(&state, &form),
+            profile_copy::view(&state, &form),
+            profile_copy::targets(&state, from),
         )
     };
-    let count = rows.iter().filter(|row| row.ticked).count();
-    let target_answers = targets
-        .iter()
-        .any(|option| Some(option.machine) == to && option.blocked.is_none());
-    let copy_label = match count {
-        1 => "Copy 1 profile".to_owned(),
-        count => format!("Copy {count} profiles"),
-    };
+    let CopyView {
+        from: from_name,
+        to: to_name,
+        lacks_target,
+        rows,
+        copy_label,
+        can_copy,
+    } = view;
     let close_menu = move || {
         if menu {
             cockpit.update(profile_copy::close_menu);
@@ -58,7 +48,7 @@ pub fn CopyProfilesPage(form: CopyProfilesForm) -> Element {
         div {
             class: "page-form profiles copy-profiles",
             role: "region",
-            aria_label: "Copy profiles",
+            aria_label: TITLE,
             tabindex: "-1",
             onmounted: move |event| async move {
                 // The page may have closed already: nothing to focus then.
@@ -66,30 +56,37 @@ pub fn CopyProfilesPage(form: CopyProfilesForm) -> Element {
             },
             onclick: move |_| close_menu(),
             div { class: "page-head",
-                h2 { "Copy profiles" }
+                h2 { "{TITLE}" }
             }
             div {
                 class: "page-body",
                 // An open dropdown would stay behind.
                 onscroll: move |_| close_menu(),
-                span { class: "page-note",
-                    "Copies {from_name}'s profiles to another machine: their names, colors, order and how they sign in. Logins stay on each machine: sign each new profile in there, with the command its card shows."
-                }
-                div { class: "field-group",
-                    span { class: "field-label", "To" }
-                    MachinePicker {
-                        id: TARGET_ID,
-                        options: targets,
-                        picked: to,
-                        open: menu,
-                        on_toggle: move |()| cockpit.update(profile_copy::toggle_menu),
-                        on_pick: move |picked| {
-                            cockpit.update(|state| profile_copy::pick_target(state, picked));
-                        },
+                span { class: "page-note", "{INTRO}" }
+                div { class: "copy-machines",
+                    div { class: "field-group",
+                        span { class: "field-label", "From" }
+                        span { class: "copy-from",
+                            Icon { kind: machine_icon(from_name.local), size: 13 }
+                            span { class: "name-badge-text", "{from_name.name}" }
+                        }
+                    }
+                    div { class: "field-group",
+                        span { class: "field-label", "To" }
+                        MachinePicker {
+                            id: TARGET_ID,
+                            options: targets,
+                            picked: to,
+                            open: menu,
+                            on_toggle: move |()| cockpit.update(profile_copy::toggle_menu),
+                            on_pick: move |picked| {
+                                cockpit.update(|state| profile_copy::pick_target(state, picked));
+                            },
+                        }
                     }
                 }
-                if to.is_none() {
-                    span { class: "page-note", "No other machine answers with profiles yet." }
+                if lacks_target {
+                    span { class: "page-note", "{NO_TARGET}" }
                 }
                 div { class: "acct-list",
                     for row in rows {
@@ -106,7 +103,7 @@ pub fn CopyProfilesPage(form: CopyProfilesForm) -> Element {
                 span { class: "spacer" }
                 button {
                     class: "button primary",
-                    disabled: count == 0 || !target_answers,
+                    disabled: !can_copy,
                     onclick: move |_| cockpit.change(profile_copy::copy),
                     "{copy_label}"
                 }

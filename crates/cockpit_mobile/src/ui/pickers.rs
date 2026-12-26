@@ -20,6 +20,7 @@ use super::agent_menu::{self, AgentMenu, AgentRowMenu, RenameForm};
 use super::agent_project::{self, AgentProjects, NewProjectForm};
 use super::agents::AgentBadgeView;
 use super::ask_sheet::{AskClose, AskStop, CLOSE_TITLE};
+use super::copy_profiles::CopyTargets;
 use super::dictation::{self, AskDownload, AskService, DictationLanguages};
 use super::icons::{HarnessLogo, Icon, IconKind};
 use super::mcp::McpServerMenu;
@@ -27,7 +28,7 @@ use super::model_servers::{AskRemoveServer, ServerRows};
 use super::new_agent_sheets::{self, FormChoices};
 use super::parts::{Button, ButtonKind};
 use super::presence::{use_last, use_presence};
-use super::profiles::{AskRemoveProfile, ProfilesMachines};
+use super::profiles::{AskRemoveProfile, ProfilesMachines, ProfilesMenu};
 use super::projects::{self, AskDeleteProject, NewRule};
 use super::relocate_sheets::{self, RelocateChoices};
 use super::subagent_page::SubagentMenu;
@@ -68,6 +69,8 @@ pub fn PickerSheet() -> Element {
         Picker::ProjectRule(_) => projects::RULE_TITLE,
         Picker::DeleteProject(_) => projects::DELETE_TITLE,
         Picker::ProfilesMachine => "Machine",
+        Picker::Profiles => "Profiles",
+        Picker::CopyTarget => "Copy to",
         Picker::ProfileProgram => add_profile::PROGRAM_TITLE,
         Picker::ModelServer => model_servers::TITLE,
         Picker::RemoveProfile(..) => profiles::REMOVE_TITLE,
@@ -137,6 +140,8 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             Picker::AgentProject(agent) => rsx! { AgentProjects { agent } },
                             Picker::Machine => rsx! { MachineChoices {} },
                             Picker::ProfilesMachine => rsx! { ProfilesMachines {} },
+                            Picker::Profiles => rsx! { ProfilesMenu {} },
+                            Picker::CopyTarget => rsx! { CopyTargets {} },
                             Picker::ProfileProgram => rsx! { ProgramRows {} },
                             Picker::ModelServer => rsx! { ServerRows {} },
                             Picker::Grouping => rsx! { GroupingChoices {} },

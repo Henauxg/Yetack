@@ -236,6 +236,14 @@ declare function zoomDragged(
   frame: ZoomFrame,
 ): Zoom;
 
+/** The mobile app's `ui/row_places.js`: the places of a list's rows, in front of `row_drag.js`. */
+type RowBox = { top: number; bottom: number };
+declare function edgeScroll(view: RowBox, startY: number, y: number): number;
+declare function dragWithin(boxes: RowBox[], from: number, by: number): number;
+declare function placeAfter(boxes: RowBox[], from: number, by: number): number;
+declare function rowAfter(rows: HTMLElement[], from: number, to: number): HTMLElement | undefined;
+declare function movesFor(boxes: RowBox[], from: number, to: number): number[];
+
 /**
  * `cockpit_app`'s `state/file_quotes/selected_words.js`: what a selection in a file view quotes, in
  * front of both apps' file scripts.

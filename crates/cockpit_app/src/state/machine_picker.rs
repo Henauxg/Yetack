@@ -11,6 +11,9 @@ use crate::machine::MachineId;
 /// The heading of this computer and the servers of `[[machines]]`, above the sources' groups.
 pub const SERVERS_HEADING: &str = "This computer and servers";
 
+/// What the picker shows in the place of a machine's name while none is picked.
+pub const NO_PICK: &str = "Pick a machine";
+
 /// A machine's row in the dropdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineOption {

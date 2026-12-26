@@ -11,11 +11,13 @@ use cockpit_app::state::profile_cards::{
 };
 use cockpit_app::state::profiles::{self, Billing, ProfilesPage, ProfilesView};
 use cockpit_app::state::{
-    AppState, agent_badge, code_sign_in, machine_picker, model_servers, profile_usage, sign_in_card,
+    AppState, agent_badge, code_sign_in, machine_picker, model_servers, profile_copy,
+    profile_usage, sign_in_card,
 };
 use cockpit_protocol::{HarnessKind, ProfileId, UsageWindow};
 use dioxus::prelude::*;
 
+use super::agent_menu::MenuRow;
 use super::agents::AgentBadgeView;
 use super::ask_sheet::Ask;
 use super::fields::{SavedField, SwitchRow};
@@ -24,6 +26,7 @@ use super::model_servers::{ServerList, ServerPart};
 use super::parts::{self, AppBar, Button, ButtonKind, Empty, Lead, PageFold, TapButton};
 use super::pickers::{ChoiceRow, Mark};
 use super::presence::{use_last, use_presence};
+use super::profile_order;
 use super::projects::ColorDots;
 use super::rows::use_rows;
 use super::sign_in::{CheckAgain, SignInStatusRow, SignInSteps};
@@ -39,7 +42,7 @@ pub fn profile_mark(state: &AppState, machine: MachineId, profile: ProfileId) ->
 }
 
 /// The machine whose profiles the page is about.
-fn use_machine(phone: Phone) -> Option<MachineId> {
+pub fn use_machine(phone: Phone) -> Option<MachineId> {
     let machine = use_memo(move || {
         let state = phone.state.read();
         state.ui.pages.profiles().map(ProfilesPage::machine)
@@ -54,13 +57,14 @@ pub fn ProfileList() -> Element {
     let Some(machine) = use_machine(phone) else {
         return rsx! {};
     };
-    let (ids, name, several_machines) = {
+    let (ids, name, several_machines, has_menu) = {
         let state = phone.state.read();
         let known = state.machines.get(machine);
         (
             known.map_or_else(Vec::new, |_| profiles::ordered_ids(&state, machine)),
             known.map_or_else(String::new, |known| known.daemon.machine.clone()),
             state.machines.several(),
+            profile_order::can_order(&state, machine) || profile_copy::is_offered(&state, machine),
         )
     };
     let is_empty = ids.is_empty();
@@ -77,6 +81,13 @@ pub fn ProfileList() -> Element {
                     onclick: move |()| phone.update_form(|own, state, drafts| {
                         own.open_add_profile(state, drafts);
                     }),
+                }
+            }
+            if has_menu {
+                TapButton {
+                    icon: IconKind::More,
+                    label: "Menu",
+                    onclick: move |()| phone.change_phone(|own| own.picker = Some(Picker::Profiles)),
                 }
             }
         }
@@ -575,6 +586,38 @@ fn ProfileServer(machine: MachineId, profile: ProfileId, card: ProfileCard) -> E
                 sent
             }),
             onlogin: move |login| phone.change(|_, _| model_servers::set_login(machine, profile, login)),
+        }
+    }
+}
+
+/// What the list's menu offers beside "Add a profile".
+#[component]
+pub fn ProfilesMenu() -> Element {
+    let phone: Phone = use_context();
+    let Some(machine) = use_machine(phone) else {
+        return rsx! {};
+    };
+    let (orders, copies) = {
+        let state = phone.state.read();
+        (
+            profile_order::can_order(&state, machine),
+            profile_copy::is_offered(&state, machine),
+        )
+    };
+    rsx! {
+        if orders {
+            MenuRow {
+                icon: IconKind::Order,
+                label: "Change the order",
+                onclick: move |()| phone.open(Screen::ProfileOrder),
+            }
+        }
+        if copies {
+            MenuRow {
+                icon: IconKind::Copy,
+                label: profile_copy::OPEN_LABEL,
+                onclick: move |()| phone.update(|state, own| own.open_copy_profiles(state)),
+            }
         }
     }
 }

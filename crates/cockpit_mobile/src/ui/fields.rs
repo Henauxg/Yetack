@@ -72,6 +72,7 @@ pub fn DraftField(
     seed: String,
     #[props(default)] mono: bool,
     #[props(default)] placeholder: String,
+    #[props(default)] max_length: Option<usize>,
     /// It has the focus as its form opens.
     #[props(default)]
     focus: bool,
@@ -90,6 +91,7 @@ pub fn DraftField(
                 autocomplete: "off",
                 "autocorrect": "off",
                 spellcheck: "false",
+                maxlength: max_length.map(|length| length.to_string()),
                 placeholder: "{placeholder}",
                 initial_value: "{seed}",
                 onmounted: move |_| {

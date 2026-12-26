@@ -1,5 +1,6 @@
 //! The "Copy profiles" page, from the Profiles page's footer. It copies the profiles of the
-//! machine that page shows to another machine: their names, colors, order and how they sign in.
+//! machine that page shows to another machine: their names, letters, colors, order and how they
+//! sign in.
 //! Logins stay on each machine: a new profile signs in on its own machine.
 
 use std::collections::BTreeSet;
@@ -10,13 +11,20 @@ use cockpit_protocol::{
 };
 
 use super::app_state::AppState;
+use super::machine_picker::{self, MachineOption};
 use super::machines::MachineName;
 use super::pages::Page;
 use super::profiles::{self, Billing, ProfileLabel, ProfilesPage, ProfilesView};
 use super::requests::{Outgoing, Purpose};
 use crate::format;
 use crate::machine::MachineId;
-use crate::prefs::ProfileColor;
+use crate::prefs::{ProfileColor, ProfileLetters};
+
+pub const TITLE: &str = "Copy profiles";
+/// What opens the page.
+pub const OPEN_LABEL: &str = "Copy to another machine";
+pub const INTRO: &str = "Copies the names, letters, colors and order of the profiles, and how they sign in. Logins stay on each machine: sign in to each new profile there afterwards.";
+pub const NO_TARGET: &str = "No other machine answers with profiles yet.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyProfilesForm {
@@ -34,8 +42,8 @@ pub struct CopyProfilesForm {
 /// What the copy does with one profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CopyWhat {
-    /// Gives the target's default profile, named `now`, this name, color and way to sign in. Its
-    /// login stays the one it has. `environment` is the environment choice it takes, when that
+    /// Gives the target's default profile, named `now`, this name, letters, color and way to sign
+    /// in. Its login stays the one it has. `environment` is the environment choice it takes, when that
     /// changes the target's. `provider` is as for a new profile.
     NameDefault {
         now: String,
@@ -70,6 +78,62 @@ pub struct CopyRow {
     pub label: ProfileLabel,
     pub what: CopyWhat,
     pub ticked: bool,
+}
+
+/// What the page shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyView {
+    pub from: MachineName,
+    /// Empty without a target.
+    pub to: String,
+    /// No target is picked, and no machine can take the profiles: the page says `NO_TARGET`.
+    pub lacks_target: bool,
+    pub rows: Vec<CopyRow>,
+    /// The words of the button that copies.
+    pub copy_label: String,
+    /// A profile is ticked, and the target answers.
+    pub can_copy: bool,
+}
+
+pub fn view(state: &AppState, form: &CopyProfilesForm) -> CopyView {
+    let rows = rows(state, form);
+    let count = rows.iter().filter(|row| row.ticked).count();
+    let takers: Vec<MachineId> = targets(state, form.back.machine)
+        .into_iter()
+        .filter(|option| option.blocked.is_none())
+        .map(|option| option.machine)
+        .collect();
+    CopyView {
+        from: MachineName::of(state, form.back.machine),
+        to: form
+            .to
+            .map(|to| MachineName::of(state, to).name)
+            .unwrap_or_default(),
+        lacks_target: form.to.is_none() && takers.is_empty(),
+        rows,
+        copy_label: match count {
+            1 => "Copy 1 profile".to_owned(),
+            count => format!("Copy {count} profiles"),
+        },
+        can_copy: count > 0 && form.to.is_some_and(|to| takers.contains(&to)),
+    }
+}
+
+/// Whether the Profiles page of `machine` offers the copy.
+pub fn is_offered(state: &AppState, machine: MachineId) -> bool {
+    state.machines.several() && !profiles::ordered_ids(state, machine).is_empty()
+}
+
+/// The machines that the profiles of `from` can go to, and why some cannot take them.
+pub fn targets(state: &AppState, from: MachineId) -> Vec<MachineOption> {
+    machine_picker::all_options(state)
+        .into_iter()
+        .filter(|option| option.machine != from)
+        .map(|option| {
+            let takes = takes_profiles(state, option.machine);
+            option.or_blocked((!takes).then_some("older than profiles"))
+        })
+        .collect()
 }
 
 /// Whether the machine can take profiles: its daemon answers, and knows of profiles.
@@ -350,6 +414,17 @@ fn uses_environment(state: &AppState, machine: MachineId, profile: ProfileId) ->
         .is_some_and(|profile| profile.credentials == CredentialSource::Environment)
 }
 
+/// The letters chosen for the profile. Empty when they come from its name.
+fn chosen_letters(state: &AppState, machine: MachineId, profile: ProfileId) -> ProfileLetters {
+    profiles::known(state, machine)
+        .and_then(|known| {
+            let prefs = &state.prefs.profiles;
+            prefs.chosen_letters(&known.daemon.machine, profile)
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Names compare as a person reads them: "work" is "Work".
 fn same_name(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
@@ -399,6 +474,7 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
             from,
             name,
             color: row.label.color,
+            letters: chosen_letters(state, from, row.label.id),
         };
         outgoing.push(Outgoing {
             request,
@@ -421,13 +497,14 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
 }
 
 /// An answer to a copy's `profiles.add` or `profiles.change` on `machine`: the profile takes the
-/// color it had on `from`, and `machine`'s profiles take `from`'s order.
+/// color and the letters it had on `from`, and `machine`'s profiles take `from`'s order.
 pub fn copied(
     state: &mut AppState,
     machine: MachineId,
     from: MachineId,
     name: &str,
     color: ProfileColor,
+    letters: &ProfileLetters,
     result: Result<ResponseBody, String>,
 ) {
     let target = MachineName::of(state, machine).name;
@@ -435,6 +512,7 @@ pub fn copied(
         Ok(ResponseBody::Profile(profile_state)) => {
             let id = profile_state.profile.id;
             profiles::set_color(state, machine, id, color);
+            profiles::set_letters(state, machine, id, letters.as_str());
             profiles::keep_state(state, machine, profile_state);
             // A machine removed since the copy would read as the first machine.
             if state.machines.get(from).is_some() {
@@ -800,6 +878,7 @@ mod tests {
             removed,
             "Client",
             ProfileColor::Sand,
+            &ProfileLetters::default(),
             Ok(ResponseBody::Profile(added)),
         );
 
@@ -837,6 +916,7 @@ mod tests {
     #[test]
     fn the_copy_adds_the_new_profiles_and_names_the_default_one_when_ticked() {
         let (mut state, devbox) = two_machines();
+        profiles::set_letters(&mut state, MACHINE, ProfileId::new(3), "KL");
         open(&mut state);
         toggle(&mut state, ProfileId::DEFAULT);
         // Work is on devbox already: it cannot be ticked.
@@ -893,6 +973,14 @@ mod tests {
             Some(Purpose::ProfileCopied { from, name, .. })
                 if *from == MACHINE && name == "Personal"
         ));
+        let letters: Vec<&str> = sent
+            .iter()
+            .filter_map(|outgoing| match &outgoing.purpose {
+                Purpose::ProfileCopied { letters, .. } => Some(letters.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(letters, ["", "", "KL"]);
         assert!(matches!(
             state.ui.pages.profiles(),
             Some(ProfilesPage::List(view)) if view.machine == devbox
@@ -928,6 +1016,7 @@ mod tests {
             MACHINE,
             "Client",
             ProfileColor::Sand,
+            &ProfileLetters::new("KL"),
             Ok(ResponseBody::Profile(added)),
         );
         copied(
@@ -936,6 +1025,7 @@ mod tests {
             MACHINE,
             "Lab",
             ProfileColor::Pink,
+            &ProfileLetters::default(),
             Err("the folder is taken".to_owned()),
         );
 
@@ -943,6 +1033,11 @@ mod tests {
             state.prefs.profiles.color("devbox", ProfileId::new(2)),
             ProfileColor::Sand
         );
+        let letters = state
+            .prefs
+            .profiles
+            .letters("devbox", ProfileId::new(2), "Client");
+        assert_eq!(letters.as_str(), "KL");
         // Client and Work in the first machine's order, then Main, which it lacks.
         assert_eq!(profiles::ordered_ids(&state, devbox), ids(&[2, 1, 0]));
         assert!(
@@ -972,6 +1067,7 @@ mod tests {
         open(&mut state);
         toggle(&mut state, ProfileId::DEFAULT);
         let form = form(&state);
+        let from = view(&state, &form).from.name;
         let rows: Vec<(String, CopyWhat)> = rows(&state, &form)
             .into_iter()
             .map(|row| (row.label.name, row.what))
@@ -981,6 +1077,7 @@ mod tests {
             .map(|outgoing| (outgoing.request, outgoing.to))
             .collect();
 
+        assert_eq!(from, "devbox");
         assert_eq!(form.to, Some(MACHINE));
         assert_eq!(
             rows,
@@ -1088,5 +1185,77 @@ mod tests {
             with.get(2).map(|row| &row.what),
             Some(CopyWhat::New { no_key: false, .. })
         ));
+    }
+
+    #[test]
+    fn the_copy_waits_for_a_tick_and_a_target_that_answers() {
+        let (mut state, devbox) = two_machines();
+        open(&mut state);
+        let shown = |state: &AppState| {
+            let view = view(state, &form(state));
+            (view.copy_label, view.can_copy)
+        };
+
+        let opened = shown(&state);
+        toggle(&mut state, ProfileId::new(2));
+        let one = shown(&state);
+        toggle(&mut state, ProfileId::new(3));
+        let none = shown(&state);
+        toggle(&mut state, ProfileId::new(3));
+        if let Some(known) = state.machines.get_mut(devbox) {
+            known.connection = ConnectionState::Connecting { attempt: 1 };
+        }
+        let gone = shown(&state);
+
+        assert_eq!(opened, ("Copy 2 profiles".to_owned(), true));
+        assert_eq!(one, ("Copy 1 profile".to_owned(), true));
+        assert_eq!(none, ("Copy 0 profiles".to_owned(), false));
+        assert_eq!(gone, ("Copy 1 profile".to_owned(), false));
+    }
+
+    #[test]
+    fn the_page_lacks_a_target_until_a_machine_answers() {
+        let (mut state, devbox) = two_machines();
+        let connect = |state: &mut AppState, connection| {
+            if let Some(known) = state.machines.get_mut(devbox) {
+                known.connection = connection;
+            }
+        };
+        connect(&mut state, ConnectionState::Connecting { attempt: 1 });
+        open(&mut state);
+        let lacks_target = |state: &AppState| view(state, &form(state)).lacks_target;
+
+        let alone = lacks_target(&state);
+        connect(&mut state, ConnectionState::Connected);
+        let answered = lacks_target(&state);
+        pick_target(&mut state, devbox);
+        connect(&mut state, ConnectionState::Connecting { attempt: 1 });
+
+        assert!(alone);
+        assert!(!answered);
+        assert!(!lacks_target(&state), "the picked machine still shows");
+    }
+
+    #[test]
+    fn the_copy_is_offered_from_a_machine_with_profiles_beside_another() {
+        let (mut state, devbox) = two_machines();
+
+        assert!(is_offered(&state, devbox));
+        if let Some(known) = state.machines.get_mut(devbox) {
+            known.profiles.clear();
+        }
+        assert!(is_offered(&state, MACHINE));
+        assert!(!is_offered(&state, devbox));
+        let alone = {
+            let mut state = state_with(Vec::new());
+            the_machine_mut(&mut state).profiles = vec![profile(
+                0,
+                "Personal",
+                "/home/sam/.claude",
+                CredentialSource::SignIn,
+            )];
+            is_offered(&state, MACHINE)
+        };
+        assert!(!alone);
     }
 }

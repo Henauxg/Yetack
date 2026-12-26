@@ -1302,6 +1302,22 @@
   background: var(--hover);
 }
 
+/* The "Copy profiles" page's two machines: the one its profiles come from, which the Profiles page
+   picks, and the one they go to. */
+.copy-machines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+}
+
+.copy-from {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* A row of the "Copy profiles" page: a tick, the profile, and what the copy does with it. */
 .copy-row {
   padding: 10px 12px;

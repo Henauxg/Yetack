@@ -179,6 +179,8 @@ pub struct FolderDraft {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AddProfileDraft {
     pub name: String,
+    /// Empty takes the letters from the name.
+    pub letters: String,
     pub folder: String,
     /// The folder was typed in: it no longer follows the name.
     pub folder_typed: bool,

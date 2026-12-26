@@ -91,7 +91,6 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **Moving an ACP agent** to another folder, put off. By its source, goose alone can do it. opencode and Qwen Code accept some folders, then go on in the old one without a word. No program moves a conversation to another profile or machine. goose was never run: to check with the real one first, with the folder its list of sessions gives after the move. The daemon refuses each move until then.
 - **An idle Codex agent keeps its old login.** After a sign-in, the daemon restarts the agents that wait for one. An idle agent that has not failed yet, such as one started before the sign-in and never prompted, may still fail its next turn, and the profile then needs another sign-in or the agent a restart. To check with the real Codex: whether it reads `auth.json` again by itself. If not, restart every idle Codex agent of the profile.
 - **A code that another device replaced stays on screen.** When a second device starts or cancels a sign-in by code to the same profile, the first one keeps the dead code with "Waiting for your sign-in", since the daemon says nothing of a sign-in given up. To do: send `ProfileSignInEnded` with a reason.
-- **Copy profiles leaves the letters behind.** "Copy to another machine" copies a profile's color, and not the letters chosen for its badge.
 - **Refreshing many plans at once.** "Refresh every plan" starts a short `claude` for each subscription profile of the machine, and at most 4 such `claude` run at once across the daemon, shared with `claude.defaults` (module `hub::claude_probe`). The short `codex` that reads the limits or the models of a Codex profile takes one of the same places, and waits for it without a limit. So does the run of an ACP program that forks an agent, and of any program that lists its past sessions: one that hangs keeps its place for up to 4 and a half minutes. Each keeps its place until it exits, and each request gives up 15 seconds after it came, its wait included. So with more than about a dozen subscription profiles the last refreshes time out, and the new agent page's defaults wait behind them. Two refreshes of one profile also run two `claude`. Ideas: give the refreshes a smaller share of the places, let a second refresh of a profile join the one under way, or give a refresh's wait a limit of its own.
 - **Smaller fixes, not done:**
   - `settings.set` takes a value of any size. Give it a limit.
@@ -123,7 +122,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
 - **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
 - **The phone's projects are its own.** They are apart from the desktop's, and the phone cannot change their order, which the desktop does by a drag.
-- **What the phone's profiles lack.** The user cannot change their order, which the desktop does by a drag. "Copy to another machine" is missing.
+- **The order of the phone's profiles needs a finger.** Its page has only handles to drag, which a screen reader does not offer. The desktop also moves a profile with Alt+Up and Alt+Down.
 
 ## Not checked yet
 

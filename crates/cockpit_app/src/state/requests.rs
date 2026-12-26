@@ -44,7 +44,7 @@ use super::{
 };
 use crate::machine::MachineId;
 use crate::path_style;
-use crate::prefs::{ClearedFolders, ProfileColor};
+use crate::prefs::{ClearedFolders, ProfileColor, ProfileLetters};
 
 /// The most transcript items one history request asks for.
 pub const HISTORY_PAGE: u16 = 100;
@@ -288,9 +288,10 @@ pub enum Purpose {
     Reopen,
     /// `profiles.list`: whether each profile is signed in.
     Profiles,
-    /// `profiles.add` from the "Add a profile" page, with the color picked there.
+    /// `profiles.add` from the "Add a profile" page, with the color and the letters picked there.
     ProfileAdded {
         color: ProfileColor,
+        letters: ProfileLetters,
     },
     /// `profiles.change`: a rename or the environment choice.
     ProfileChanged,
@@ -315,11 +316,12 @@ pub enum Purpose {
         profile: ProfileId,
     },
     /// `profiles.add` or `profiles.change` from the "Copy profiles" page: the profile `name`
-    /// of the machine `from`, with its color there.
+    /// of the machine `from`, with its color there and the letters chosen for it, if any.
     ProfileCopied {
         from: MachineId,
         name: String,
         color: ProfileColor,
+        letters: ProfileLetters,
     },
     /// `daemon.set_claude_command` from the Machines page. A request that did not reach the
     /// daemon goes again at its next connection.
@@ -1218,11 +1220,12 @@ pub fn apply_response(
             }
             other => profiles::listed(state, machine, other.map_err(|failure| failure.message)),
         },
-        Purpose::ProfileAdded { color } => {
+        Purpose::ProfileAdded { color, letters } => {
             profiles::added(
                 state,
                 machine,
                 color,
+                &letters,
                 result.map_err(|failure| failure.message),
             );
         }
@@ -1243,9 +1246,14 @@ pub fn apply_response(
             };
             profile_usage::refreshed(state, machine, profile, outcome);
         }
-        Purpose::ProfileCopied { from, name, color } => {
+        Purpose::ProfileCopied {
+            from,
+            name,
+            color,
+            letters,
+        } => {
             let result = result.map_err(|failure| failure.message);
-            profile_copy::copied(state, machine, from, &name, color, result);
+            profile_copy::copied(state, machine, from, &name, color, &letters, result);
         }
         Purpose::ClaudeCommand { command, change } => {
             let answer = match result {
