@@ -23,6 +23,7 @@ for sibling in ("shared", "implementation-status"):
 
 import implementation_status as status  # ruff: ignore[module-import-not-at-top-of-file] the path is set above
 from commands import (  # ruff: ignore[module-import-not-at-top-of-file] the path is set above
+    SECONDS,
     Branch,
     Commit,
     Stop,
@@ -38,6 +39,8 @@ from commands import (  # ruff: ignore[module-import-not-at-top-of-file] the pat
 )
 
 PUSH_SECONDS = 600
+# Git deletes the files one by one, and a build folder can have tens of thousands.
+REMOVE_SECONDS = 600
 
 
 def ready(branch: Branch, main: str, *, unfinished: bool) -> None:
@@ -103,9 +106,9 @@ def clean_up(
     `first` is the repository's own folder, which git never removes."""
     left: list[str] = []
 
-    def attempt(*command: str, cwd: Path | None = None) -> bool:
+    def attempt(*command: str, cwd: Path | None = None, seconds: float = SECONDS) -> bool:
         try:
-            need(*command, cwd=cwd)
+            need(*command, cwd=cwd, seconds=seconds)
         except Stop as reason:
             left.append(str(reason))
             return False
@@ -121,7 +124,9 @@ def clean_up(
     if home == first:
         gone = attempt("git", "switch", "-q", name)
     else:
-        gone = home is None or attempt("git", "worktree", "remove", str(home))
+        gone = home is None or attempt(
+            "git", "worktree", "remove", str(home), seconds=REMOVE_SECONDS
+        )
     if gone:
         attempt("git", "branch", "-q", "-D", branch)
     return left

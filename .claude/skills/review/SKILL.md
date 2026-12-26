@@ -12,7 +12,8 @@ misbehave. With `fix`, it also fixes the bugs it finds.
 
 Style and the coding standard are out of scope, because `/review-standard` checks
 them. Report a violation of the standard here only if it causes a bug, such as a
-panic on input that a user can supply.
+panic on input that a user can supply. The rule on new dependencies is the exception:
+check it here (step 5).
 
 ## Arguments
 
@@ -185,9 +186,11 @@ Check at least:
   WASM host), the reasoning in the `SAFETY:` comment is correct for every input that
   can reach it.
 - **Dependencies:** a new dependency is maintained, comes from a known source, and
-  enables only the necessary features. Run `cargo audit` or
-  `cargo deny check advisories` if one is installed. Otherwise, say in the report that
-  you did not check the advisories.
+  enables only the necessary features. Always report a new Rust crate that needs the
+  user's agreement according to the Rust standard's `dependencies.md`, unless you can
+  see that the user agreed to it. Skip this if the project has no such file. Run
+  `cargo audit` or `cargo deny check advisories` if one is installed. Otherwise, say in
+  the report that you did not check the advisories.
 
 ## 6. Verify each finding
 
@@ -274,8 +277,9 @@ Report these without fixing them:
 
 - the intent is unclear, or the code and the spec disagree: ask which one is right;
 - the fix changes behavior that other code, saved data or users rely on;
-- the fix needs a design change, a new dependency, or a change to the public API of a
-  library crate;
+- a new Rust crate needs the user's agreement, and you cannot see that they gave it;
+- the fix needs a design change, a new dependency that the standard does not allow, or
+  a change to the public API of a library crate;
 - the spec does not cover an edge case, such as the average of an empty list: propose
   an answer;
 - a security fix removes or restricts a feature, or needs a limit that the spec does

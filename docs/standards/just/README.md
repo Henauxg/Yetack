@@ -68,6 +68,12 @@ PYTHON_TOOLS = "${import ./docs/standards/python/tools.nix { inherit pkgs; }}/bi
 
 The recipes then use the tools in that folder. They have the versions pinned in `uv.lock`, and Nix checks their hashes. After an update of the standard, open the shell again to get the new versions.
 
+If the project uses direnv with nix-direnv, also add this line to its `.envrc`, before `use flake`. Without it, nix-direnv can keep the old versions, because it renews the shell only when a file that direnv watches changes.
+
+```sh
+watch_file docs/standards/python/tools.nix docs/standards/python/uv.lock
+```
+
 - **Select the code to check:** `python_code := "scripts tools"`. By default, the recipes check the whole project except the files copied from this repository.
 - **Tell ty where to find modules**, if the code adds their folder to `sys.path` at runtime: `ty_args := "--extra-search-path scripts/shared"`.
 - **Use custom ruff settings:** create a file that starts with `extend = "docs/standards/python/ruff.toml"`, and set `ruff_settings := "ruff.toml"`. An editor that detects this file also reports problems in the files copied from this repository. The recipe excludes them.

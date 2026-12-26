@@ -12,6 +12,7 @@ exclude = [
     ".claude/skills/review-documentation",
     ".claude/skills/review-standard",
     ".claude/skills/shared",
+    ".claude/skills/update-dev-standards",
     "docs/standards",
 ]
 

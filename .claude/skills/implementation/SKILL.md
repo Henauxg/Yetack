@@ -94,7 +94,8 @@ If you find that a point is wrong, or that it needs a design change that is not 
 the plan, do not make that decision yourself. Finish the points that do not depend
 on it, then ask the user and give your recommendation. A design change is a change
 that other work depends on: a public API, a format or a protocol, what a user sees,
-a new dependency, or the way the code is divided into parts.
+a new dependency that `develop.md` tells you to ask about, or the way the code is
+divided into parts.
 
 If possible, try the change in the running program in addition to the tests.
 
@@ -190,7 +191,8 @@ branch changes in the meantime, it starts again.
 - `merge.py <branch>` merges without running any checks. Use it only for a branch with
   a known failure, because `merge_loop.py` would stop there. If some steps are not
   done, `merge.py` lists them. Pass `--unfinished` only if the user agreed to merge
-  without them.
+  without them. Run it in the background too, because it can take several minutes to
+  remove a large worktree.
 - The merge deletes the branch's worktree, including the files that git ignores. If
   several worktrees share a build folder, for example through `CARGO_TARGET_DIR`,
   keep that folder outside all of them.

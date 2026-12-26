@@ -13,12 +13,12 @@ for that.
 ## Where to find the standard
 
 The Rust standard is a folder that contains `README.md`, `organization.md`,
-`api_design.md`, `implementation.md`, `documentation.md`, `clippy.toml`, `lints.txt`
-and `rustfmt.toml`. Use the project's copy if it has one. To find it, look in the
-project's `AGENTS.md` or `CLAUDE.md`, or search the repository for `api_design.md`.
-Otherwise, use the `standards/rust/` folder that comes with this skill, at
-`../../standards/rust/` relative to the skill's folder. Below, `<standard>` is the path
-of this folder.
+`api_design.md`, `implementation.md`, `documentation.md`, `dependencies.md`,
+`clippy.toml`, `lints.txt` and `rustfmt.toml`. Use the project's copy if it has one. To
+find it, look in the project's `AGENTS.md` or `CLAUDE.md`, or search the repository for
+`api_design.md`. Otherwise, use the `standards/rust/` folder that comes with this skill,
+at `../../standards/rust/` relative to the skill's folder. Below, `<standard>` is the
+path of this folder.
 
 The Python standard is the `python/` folder next to the Rust one. It contains
 `README.md`, `ruff.toml`, `ty.toml` and the files that install both tools. Read and
@@ -53,9 +53,9 @@ describes the differences for Python.
 
 ## 1. Read the standard
 
-Read every Markdown file in `<standard>`: `README.md`, `organization.md`,
-`api_design.md`, `implementation.md` and `documentation.md`. For each finding, cite the
-file and heading of the rule.
+Read these files in `<standard>`: `README.md`, `organization.md`, `api_design.md`,
+`implementation.md` and `documentation.md`. For each finding, cite the file and heading
+of the rule. Leave out `dependencies.md`, because `/review` checks it.
 
 Decide whether each changed crate is library code or application code (`README.md`,
 "Library code and application code"). Library code has callers outside this repository,

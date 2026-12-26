@@ -252,7 +252,10 @@ def check(source: str) -> str:
     if not changed:
         return ""
     names = ", ".join(place.rsplit("/", 1)[-1] for place in places_of(changed))
-    return f"dev-standards has a newer version ({names}). Update: python docs/standards/update.py"
+    return (
+        f"dev-standards has a newer version ({names}). To update, the user can run "
+        "/update-dev-standards, or python docs/standards/update.py to only copy the files."
+    )
 
 
 def python_reminder(copied: Files) -> str:

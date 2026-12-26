@@ -5,19 +5,20 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 ## Changes
 
 - The user makes the decisions. Ask before making a design change or doing anything outside the request, and start with your recommendation.
+- Ask before you add a dependency, unless the language's standard allows it. Only the Rust standard allows some, in [rust/dependencies.md](rust/dependencies.md).
 - Create a branch and a worktree for each task, because several sessions may work at the same time. Keep the main checkout on a clean default branch, and use it only to merge and push.
 - Follow the `implementation` skill for any code change, even if the user did not type `/implementation`. It describes all the steps: branch, checks, reviews, merge and CI.
 - Add a test with each bug fix, and check that the test fails without the fix.
 - Check that any other new test can fail too: remove the code it covers, run the test, then restore the code.
-- Merge only after the user agrees. `/implementation auto` counts as an agreement.
+- Merge only after the user agrees. `/implementation auto` and `/update-dev-standards` count as an agreement.
   If you work for a contributor, or on a branch that you were given, stop before the merge.
 - Never force-push. Push a tag only if the user asks for a release.
 
 ## Skills
 
-- `/review` looks for bugs, `/review-standard` checks the coding standard, `/review-documentation` checks the docs, and `/review-architecture` reviews the design of a crate. `/implementation` builds an agreed plan, and `/implementation-status` shows its progress.
+- `/review` looks for bugs, `/review-standard` checks the coding standard, `/review-documentation` checks the docs, and `/review-architecture` reviews the design of a crate. `/implementation` builds an agreed plan, and `/implementation-status` shows its progress. `/update-dev-standards` updates the project's copy of the standards and the skills.
 - The skills are in `.claude/skills/<name>/SKILL.md`. If your agent does not support skills, read that file and follow it. For example, `/review fix` means the `review` skill with the argument `fix`.
-- These six skills and `docs/standards/` are copied from [dev-standards](https://github.com/Henauxg/dev-standards). To change them, edit that repository first, then run `just update-standard` in the project. `/implementation-status` tells you when a newer version is available.
+- These seven skills and `docs/standards/` are copied from [dev-standards](https://github.com/Henauxg/dev-standards). To change them, edit that repository first, then run `/update-dev-standards` in the project if the user asks for it. `/implementation-status` tells you when a newer version is available.
 
 ## Writing
 
@@ -31,6 +32,7 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 
 - During tests and trials, do not open windows on the user's desktop or take the keyboard, unless the user asks to see the windows. Run each command that opens windows with `python docs/standards/window_tests/run_hidden_window.py <command>`, as described in [window_tests/](window_tests/README.md). If it cannot hide windows on the current system, ask the user before you show them.
 - On the user's computer, set `SHOW_WINDOW=1` only if the user asks for it, because it shows the windows on their desktop.
+- During tests and trials, make servers and scripts listen on `127.0.0.1`, never on `0.0.0.0`. Windows and macOS can show a firewall prompt on the user's desktop when a program listens on `0.0.0.0`. If another device must connect, ask the user first.
 - Never record, capture or watch the user's desktop without asking. Look only at the windows that you opened, and capture the window itself instead of an area of the screen.
 
 ## Commands
