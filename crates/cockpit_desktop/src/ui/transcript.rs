@@ -47,6 +47,7 @@ use crate::ui::icons::{Icon, IconKind};
 use crate::ui::kept_folds::{KeptFold, use_kept_fold};
 use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
+use crate::ui::model_servers::ModelFailedCard;
 use crate::ui::presence::{Shown, use_presence, use_screen_presence};
 use crate::ui::profiles::SignInCard;
 use crate::ui::question_card::{CardPlace, QuestionCard};
@@ -400,7 +401,7 @@ impl ChatView {
         let children = children_by_parent(&items);
         let awaiting = state::awaiting_approval(&items);
         // The card of a turn that found no login says what its notice says.
-        let sign_in = profiles::sign_in_turn(entry);
+        let sign_in = profiles::sign_in_turn(state, entry);
         let sign_in_notice = sign_in.as_ref().and_then(|turn| turn.notice);
         let sign_in_end = sign_in.as_ref().map(|turn| turn.turn_end);
         let waits_for_sign_in = entry.summary.sign_in_wait == SignInWait::Waiting;
@@ -861,6 +862,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
                     quiet_since,
                     linked: working_linked,
                 }
+                ModelFailedCard { agent }
             }
         }
         JumpToLatest { shown: scrolled_up, count: waiting }
@@ -1202,7 +1204,7 @@ fn WorkingLine(
     let Clock(now) = use_context::<Clock>();
     let now = now();
     let shown = use_screen_presence(Some(agent), line);
-    let starts = |line: &WorkLine| matches!(line, WorkLine::Starting { .. });
+    let starts = |line: &WorkLine| line.is_start();
     let drawn = shown.filter(|shown| !hidden && (!shown.leaving || starts(&shown.value)));
     let Some(shown) = drawn else {
         return rsx! {};

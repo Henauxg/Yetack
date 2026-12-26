@@ -8,6 +8,7 @@ use strum::VariantArray;
 
 use crate::harness::HarnessKind;
 use crate::ids::{AgentId, ProfileId, SessionId, TaskId};
+use crate::model_server::ModelWait;
 use crate::position::Position;
 use crate::repository::Repository;
 use crate::stored_bool::{FromStoredBool, enum_or_stored_bool};
@@ -171,6 +172,9 @@ pub struct AgentSummary {
     /// and from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting_since: Option<Timestamp>,
+    /// What the messages wait for, in a profile with a model server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_wait: Option<ModelWait>,
     /// When the soonest of the agent's scheduled prompts goes, for the sidebar, which has no
     /// details of the agents it does not show. `None` without one, and from a daemon that predates
     /// them.

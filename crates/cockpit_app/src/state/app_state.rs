@@ -29,6 +29,7 @@ use super::harnesses::{InstalledHarnesses, PublishedVersions};
 use super::machine_sources::{SourceMachine, SourceState};
 use super::machine_terminals::MachineTerminals;
 use super::model_menu::KnownModels;
+use super::model_servers::{ServerEdits, ServerListing, ServerPick, UnansweredPicks};
 use super::move_progress::{FailedRun, LocalRun, WentOn};
 use super::page_copy::PageCopies;
 use super::past_sessions::{ConversationSearch, OlderSessions, SessionCounts};
@@ -681,6 +682,13 @@ pub struct MachineState {
     pub boot_offer: Option<InstallReport>,
     /// The daemon's scheduled tasks, from `tasks.list` and `TasksChanged` messages.
     pub tasks: TaskListing,
+    /// The model servers its daemon starts, from `model_servers.list` and `ModelServersChanged`
+    /// messages.
+    pub model_servers: ServerListing,
+    /// Goes with the next requests.
+    pub server_to_pick: Option<ServerPick>,
+    pub server_picks: UnansweredPicks,
+    pub server_edits: ServerEdits,
     /// The programs the machine runs agents in, from `machine.harnesses`.
     pub installed_harnesses: InstalledHarnesses,
 }
@@ -732,6 +740,10 @@ impl MachineState {
             start: DaemonStart::default(),
             boot_offer: None,
             tasks: TaskListing::NotAsked,
+            model_servers: ServerListing::NotAsked,
+            server_to_pick: None,
+            server_picks: UnansweredPicks::default(),
+            server_edits: ServerEdits::default(),
             installed_harnesses: InstalledHarnesses::default(),
         }
     }

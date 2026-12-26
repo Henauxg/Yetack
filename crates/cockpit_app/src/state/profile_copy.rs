@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use cockpit_protocol::{
-    ClaudeRoute, CredentialSource, EnvironmentCredentials, HarnessKind, ProfileAddParams,
-    ProfileChangeParams, ProfileId, Request, ResponseBody,
+    ClaudeRoute, CredentialSource, EnvironmentCredentials, HarnessKind, ModelServerLogin,
+    ProfileAddParams, ProfileChangeParams, ProfileId, Request, ResponseBody,
 };
 
 use super::app_state::AppState;
@@ -295,7 +295,8 @@ fn what_for(
         | Billing::Console
         | Billing::Environment
         | Billing::NotSignedIn
-        | Billing::OwnModels => None,
+        | Billing::OwnModels
+        | Billing::ModelServer => None,
     };
     let environment = uses_environment(state, from, label.id);
     if label.id.is_default() {
@@ -381,12 +382,16 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
                 harness: profiles::harness(state, from, row.label.id),
                 program: profiles::profile(state, from, row.label.id)
                     .and_then(|profile| profile.program.clone()),
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             }),
             CopyWhat::NameDefault { .. } => Request::ProfilesChange(ProfileChangeParams {
                 profile: ProfileId::DEFAULT,
                 name: Some(name.clone()),
                 credentials: Some(credentials),
                 program: None,
+                model_server: None,
+                model_server_login: None,
             }),
             CopyWhat::AlreadyThere | CopyWhat::DefaultKept { .. } => continue,
         };
@@ -409,9 +414,7 @@ pub fn copy(state: &mut AppState) -> Vec<Outgoing> {
         .pages
         .replace(Page::Profiles(ProfilesPage::List(ProfilesView {
             machine: to,
-            expanded: None,
-            machine_menu: false,
-            login: None,
+            ..ProfilesView::default()
         })));
     profiles::check_again(state, to);
     outgoing
@@ -488,6 +491,8 @@ mod tests {
             credentials,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 
@@ -523,6 +528,7 @@ mod tests {
                 expanded: None,
                 machine_menu: false,
                 login: None,
+                ..ProfilesView::default()
             })));
         (state, devbox)
     }
@@ -851,6 +857,8 @@ mod tests {
                         name: Some("Personal".to_owned()),
                         credentials: Some(CredentialSource::SignIn),
                         program: None,
+                        model_server: None,
+                        model_server_login: None,
                     }),
                     devbox
                 ),
@@ -861,6 +869,8 @@ mod tests {
                         credentials: CredentialSource::Environment,
                         harness: HarnessKind::ClaudeCode,
                         program: None,
+                        model_server: None,
+                        model_server_login: ModelServerLogin::Placeholder,
                     }),
                     devbox
                 ),
@@ -871,6 +881,8 @@ mod tests {
                         credentials: CredentialSource::SignIn,
                         harness: HarnessKind::ClaudeCode,
                         program: None,
+                        model_server: None,
+                        model_server_login: ModelServerLogin::Placeholder,
                     }),
                     devbox
                 ),
@@ -954,6 +966,7 @@ mod tests {
                 expanded: None,
                 machine_menu: false,
                 login: None,
+                ..ProfilesView::default()
             })));
 
         open(&mut state);
@@ -991,6 +1004,8 @@ mod tests {
                     name: Some("Main".to_owned()),
                     credentials: Some(CredentialSource::SignIn),
                     program: None,
+                    model_server: None,
+                    model_server_login: None,
                 }),
                 MACHINE
             )]

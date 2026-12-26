@@ -2,21 +2,52 @@
 
 use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::{Alert, AppState};
+use cockpit_app::terminal_page::OutputPart;
 use cockpit_client::{LiveOutput, SessionError};
-use cockpit_protocol::{AgentId, TerminalId};
+use cockpit_protocol::{AgentId, TerminalChange, TerminalId, TerminalUpdate};
 use tokio::sync::mpsc;
 
-/// Output a terminal of the machine wrote, which does not go through the state: a busy shell
-/// writes many times a second, and each change of the state renders the app again.
+/// Output a terminal of the machine wrote, or a new size of it, in the order they came. It does not
+/// go through the state: a busy shell writes many times a second, and each change of the state
+/// renders the app again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalOutput {
     /// The agent whose docks the terminal shows in, as the daemon says it.
     pub agent: Option<AgentId>,
     pub terminal: TerminalId,
-    /// Where `data` starts in all the shell wrote.
+    /// Where `part` starts in all the shell wrote.
     pub offset: u64,
-    /// Base64.
-    pub data: String,
+    pub part: OutputPart,
+}
+
+/// Fails with the update itself when it carries no output and no size.
+impl TryFrom<TerminalUpdate> for TerminalOutput {
+    type Error = TerminalUpdate;
+
+    fn try_from(update: TerminalUpdate) -> Result<Self, TerminalUpdate> {
+        let TerminalUpdate {
+            agent,
+            terminal,
+            change,
+        } = update;
+        let (offset, part) = match change {
+            TerminalChange::Output { offset, data } => (offset, OutputPart::Data(data)),
+            TerminalChange::Resized { offset, size } => (offset, OutputPart::Size(size)),
+            change => {
+                return Err(TerminalUpdate {
+                    agent,
+                    terminal,
+                    change,
+                });
+            }
+        };
+        Ok(Self {
+            agent,
+            terminal,
+            offset,
+            part,
+        })
+    }
 }
 
 /// What an app does around a machine's session, beside what the link does for every app.

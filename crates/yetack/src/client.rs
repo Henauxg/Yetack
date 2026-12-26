@@ -11,9 +11,10 @@ use cockpit_client::BRIDGE_SUBCOMMAND;
 use cockpit_client::{Backoff, Connection, Session, SessionUpdate, Transport, Welcome};
 use cockpit_protocol::{
     AcpProgram, AgentId, AgentParams, Answer, AnswerParams, ApprovalAnswer, ApprovalDecision,
-    Catchup, CredentialSource, Effort, Event, HarnessKind, MoveParams, PermissionMode, PlanAnswer,
-    PlanDecision, ProfileAddParams, ProfileChangeParams, ProfileParams, ProfileState, Prompt,
-    PromptDelivery, PromptParams, QuestionAnswer, RenameParams, Request, ResponseBody, StartParams,
+    Catchup, CredentialSource, Effort, Event, HarnessKind, ModelServerLogin, MoveParams,
+    PermissionMode, PlanAnswer, PlanDecision, ProfileAddParams, ProfileChangeParams, ProfileParams,
+    ProfileState, Prompt, PromptDelivery, PromptParams, QuestionAnswer, RenameParams, Request,
+    ResponseBody, StartParams,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -179,6 +180,8 @@ async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Resu
                 command,
                 folder_variables: folder_variable,
             }),
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }),
         ProfileCommand::Change {
             profile,
@@ -189,6 +192,8 @@ async fn profile(transport: &Transport, command: ProfileCommand) -> anyhow::Resu
             name,
             credentials: use_environment_credentials.map(credentials),
             program: None,
+            model_server: None,
+            model_server_login: None,
         }),
         ProfileCommand::Remove { profile } => Request::ProfilesRemove(ProfileParams { profile }),
     };
@@ -278,6 +283,7 @@ async fn tail(transport: Transport, agent: Option<AgentId>) -> anyhow::Result<()
             | SessionUpdate::Terminal(_)
             | SessionUpdate::MoveProgress(_)
             | SessionUpdate::TasksChanged(_)
+            | SessionUpdate::ModelServersChanged(_)
             | SessionUpdate::HarnessesChanged(_)
             | SessionUpdate::SessionSearch(_) => {}
         }
@@ -452,6 +458,8 @@ mod tests {
                     credentials: CredentialSource::SignIn,
                     harness,
                     program: None,
+                    model_server: None,
+                    model_server_login: ModelServerLogin::Placeholder,
                 },
                 sign_in: SignIn::SignedIn,
                 sign_in_command: String::new(),

@@ -81,6 +81,7 @@ fn DamagedBanner() -> Element {
 
 #[component]
 fn MachineCardView(card: MachineCard) -> Element {
+    let phone: Phone = use_context();
     let machine: MachineId = card.machine;
     // What a card no longer says folds shut before it goes.
     let load = use_presence(card.load);
@@ -103,6 +104,17 @@ fn MachineCardView(card: MachineCard) -> Element {
             Fold { open: is_open(load.as_ref()),
                 if let Some(load) = load {
                     LoadLines { load: load.value }
+                }
+            }
+            if card.profiles > 0 {
+                button {
+                    class: "choice card-row",
+                    r#type: "button",
+                    onclick: move |_| phone.update(|state, own| own.open_profiles(state, machine)),
+                    span { class: "choice-mark", Icon { kind: IconKind::Person, size: 18 } }
+                    span { class: "choice-name", "Profiles" }
+                    span { class: "count", "{card.profiles}" }
+                    Icon { kind: IconKind::ChevronRight, size: 16 }
                 }
             }
             Fold { open: is_open(note.as_ref()),

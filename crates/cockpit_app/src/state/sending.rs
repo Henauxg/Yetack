@@ -1,8 +1,8 @@
 //! The messages the user sent that the daemon has not echoed yet. Each shows at once, dimmed,
 //! where the daemon will most likely put it: the chat for an agent between turns, the waiting
-//! list above the composer for a busy one. The daemon's echo replaces it: a message added to the
-//! chat, or a new waiting message, with the same text and as many images. A refused message
-//! leaves, and its draft comes back to the composer.
+//! list above the composer for a busy one, or one whose model server the daemon asks first. The
+//! daemon's echo replaces it: a message added to the chat, or a new waiting message, with the same
+//! text and as many images. A refused message leaves, and its draft comes back to the composer.
 //!
 //! - A waiting message is an echo when its id is one the app did not know as the message left,
 //!   and no older message took it. The daemon never gives an id twice.
@@ -27,8 +27,9 @@ use cockpit_protocol::{
 
 use super::app_state::{AgentEntry, AppState};
 use super::drafts::{Draft, Drafts};
-use super::profiles;
 use super::requests::{Outgoing, Purpose};
+use super::waiting_messages::QueuedFor;
+use super::{model_servers, profiles};
 use crate::machine::MachineId;
 
 /// Names one message on its way, among all of them.
@@ -122,8 +123,9 @@ impl Sending {
 }
 
 /// Shows `prompt` on its way, where the daemon most likely puts it: the daemon queues a message
-/// while the agent's turn runs or while messages wait. A message steered there waits `hold` in
-/// the app first: then `None` comes back, and `release_due` sends it.
+/// while the agent's turn runs, while messages wait, and for an agent whose profile has a model
+/// server. A message steered to a busy agent waits `hold` in the app first: then `None` comes back,
+/// and `release_due` sends it.
 pub fn start(
     state: &mut AppState,
     agent: AgentId,
@@ -133,6 +135,9 @@ pub fn start(
     hold: Duration,
     now: Instant,
 ) -> Option<SendingId> {
+    // The daemon keeps the message until the model runs, and Cancel stops it there.
+    let queued_for = model_servers::queued_for(state, state.agents.get(&agent)?);
+    let for_model = queued_for == QueuedFor::Model;
     let entry = state.agents.get_mut(&agent)?;
     let id = SendingId(state.ui.next_sending);
     state.ui.next_sending = state.ui.next_sending.wrapping_add(1);
@@ -146,7 +151,7 @@ pub fn start(
         .iter()
         .any(|prompt| prompt.held.is_some());
     let waiting = entry.waiting_prompts();
-    let place = if busy || holding || !waiting.is_empty() {
+    let place = if busy || holding || !waiting.is_empty() || for_model {
         SendingPlace::Waiting
     } else {
         SendingPlace::Chat
@@ -160,7 +165,7 @@ pub fn start(
         .filter_map(SendingPrompt::held_until)
         .max();
     // Never before an older held message, even after the hold was shortened.
-    let until = if place == SendingPlace::Waiting && steered && !hold.is_zero() {
+    let until = if place == SendingPlace::Waiting && steered && !for_model && !hold.is_zero() {
         behind.max(Some(now + hold))
     } else {
         behind
@@ -451,12 +456,13 @@ pub fn waiting_changed(entry: &mut AgentEntry) {
 mod tests {
     use cockpit_client::{RequestError, SessionUpdate};
     use cockpit_protocol::{
-        AgentDetails, AgentId, Base64, DetailsChange, Event, EventRecord, ImageMediaType, ItemId,
-        Method, PromptDelivery, PromptId, ResponseBody, Seq, UserMessage, WaitingState,
+        AgentDetails, AgentId, Base64, DetailsChange, Event, EventRecord, HarnessKind,
+        ImageMediaType, ItemId, Method, ModelServerId, Profile, PromptDelivery, PromptId,
+        ResponseBody, Seq, UserMessage, WaitingState,
     };
 
     use super::*;
-    use crate::state::fixtures::{MACHINE, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, profile_of, the_machine_mut};
 
     /// The hold of the tests that hold a message.
     const HOLD: Duration = Duration::from_secs(3);
@@ -703,6 +709,34 @@ mod tests {
         entry(&mut state).details = Loadable::Loaded(waiting(&[]));
         waiting_changed(entry(&mut state));
         assert_eq!(kept(&mut state), None);
+    }
+
+    /// The daemon keeps it until the model runs, and can still give it back: the app does not hold
+    /// it first.
+    #[test]
+    fn a_message_for_a_profile_with_a_model_server_waits_above_the_composer() {
+        let mut state = idle_agent();
+        the_machine_mut(&mut state).profiles = vec![Profile {
+            model_server: Some(ModelServerId::new(1)),
+            ..profile_of(HarnessKind::ClaudeCode, 0, "Local models")
+        }];
+        let prompt = Prompt {
+            text: "Deploy".to_owned(),
+            images: Vec::new(),
+        };
+
+        let left = start(
+            &mut state,
+            agent(),
+            &prompt,
+            PromptDelivery::Steer,
+            &Draft::default(),
+            HOLD,
+            Instant::now(),
+        );
+
+        assert!(left.is_some());
+        assert_eq!(texts(&mut state, SendingPlace::Waiting), ["Deploy"]);
     }
 
     #[test]

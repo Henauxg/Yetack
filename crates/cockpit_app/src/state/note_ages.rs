@@ -41,7 +41,7 @@ mod tests {
         let step = Duration::from_millis(100);
         let mut ages = NoteAges::default();
 
-        let early = ages.grow([2], NOTE_LIFE - step);
+        let early = ages.grow([2], NOTE_LIFE.checked_sub(step).unwrap());
         let paused = ages.grow([2], Duration::ZERO);
         let late = ages.grow([2, 3], step);
         ages.grow([3], step);

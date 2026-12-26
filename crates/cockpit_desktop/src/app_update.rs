@@ -1730,7 +1730,10 @@ mod tests {
 
         assert_eq!(first_check_delay(now, None), FIRST_CHECK);
         assert_eq!(first_check_delay(now, seconds_before(0)), DAY);
-        assert_eq!(first_check_delay(now, seconds_before(3600)), DAY - hour);
+        assert_eq!(
+            first_check_delay(now, seconds_before(3600)),
+            DAY.checked_sub(hour).unwrap()
+        );
         assert_eq!(
             first_check_delay(now, seconds_before(86_400 - 3)),
             FIRST_CHECK,

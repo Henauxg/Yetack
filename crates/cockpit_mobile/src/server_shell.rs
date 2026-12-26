@@ -119,11 +119,11 @@ impl Shell for ServerShell {
             agent,
             terminal,
             offset,
-            data,
+            part,
         } = output;
         if let Some(agent) = agent {
             self.feed
-                .send(DockedTerminal { agent, terminal }, Output { offset, data });
+                .send(DockedTerminal { agent, terminal }, Output { offset, part });
         }
     }
 }

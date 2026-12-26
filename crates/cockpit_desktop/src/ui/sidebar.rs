@@ -134,7 +134,7 @@ impl RowMachine {
 /// What the time next to a row's title counts, from the daemon's clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RowTime {
-    /// How long the agent's program has been starting.
+    /// How long the agent's program or its model has been starting.
     Starting(Timestamp),
     /// How long the running turn has run.
     Turn(Timestamp),
@@ -151,7 +151,7 @@ enum RowTime {
 /// `None` from a daemon that does not send the times. `task_run` is the next run of a task that
 /// sends its prompt to the agent.
 fn row_time(summary: &AgentSummary, task_run: Option<Timestamp>) -> Option<RowTime> {
-    if let Some(since) = summary.starting_since {
+    if let Some(since) = agent_activity::starting_since(summary) {
         return Some(RowTime::Starting(since));
     }
     match summary.status {

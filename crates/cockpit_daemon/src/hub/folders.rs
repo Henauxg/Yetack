@@ -40,6 +40,7 @@ use crate::harness::codex::threads::{
 };
 use crate::hub::agents::respond;
 use crate::hub::input::{HubInput, Reply};
+use crate::hub::model_servers::holds_messages;
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::{CLIENT_QUEUE, Hub};
 use crate::hub::transfers::{self, Arrival, Leaving};
@@ -991,7 +992,7 @@ impl Hub {
                 "send the fork a message before moving it".to_owned(),
             ));
         }
-        let working = agent.process.is_some() && agent.view.is_busy();
+        let working = (agent.process.is_some() && agent.view.is_busy()) || holds_messages(agent);
         if agent.moving.is_some() || agent.restarting.is_some() || agent.starting || working {
             return Err(errors::agent_working(id));
         }
@@ -1779,9 +1780,11 @@ mod tests {
     use std::time::Duration;
 
     use crate::harness::Message;
+    use crate::hub::model_servers::ModelGate;
+    use crate::hub::state::QueuedPrompt;
     use cockpit_protocol::{
-        CredentialSource, Event, Frame, ProfileAddParams, Repository, Request, ResponseResult,
-        SessionResumeParams, SessionUse, StartParams,
+        CredentialSource, Event, Frame, ModelServerLogin, ProfileAddParams, Prompt, Repository,
+        Request, ResponseResult, SessionResumeParams, SessionUse, StartParams,
     };
     use tokio::sync::oneshot;
 
@@ -2051,6 +2054,43 @@ done
             source_session,
             "the source keeps its session"
         );
+    }
+
+    /// A move restarts its program, which would lose the message.
+    #[tokio::test]
+    async fn an_agent_whose_message_waits_for_its_model_does_not_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, id) = hub_with_agent(temp.path()).await;
+        let folder = temp.path().join("app_fix");
+        let idle = hub.move_target(Target::here(id), folder.clone());
+        hub.agents.get_mut(&id).unwrap().model_gate = ModelGate::HoldsStart;
+
+        let waiting = hub.move_target(Target::here(id), folder);
+
+        assert!(matches!(idle, Ok(Some(_))), "{idle:?}");
+        assert_eq!(waiting.unwrap_err().code, ErrorCode::AgentRunning);
+    }
+
+    /// The message stays until the user tries again.
+    #[tokio::test]
+    async fn an_agent_whose_model_did_not_start_keeps_its_message_and_does_not_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut hub, _inputs, id) = hub_with_agent(temp.path()).await;
+        let prompt = Prompt {
+            text: "Hello".to_owned(),
+            images: Vec::new(),
+        };
+        let agent = hub.agents.get_mut(&id).unwrap();
+        agent.model_gate = ModelGate::Failed;
+        agent.queue.push_back(QueuedPrompt {
+            id: None,
+            line: agent.harness.kind().prompt_line(&prompt).unwrap(),
+            prompt,
+        });
+
+        let waiting = hub.move_target(Target::here(id), temp.path().join("app_fix"));
+
+        assert_eq!(waiting.unwrap_err().code, ErrorCode::AgentRunning);
     }
 
     /// A fork is listed once its copy is done and its `claude` runs. A move or another fork
@@ -2374,6 +2414,8 @@ done
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         match hub.ask(inputs, Request::ProfilesAdd(params)).await {
             Ok(ResponseBody::Profile(added)) => added.profile.id,
@@ -2553,6 +2595,8 @@ done
             credentials: CredentialSource::SignIn,
             harness: cockpit_protocol::HarnessKind::Codex,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         let Ok(ResponseBody::Profile(added)) =
             hub.ask(&mut inputs, Request::ProfilesAdd(codex)).await

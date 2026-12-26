@@ -1,12 +1,7 @@
 //! The wire format: every message round trips, a few are pinned as exact JSON, and every word the
 //! protocol writes is pinned.
 
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -19,41 +14,44 @@ use cockpit_protocol::{
     AgentWorks, AllowOnce, AlwaysChoice, AlwaysChoiceId, Answer, AnswerParams, AnswerState,
     Approval, ApprovalAnswer, ApprovalDecision, AskedQuestion, BackgroundTask, BackgroundTaskId,
     BackgroundTaskKind, BackgroundTaskStatus, Base64, BlameRun, BranchState, BuildCommit,
-    ByteCount, Capability, Catchup, ChangedFile, CheckoutKind, CheckoutState, ClaudeCommandParams,
-    ClaudeDefaults, ClaudeDefaultsParams, ClaudeRoute, ClientMessage, CommandChanges, CommandKind,
-    CommandLoad, Commit, CommitHash, CommitTexts, Completeness, ContextCategory, ContextUsage,
-    Conversation, ConversationParams, ConversationPlace, ConversationSize, Cores, CostUsd,
-    CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, Decline, DetailsChange, DirEntry,
-    DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink, EnvironmentCredentials,
-    ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams, ExportOutcome, ExportReadParams,
-    ExportStartParams, FileChange, FileEdit, FileLocation, FileNow, FileStatus, FindFilesParams,
-    FoldersListParams, ForkSupport, FoundFile, FreeText, GitBlame, GitCommitFile, GitFile,
-    GitFileParams, GitIgnore, GitShowParams, GitStatus, HarnessInfo, HarnessInstall, HarnessKind,
-    HarnessLoad, HarnessModel, HarnessModels, HarnessParams, HarnessUpdate, HarnessVersion,
-    HistoryPage, HistoryParams, IgnoredSearch, IgnoredSearched, Image, ImageMediaType,
-    ImportStartParams, ImportWriteParams, ItemBody, ItemId, KeepRuns, LastRunWorks, LineCounts,
-    ListDirParams, LoadAverage, LoadHistory, LocateFilesParams, LogEntry, LoginKind,
-    MachineHarness, MachineLoad, MachineTerminalInfo, MachineTerminalOpenParams, Mark, MarkParams,
-    MatchedLine, McpCallbackParams, McpRemoveParams, McpScope, McpServer, McpServerParams,
-    McpServerStatus, McpSignIn, McpToggleAction, McpToggleParams, McpTool, McpToolId, McpTransport,
-    MemoryCopy, MessageOrigin, Method, MissedRun, MoveParams, MoveProgress, MoveStep, Notes,
-    NoticeKind, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId,
-    PermissionMode, PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId,
-    Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
+    ByteCount, Capability, Catchup, ChangedFile, CheckoutKind, CheckoutState, ClaudeCommandLine,
+    ClaudeCommandParams, ClaudeDefaults, ClaudeDefaultsParams, ClaudeRoute, ClientMessage,
+    CommandChanges, CommandKind, CommandLoad, Commit, CommitHash, CommitTexts, Completeness,
+    ContextCategory, ContextUsage, Conversation, ConversationParams, ConversationPlace,
+    ConversationSize, Cores, CostUsd, CredentialSource, DEFAULT_TITLE_MAX_CHARS, DaemonId, Decline,
+    DetailsChange, DirEntry, DirListing, EditTexts, Effort, EffortSource, EntryKind, EntryLink,
+    EnvironmentCredentials, ErrorBody, ErrorCode, Event, EventRecord, ExportEndParams,
+    ExportOutcome, ExportReadParams, ExportStartParams, FileChange, FileEdit, FileLocation,
+    FileNow, FileStatus, FindFilesParams, FoldersListParams, ForkSupport, FoundFile, FreeText,
+    GitBlame, GitCommitFile, GitFile, GitFileParams, GitIgnore, GitShowParams, GitStatus,
+    HarnessInfo, HarnessInstall, HarnessKind, HarnessLoad, HarnessModel, HarnessModels,
+    HarnessParams, HarnessUpdate, HarnessVersion, HistoryPage, HistoryParams, IgnoredSearch,
+    IgnoredSearched, Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, ItemId,
+    KeepRuns, LastRunWorks, LineCounts, ListDirParams, LoadAverage, LoadHistory, LocateFilesParams,
+    LogEntry, LoginKind, MachineHarness, MachineLoad, MachineTerminalInfo,
+    MachineTerminalOpenParams, Mark, MarkParams, MatchedLine, McpCallbackParams, McpRemoveParams,
+    McpScope, McpServer, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
+    McpToggleParams, McpTool, McpToolId, McpTransport, MemoryCopy, MessageOrigin, Method,
+    MissedRun, ModelFailure, ModelServer, ModelServerChangeParams, ModelServerChoice,
+    ModelServerId, ModelServerLogin, ModelServerParams, ModelServerSettings, ModelServerState,
+    ModelServerStatus, ModelWait, MoveParams, MoveProgress, MoveStep, Notes, NoticeKind,
+    OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PathOrigin, PendingId, PermissionMode,
+    PlaceParams, Plan, PlanAnswer, PlanDecision, PlanUsage, Position, ProcessId, Profile,
+    ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams, ProfilePlanUsage,
     ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptId, PromptParams, Question,
     QuestionAnswer, QuestionOption, QueuedPromptParams, RateLimitStatus, ReadFileParams,
-    ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId, Requirement, ResourceUse,
-    ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule, ScheduleParams,
-    ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome, SearchScope,
-    Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
+    ReadyAddress, ReleaseVersion, Remote, RenameParams, Repository, Request, RequestId,
+    Requirement, ResourceUse, ResponseBody, ResponseResult, RunOf, RunOutcome, RunsIn, Schedule,
+    ScheduleParams, ScheduledPrompt, ScheduledPromptId, ScheduledPromptParams, SearchOutcome,
+    SearchScope, Selection, SendTrigger, Seq, ServerLoad, ServerMessage, ServerPoint, SessionCount,
     SessionCursor, SessionId, SessionLookupParams, SessionMatch, SessionResumeParams,
     SessionSearchEnd, SessionSearchId, SessionSearchParams, SessionSearchProgress, SessionUse,
     SessionsOlderParams, SetEffortParams, SetModeParams, SetModelParams, SetOptionParams, Settings,
     ShellChoice, SignIn, SignInWait, SlashCommand, Snapshot, Speaker, SpeechHintsFile,
-    SpeechHintsParams, StartParams, StopProcessParams, StopTaskParams, Subagent, SubagentRun,
-    SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem, TaskParams,
-    TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus, TaskTime,
-    TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
+    SpeechHintsParams, StartParams, StartedBy, StopProcessParams, StopTaskParams, Subagent,
+    SubagentRun, SubagentStatus, SubagentToolCall, Task, TaskDate, TaskId, TaskListItem,
+    TaskParams, TaskPauseParams, TaskProgress, TaskRun, TaskSaveParams, TaskSpec, TaskStatus,
+    TaskTime, TaskZone, TerminalChange, TerminalCursor, TerminalExit, TerminalId, TerminalInfo,
     TerminalInputParams, TerminalOpenParams, TerminalOwner, TerminalParams, TerminalReadParams,
     TerminalRenameParams, TerminalResizeParams, TerminalShareParams, TerminalSize, TerminalSizeAt,
     TerminalUpdate, TextRead, Timestamp, TokenUsage, ToolCall, ToolCallStatus, ToolKind,
@@ -114,6 +112,140 @@ fn machine_terminals() -> ResponseBody {
     }
 }
 
+fn server_settings() -> ModelServerSettings {
+    ModelServerSettings {
+        name: "Coder Large".to_owned(),
+        start: ClaudeCommandLine::parse("/home/sam/models/coder.sh start")
+            .unwrap()
+            .unwrap(),
+        ready_address: ReadyAddress::parse("http://127.0.0.1:8080/health").unwrap(),
+        stop: ClaudeCommandLine::parse("/home/sam/models/coder.sh stop").unwrap(),
+        idle_minutes: Some(15),
+    }
+}
+
+/// One in each state.
+fn model_servers() -> Vec<ModelServerStatus> {
+    let failure = ModelFailure {
+        reason: "The start command ended with code 1".to_owned(),
+        output: "not enough memory".to_owned(),
+    };
+    let states = [
+        ModelServerState::Stopped,
+        ModelServerState::Starting {
+            since: at(1_700_000_000_000),
+        },
+        ModelServerState::Running {
+            started_by: StartedBy::Yetack,
+            idle_since: Some(at(1_700_000_000_000)),
+            stop_failed: None,
+        },
+        ModelServerState::Running {
+            started_by: StartedBy::User,
+            idle_since: None,
+            stop_failed: Some("it still answers".to_owned()),
+        },
+        ModelServerState::Stopping,
+        ModelServerState::Failed(failure),
+    ];
+    let ids = (1..).map(ModelServerId::new);
+    ids.zip(states)
+        .map(|(id, state)| ModelServerStatus {
+            server: ModelServer {
+                id,
+                settings: server_settings(),
+            },
+            state,
+        })
+        .collect()
+}
+
+#[test]
+fn model_servers_on_the_wire() {
+    let plain = ModelServerSettings {
+        stop: None,
+        idle_minutes: None,
+        ..server_settings()
+    };
+    let settings = json!({
+        "name": "Coder Large",
+        "start": "/home/sam/models/coder.sh start",
+        "ready_address": "http://127.0.0.1:8080/health",
+        "stop": "/home/sam/models/coder.sh stop",
+        "idle_minutes": 15,
+    });
+    let states: Vec<Value> = model_servers()
+        .iter()
+        .map(|status| serde_json::to_value(&status.state).unwrap())
+        .collect();
+    let choice = |model_server, model_server_login| ProfileChangeParams {
+        profile: ProfileId::new(2),
+        name: None,
+        credentials: None,
+        program: None,
+        model_server,
+        model_server_login,
+    };
+
+    assert_wire(
+        &Request::ModelServersAdd(server_settings()),
+        json!({"method": "model_servers.add", "params": settings}),
+    );
+    assert_wire(
+        &plain,
+        json!({
+            "name": "Coder Large",
+            "start": "/home/sam/models/coder.sh start",
+            "ready_address": "http://127.0.0.1:8080/health",
+        }),
+    );
+    assert_eq!(
+        states,
+        [
+            json!({"state": "stopped"}),
+            json!({"state": "starting", "since": 1_700_000_000_000_u64}),
+            json!({
+                "state": "running",
+                "started_by": "yetack",
+                "idle_since": 1_700_000_000_000_u64,
+            }),
+            json!({"state": "running", "started_by": "user", "stop_failed": "it still answers"}),
+            json!({"state": "stopping"}),
+            json!({
+                "state": "failed",
+                "reason": "The start command ended with code 1",
+                "output": "not enough memory",
+            }),
+        ]
+    );
+    assert_wire(
+        &choice(
+            Some(ModelServerChoice::Server(ModelServerId::new(3))),
+            Some(ModelServerLogin::Own),
+        ),
+        json!({
+            "profile": 2,
+            "name": null,
+            "credentials": null,
+            "model_server": {"server": 3},
+            "model_server_login": "own",
+        }),
+    );
+    assert_wire(
+        &choice(
+            Some(ModelServerChoice::None),
+            Some(ModelServerLogin::Placeholder),
+        ),
+        json!({
+            "profile": 2,
+            "name": null,
+            "credentials": null,
+            "model_server": "none",
+            "model_server_login": "placeholder",
+        }),
+    );
+}
+
 fn pending() -> PendingId {
     PendingId::new("toolu_01".to_owned())
 }
@@ -159,6 +291,9 @@ fn summary() -> AgentSummary {
         harness_version: Some(HarnessVersion::new("9.9.9".to_owned())),
         fork_support: Some(ForkSupport::Unsupported),
         starting_since: Some(at(1_700_000_050_000)),
+        model_wait: Some(ModelWait::Starting {
+            since: at(1_700_000_060_000),
+        }),
         next_scheduled_at: Some(at(1_700_010_060_000)),
         task: Some(TaskId::new(2)),
     }
@@ -197,6 +332,7 @@ fn idle_summary() -> AgentSummary {
         harness_version: None,
         fork_support: None,
         starting_since: None,
+        model_wait: None,
         next_scheduled_at: None,
         task: None,
     }
@@ -210,6 +346,8 @@ fn default_profile() -> Profile {
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::ClaudeCode,
         program: None,
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     }
 }
 
@@ -221,6 +359,8 @@ fn work_profile() -> Profile {
         credentials: CredentialSource::Environment,
         harness: HarnessKind::ClaudeCode,
         program: None,
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     }
 }
 
@@ -1095,12 +1235,16 @@ fn requests() -> Vec<Request> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }),
         Request::ProfilesChange(ProfileChangeParams {
             profile: work_profile().id,
             name: Some("Client work".to_owned()),
             credentials: None,
             program: None,
+            model_server: None,
+            model_server_login: None,
         }),
         Request::ProfilesRemove(ProfileParams {
             profile: work_profile().id,
@@ -1119,6 +1263,21 @@ fn requests() -> Vec<Request> {
         }),
         Request::ProfilesSignInCancel(ProfileParams {
             profile: work_profile().id,
+        }),
+        Request::ModelServersList,
+        Request::ModelServersAdd(server_settings()),
+        Request::ModelServersChange(ModelServerChangeParams {
+            server: ModelServerId::new(2),
+            settings: server_settings(),
+        }),
+        Request::ModelServersRemove(ModelServerParams {
+            server: ModelServerId::new(2),
+        }),
+        Request::ModelServersStart(ModelServerParams {
+            server: ModelServerId::new(2),
+        }),
+        Request::ModelServersStop(ModelServerParams {
+            server: ModelServerId::new(2),
         }),
         Request::TasksList,
         Request::TasksSave(TaskSaveParams {
@@ -1590,6 +1749,7 @@ fn response_bodies() -> Vec<ResponseBody> {
                     },
                 },
             ],
+            tells_sizes: false,
         },
         ResponseBody::SharedTerminals {
             terminals: vec![TerminalInfo {
@@ -1964,6 +2124,9 @@ fn server_messages() -> Vec<ServerMessage> {
         }));
     }
     messages.push(ServerMessage::TasksChanged { tasks: tasks() });
+    messages.push(ServerMessage::ModelServersChanged {
+        servers: model_servers(),
+    });
     messages.push(ServerMessage::HarnessesChanged {
         harnesses: harnesses(),
     });
@@ -1985,6 +2148,10 @@ fn terminal_changes() -> Vec<TerminalChange> {
         TerminalChange::Output {
             offset: 4096,
             data: "bHMK".to_owned(),
+        },
+        TerminalChange::Resized {
+            offset: 4100,
+            size: TerminalSize { cols: 50, rows: 30 },
         },
         TerminalChange::Exited { code: Some(1) },
         TerminalChange::Exited { code: None },
@@ -2160,6 +2327,12 @@ fn method_names_are_pinned() {
             "profiles.models",
             "profiles.sign_in",
             "profiles.sign_in_cancel",
+            "model_servers.list",
+            "model_servers.add",
+            "model_servers.change",
+            "model_servers.remove",
+            "model_servers.start",
+            "model_servers.stop",
             "tasks.list",
             "tasks.save",
             "tasks.remove",
@@ -2194,6 +2367,7 @@ fn message_and_body_tags_are_pinned() {
             "terminal",
             "move_progress",
             "tasks_changed",
+            "model_servers_changed",
             "harnesses_changed",
             "session_search",
             "ping"
@@ -2201,7 +2375,9 @@ fn message_and_body_tags_are_pinned() {
     );
     assert_eq!(
         tags(&terminal_changes(), "type"),
-        ["opened", "output", "exited", "shared", "renamed", "closed"]
+        [
+            "opened", "output", "resized", "exited", "shared", "renamed", "closed"
+        ]
     );
     assert_eq!(
         tags(&[Catchup::Replay, Catchup::Snapshot(snapshot())], "type"),
@@ -2948,6 +3124,7 @@ fn a_terminal_screen_on_the_wire_with_its_sizes() {
             offset: 0,
             size: TerminalSize { cols: 80, rows: 24 },
         }],
+        tells_sizes: true,
     };
 
     assert_wire(
@@ -2957,6 +3134,32 @@ fn a_terminal_screen_on_the_wire_with_its_sizes() {
             "offset": 4096,
             "data": "bHMK",
             "sizes": [{ "offset": 0, "size": { "cols": 80, "rows": 24 } }],
+            "tells_sizes": true,
+        }),
+    );
+}
+
+#[test]
+fn a_terminals_new_size_on_the_wire() {
+    let change = TerminalUpdate {
+        agent: Some(agent()),
+        terminal: TerminalId::new(2),
+        change: TerminalChange::Resized {
+            offset: 4098,
+            size: TerminalSize { cols: 50, rows: 30 },
+        },
+    };
+
+    assert_wire(
+        &change,
+        json!({
+            "agent": agent().get(),
+            "terminal": 2,
+            "change": {
+                "type": "resized",
+                "offset": 4098,
+                "size": { "cols": 50, "rows": 30 },
+            },
         }),
     );
 }
@@ -2974,6 +3177,7 @@ fn a_terminal_screen_without_sizes_reads_as_an_empty_list() {
             offset: 4096,
             data: "bHMK".to_owned(),
             sizes: Vec::new(),
+            tells_sizes: false,
         }
     );
     assert_eq!(serde_json::to_value(&answer).unwrap(), older);
@@ -4287,6 +4491,7 @@ fn an_agent_update_on_the_wire() {
                 "harness_version": "9.9.9",
                 "fork_support": "unsupported",
                 "starting_since": 1_700_000_050_000_u64,
+                "model_wait": {"state": "starting", "since": 1_700_000_060_000_u64},
                 "next_scheduled_at": 1_700_010_060_000_u64,
                 "task": 2,
             },
@@ -4554,6 +4759,7 @@ fn a_summary_says_whether_its_program_forks_only_once_known() {
     assert_eq!(unknown.get("fork_support"), None);
     assert_eq!(read.fork_support, None);
     assert_eq!(unknown.get("starting_since"), None);
+    assert_eq!(unknown.get("model_wait"), None);
     assert_eq!(read.starting_since, None);
 }
 
@@ -5291,12 +5497,16 @@ fn profile_requests_on_the_wire() {
         credentials: CredentialSource::Environment,
         harness: HarnessKind::ClaudeCode,
         program: None,
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     });
     let change = Request::ProfilesChange(ProfileChangeParams {
         profile: ProfileId::new(2),
         name: None,
         credentials: Some(CredentialSource::SignIn),
         program: None,
+        model_server: None,
+        model_server_login: None,
     });
     let remove = Request::ProfilesRemove(ProfileParams {
         profile: ProfileId::new(2),
@@ -5354,6 +5564,8 @@ fn a_profile_added_with_only_a_name_takes_the_proposed_folder_and_no_api_key() {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         })
     );
 }

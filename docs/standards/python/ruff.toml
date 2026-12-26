@@ -1,0 +1,55 @@
+# Every finished rule of ruff, minus those that this file turns off with the reason.
+line-length = 100
+target-version = "py311"
+# Copies of dev-standards, which checks them itself.
+extend-exclude = [
+    ".claude/skills/implementation",
+    ".claude/skills/implementation-status",
+    ".claude/skills/review",
+    ".claude/skills/review-architecture",
+    ".claude/skills/review-documentation",
+    ".claude/skills/review-standard",
+    ".claude/skills/shared",
+    "docs/standards",
+]
+
+[lint]
+# Only the unfinished rules named here are on. Preview also has ruff call each rule by its name.
+preview = true
+explicit-preview-rules = true
+select = [
+    "ALL",
+    "unspecified-encoding",
+    # One way to ignore a rule, as ty has it: `# ruff: ignore[its-name] the reason`.
+    "noqa-comments",
+    "rule-codes-in-suppression-comments",
+]
+ignore = [
+    "CPY", # The license is in a file of its own.
+    "D",   # Most functions need no docstring.
+    "EM",  # An error's text reads best where it is raised.
+    "PT",  # The tests of a script use unittest, which needs no package.
+    # Scripts are run by their path, and are no package.
+    "implicit-namespace-package",
+    # The formatter places the commas.
+    "missing-trailing-comma",
+    # A program prints.
+    "print",
+    # An error's text reads best where it is raised.
+    "raise-exception-with-message",
+    # A tool, such as git, is found on the user's path.
+    "start-process-with-partial-path",
+    # It fires on every command that is not a fixed text. Other rules forbid `shell=True`.
+    "subprocess-without-shell-equals-true",
+]
+
+[lint.per-file-ignores]
+# Rule 6 of the standard is for the code outside tests.
+"**/tests/**" = ["assert"]
+"**/test_*.py" = ["assert"]
+"**/*_test.py" = ["assert"]
+"**/conftest.py" = ["assert"]
+
+[lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Name the type, or take an `object` and `match` on it"
+"typing.cast".msg = "Have the type checker see the type, such as with a `match`"

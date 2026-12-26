@@ -8,8 +8,9 @@ use cockpit_protocol::{
     AcpProgram, AgentDetails, AgentOption, AgentOptionCategory, AgentOptionChoice, AgentOptionId,
     AgentOptionValue, AgentStatus, AgentSummary, AllowOnce, AlwaysChoice, AlwaysChoiceId,
     AnswerState, Approval, ChangedFile, ClaudeCommandLine, ContextUsage, CostUsd, CredentialSource,
-    FolderVariable, HarnessKind, HarnessVersion, ItemBody, ItemId, PendingId, PermissionMode,
-    Profile, ProfileId, ToolCall, ToolCallStatus, ToolKind, TranscriptItem,
+    FolderVariable, HarnessKind, HarnessVersion, ItemBody, ItemId, ModelServerId, ModelServerLogin,
+    PendingId, PermissionMode, Profile, ProfileId, ToolCall, ToolCallStatus, ToolKind,
+    TranscriptItem,
 };
 
 use super::{SampleAgent, SummaryParts, call, date_messages, in_folder, item, summary, text, user};
@@ -41,6 +42,8 @@ pub fn acp_profile(id: ProfileId) -> Profile {
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::Acp,
         program,
+        model_server: Some(ModelServerId::new(super::model_servers::CODER_LARGE)),
+        model_server_login: ModelServerLogin::Placeholder,
     }
 }
 

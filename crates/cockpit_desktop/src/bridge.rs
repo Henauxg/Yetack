@@ -190,6 +190,12 @@ const element_id = await dioxus.recv();
 document.getElementById(element_id)?.scrollIntoView({ block: "nearest" });
 "#;
 
+/// The same, in a smooth motion.
+const REVEAL_SMOOTHLY_SCRIPT: &str = r#"
+const element_id = await dioxus.recv();
+document.getElementById(element_id)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+"#;
+
 /// Brings a tab into view along the row that scrolls it, and moves nothing else: a dock that
 /// opens with the tab can hold it below the window for a frame, where `scrollIntoView` would scroll
 /// the whole window.
@@ -823,7 +829,15 @@ pub fn click(element_id: &'static str) {
 }
 
 pub fn reveal(element_id: &'static str) {
-    let script = document::eval(REVEAL_SCRIPT);
+    reveal_by(REVEAL_SCRIPT, element_id);
+}
+
+pub fn reveal_smoothly(element_id: &'static str) {
+    reveal_by(REVEAL_SMOOTHLY_SCRIPT, element_id);
+}
+
+fn reveal_by(script: &str, element_id: &'static str) {
+    let script = document::eval(script);
     if let Err(error) = script.send(element_id) {
         tracing::warn!("cannot scroll {element_id} into view: {error}");
     }

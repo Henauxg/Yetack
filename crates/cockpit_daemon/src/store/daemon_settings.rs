@@ -4,6 +4,7 @@ use std::time::Duration;
 use cockpit_protocol::{ClaudeCommandLine, HarnessVersion, Settings};
 use serde::{Deserialize, Serialize};
 
+use crate::model_server::ModelServerList;
 use crate::profiles::ProfileList;
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
@@ -21,6 +22,8 @@ pub(crate) struct DaemonSettings {
     /// The profiles agents run with.
     #[serde(rename = "accounts")]
     pub(crate) profiles: ProfileList,
+    #[serde(skip_serializing_if = "ModelServerList::is_untouched")]
+    pub(crate) model_servers: ModelServerList,
     /// How the daemon runs `claude`, as `daemon.set_claude_command` set it. Outside `shared`, so
     /// that `settings.set` from an app that predates it keeps it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,6 +43,7 @@ impl Default for DaemonSettings {
             shared: Settings::default(),
             prompt_cache_ttl_minutes: DEFAULT_PROMPT_CACHE_TTL_MINUTES,
             profiles: ProfileList::default(),
+            model_servers: ModelServerList::default(),
             claude_command: None,
             claude_code_kept: None,
         }
@@ -79,16 +83,35 @@ mod tests {
   "accounts": {
     "default_name": "Personal",
     "default_credentials": "environment",
+    "default_model_server": 3,
+    "default_model_server_login": "own",
     "added": [
       {
         "id": 2,
         "name": "Work",
         "folder": "/home/sam/.claude-work",
         "credentials": "sign_in",
-        "harness": "claude_code"
+        "harness": "claude_code",
+        "model_server": 3,
+        "model_server_login": "own"
       }
     ],
     "next_account": 4
+  },
+  "model_servers": {
+    "servers": [
+      {
+        "id": 3,
+        "settings": {
+          "name": "Coder",
+          "start": "coder start",
+          "ready_address": "http://127.0.0.1:8080/health",
+          "stop": "coder stop",
+          "idle_minutes": 5
+        }
+      }
+    ],
+    "next": 4
   },
   "claude_command": "direnv exec . claude",
   "claude_code_kept": "9.9.9"
@@ -105,15 +128,34 @@ mod tests {
   "accounts": {
     "default_name": "Personal",
     "default_uses_environment_api_key": true,
+    "default_model_server": 3,
+    "default_model_server_login": "own",
     "added": [
       {
         "id": 2,
         "name": "Work",
         "folder": "/home/sam/.claude-work",
-        "use_environment_api_key": false
+        "use_environment_api_key": false,
+        "model_server": 3,
+        "model_server_login": "own"
       }
     ],
     "next_account": 4
+  },
+  "model_servers": {
+    "servers": [
+      {
+        "id": 3,
+        "settings": {
+          "name": "Coder",
+          "start": "coder start",
+          "ready_address": "http://127.0.0.1:8080/health",
+          "stop": "coder stop",
+          "idle_minutes": 5
+        }
+      }
+    ],
+    "next": 4
   },
   "claude_command": "direnv exec . claude",
   "claude_code_kept": "9.9.9"
@@ -127,6 +169,7 @@ mod tests {
             },
             prompt_cache_ttl_minutes: 5,
             profiles: ProfileList::sample(),
+            model_servers: ModelServerList::sample(),
             claude_command: ClaudeCommandLine::parse("direnv exec . claude").unwrap(),
             claude_code_kept: Some(HarnessVersion::new("9.9.9".to_owned())),
         }

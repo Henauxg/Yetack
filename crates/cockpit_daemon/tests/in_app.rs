@@ -2,13 +2,7 @@
 //! clients over in-memory streams. The fake `claude` is a shell script, so these run on Unix.
 
 #![cfg(unix)]
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::fs::Permissions;
 use std::os::unix::net::UnixStream;

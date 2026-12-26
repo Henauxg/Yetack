@@ -222,7 +222,7 @@ pub(crate) fn profile_state(
 mod tests {
     use std::path::PathBuf;
 
-    use cockpit_protocol::{CredentialSource, HarnessKind, ProfileId};
+    use cockpit_protocol::{CredentialSource, HarnessKind, ModelServerLogin, ProfileId};
 
     use super::*;
 
@@ -267,6 +267,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Codex,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         let command = |shell| {
             let kind = LoginKind::Subscription;
@@ -393,6 +395,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         let default = profile(ProfileId::DEFAULT, "/home/sam/.claude");
         let work = profile(ProfileId::new(1), "/home/sam/.claude-work");
@@ -439,6 +443,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
 
         let state = profile_state(

@@ -1,12 +1,6 @@
 //! Codex agents in a daemon, against the fake `codex`, on Windows as on Unix.
 
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -23,8 +17,8 @@ use cockpit_protocol::{
     HarnessKind, HarnessModels, HarnessVersion, HistoryParams, Image, ImageMediaType,
     ImportStartParams, ImportWriteParams, ItemBody, ItemId, LoginKind, McpRemoveParams, McpScope,
     McpServerParams, McpServerStatus, McpToggleAction, McpToggleParams, McpToolId, MemoryCopy,
-    Notes, PastSession, PermissionMode, PlaceParams, PlanUsage, ProfileAddParams, ProfileId,
-    ProfileParams, ProfileState, Prompt, PromptDelivery, PromptParams, QuestionAnswer,
+    ModelServerLogin, Notes, PastSession, PermissionMode, PlaceParams, PlanUsage, ProfileAddParams,
+    ProfileId, ProfileParams, ProfileState, Prompt, PromptDelivery, PromptParams, QuestionAnswer,
     RenameParams, Request, ResponseBody, SessionId, SessionResumeParams, SessionUse,
     SessionsOlderParams, SetEffortParams, SetModeParams, SignIn, StartParams, StopTaskParams,
     SubagentStatus, TaskStatus, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TransferAction,
@@ -2820,6 +2814,8 @@ async fn a_codex_profile_added_from_the_app_gets_its_folder() {
         credentials: CredentialSource::SignIn,
         harness: HarnessKind::Codex,
         program: None,
+        model_server: None,
+        model_server_login: ModelServerLogin::Placeholder,
     });
 
     let Ok(ResponseBody::Profile(added)) = codex.ask(add).await else {

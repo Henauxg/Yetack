@@ -51,7 +51,8 @@ cargo build --release -p engine_transcribe_cpp --target-dir target-clang
 For the Vulkan backend, add `--features vulkan`, with the Vulkan SDK installed and its `Lib` folder in the `LIB` variable.
 
 `kernels/` times the matrix products of Parakeet's encoder: `kernels/candle` with candle, and `kernels/ggml` with the ggml that transcribe-cpp-sys ships (its `CMakeLists.txt` says how to build it).
-`scripts/pin_models.py` writes `models.toml` again, from the models' current Hugging Face commits.
+`python -I scripts/pin_models.py` prints a new `models.toml`, from the models' current Hugging Face commits.
+Both scripts need Python 3.11 or later.
 
 ## Use
 

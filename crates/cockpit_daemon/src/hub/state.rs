@@ -29,14 +29,16 @@ use crate::hub::harnesses::ClaudeCodeStatus;
 #[cfg(unix)]
 use crate::hub::input::AgentSession;
 use crate::hub::input::{ControlPurpose, HubInput, Joined, Registration, Reply};
+use crate::hub::model_servers::{ModelGate, ModelServers};
 use crate::hub::past_sessions::ListWait;
-use crate::hub::restart::Restart;
+use crate::hub::restart::{OldLogin, Restart};
 use crate::hub::restore::{Restored, RestoredAgent};
 use crate::hub::start::StartingAgent;
 use crate::hub::terminals::{self, Terminals};
 use crate::hub::transfers::Transfers;
 use crate::hub::{claude_probe, spend, tasks};
 use crate::machine_load::LoadSampler;
+use crate::model_server::StartedServers;
 use crate::process::ProcessHandle;
 use crate::profiles::KnownLogin;
 use crate::session_copy;
@@ -128,6 +130,7 @@ pub(crate) struct Hub {
     pub(super) tasks: TasksFile,
     /// The tasks whose run starts a new agent now.
     pub(super) task_runs_starting: BTreeSet<TaskId>,
+    pub(super) model_servers: ModelServers,
 }
 
 pub(super) struct Agent {
@@ -144,8 +147,11 @@ pub(super) struct Agent {
     /// A task starts `claude` for the agent, as process `generation`. Prompts wait in `queue`
     /// until it runs.
     pub(super) starting: bool,
-    /// Prompts held while the agent works, sent one per turn.
+    /// Prompts held while the agent works, or while its model starts, sent one per turn.
     pub(super) queue: VecDeque<QueuedPrompt>,
+    pub(super) model_gate: ModelGate,
+    /// Set while its process has the login of before its profile's change: when to try a restart.
+    pub(super) old_login: Option<OldLogin>,
     /// The move `agent.change_folder` asked for, until the agent runs in its new place.
     pub(super) moving: Option<PendingMove>,
     /// The restart that waits for the agent's process to end.
@@ -288,6 +294,7 @@ impl Hub {
         config: DaemonConfig,
         agent_tools: Option<AgentTools>,
         restored: Restored,
+        started_servers: StartedServers,
         inputs: mpsc::Sender<HubInput>,
     ) -> Self {
         let logs = EventLogs::new(state.events(), state.details());
@@ -317,6 +324,8 @@ impl Hub {
                     generation: 0,
                     starting: false,
                     queue: VecDeque::new(),
+                    model_gate: ModelGate::default(),
+                    old_login: None,
                     moving: None,
                     restarting: None,
                     history_waits: Vec::new(),
@@ -370,6 +379,7 @@ impl Hub {
             claude_code: ClaudeCodeStatus::default(),
             tasks,
             task_runs_starting: BTreeSet::new(),
+            model_servers: ModelServers::new(started_servers),
         }
     }
 
@@ -380,6 +390,7 @@ impl Hub {
             tracing::warn!(%error, "cannot delete the transfers of an earlier daemon");
         }
         self.end_unfinished_copies();
+        self.take_over_model_servers();
         self.start_restored_agents();
         self.send_due_scheduled(now());
         self.run_due_tasks(now());
@@ -401,6 +412,8 @@ impl Hub {
                     self.send_due_scheduled(now());
                     self.run_due_tasks(now());
                     self.end_idle_transfers(Instant::now());
+                    self.stop_idle_model_servers(Instant::now());
+                    self.restart_with_old_login(Instant::now());
                 }
                 _ = aside.tick() => self.clean_set_aside(),
             }
@@ -461,7 +474,8 @@ impl Hub {
             } => self.client_request(client, request, reply),
             HubInput::ClientLeft { client } => {
                 self.clients.remove(client);
-                self.terminals.client_left(client);
+                let resized = self.terminals.client_left(client);
+                self.send_resized(resized);
             }
             #[cfg(unix)]
             HubInput::AgentOfProcess { process, reply } => {
@@ -515,6 +529,7 @@ impl Hub {
                 self.original_set_aside(agent, kept, reply);
             }
             HubInput::PlaceCleared { clearing } => self.place_cleared(&clearing),
+            HubInput::ModelServer { server, news } => self.model_server_news(server, news),
             HubInput::CopyProgress(progress) => self.copy_progress(progress),
             HubInput::ExportListed {
                 agent,
@@ -552,7 +567,7 @@ impl Hub {
             } => self.code_sign_in_ended(profile, serial, error),
             HubInput::VersionRead { version, then } => self.version_read(version, then),
             HubInput::HarnessUpdated { ran, version } => self.harness_updated(ran, version),
-            HubInput::RestartChecked { checked, reply } => self.restart_checked(checked, reply),
+            HubInput::RestartChecked { checked, restart } => self.restart_checked(checked, restart),
             HubInput::TaskRunStarted {
                 task,
                 at,
@@ -835,7 +850,11 @@ impl Hub {
             claude_config_source: crate::daemon_config::ClaudeConfigSource::Home,
         };
         let (inputs, received) = mpsc::channel(16);
-        (Self::new(state, config, None, restored, inputs), received)
+        let started = StartedServers::new(state.model_servers_file());
+        (
+            Self::new(state, config, None, restored, started, inputs),
+            received,
+        )
     }
 
     /// Hands the hub what its tasks send it until `answered` has its answer.

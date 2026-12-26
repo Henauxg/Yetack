@@ -2,7 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use cockpit_protocol::{AcpProgram, ClaudeCommandLine, CredentialSource, Profile};
+use cockpit_protocol::{AcpProgram, ClaudeCommandLine, Profile};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
@@ -39,16 +39,12 @@ pub(crate) struct AcpEnv {
 }
 
 impl AcpEnv {
-    pub(crate) fn new(
-        folder: PathBuf,
-        program: &AcpProgram,
-        credentials: CredentialSource,
-    ) -> Self {
+    pub(crate) fn new(folder: PathBuf, program: &AcpProgram, credentials: FromEnvironment) -> Self {
         let names = program.folder_variables.iter();
         Self {
             folder,
             folder_variables: names.map(|name| name.as_str().to_owned()).collect(),
-            credentials: credentials.into(),
+            credentials,
         }
     }
 }
@@ -161,7 +157,7 @@ mod tests {
 
     use super::*;
 
-    fn variables(credentials: CredentialSource) -> Vec<(String, Option<String>)> {
+    fn variables(credentials: FromEnvironment) -> Vec<(String, Option<String>)> {
         let program: AcpProgram = serde_json::from_str(
             r#"{"command":"example acp","folder_variables":["EXAMPLE_HOME","XDG_DATA_HOME"]}"#,
         )
@@ -187,8 +183,8 @@ mod tests {
     /// A key in the daemon's environment must not be billed for a profile that signs in.
     #[test]
     fn a_profile_that_signs_in_gets_its_folder_and_no_key() {
-        let signed_in = variables(CredentialSource::SignIn);
-        let with_key = variables(CredentialSource::Environment);
+        let signed_in = variables(FromEnvironment::Remove);
+        let with_key = variables(FromEnvironment::Keep);
 
         for name in ["EXAMPLE_HOME", "XDG_DATA_HOME"] {
             let folder = (name.to_owned(), Some("/home/sam/.acp-work".to_owned()));

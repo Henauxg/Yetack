@@ -27,6 +27,7 @@ use crate::hub::folders::{
     self, Clearing, MoveStage, PendingMove, Place, PlacedCopy, PlacedSession, USED_HERE, Work,
 };
 use crate::hub::input::{HubInput, Reply};
+use crate::hub::model_servers::holds_messages;
 use crate::hub::start::{AfterStart, FolderRequest, Opening};
 use crate::hub::state::Hub;
 use crate::hub::{agents, errors, state};
@@ -321,7 +322,8 @@ impl Hub {
         if action == TransferAction::Fork {
             return Ok(());
         }
-        if agent.starting || (agent.process.is_some() && agent.view.is_busy()) {
+        let working = agent.process.is_some() && agent.view.is_busy();
+        if agent.starting || working || holds_messages(agent) {
             return Err(errors::agent_working(id));
         }
         if self.fork_needs(session, &Place::of(record), id) {

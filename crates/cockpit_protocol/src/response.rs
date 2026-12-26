@@ -12,6 +12,7 @@ use crate::git::{GitBlame, GitCommitFile, GitFile, GitStatus, LogEntry};
 use crate::harness::{HarnessModels, MachineHarness};
 use crate::ids::{AgentId, ProfileId, Seq, SessionId};
 use crate::machine_load::MachineLoad;
+use crate::model_server::ModelServerStatus;
 use crate::profile::{EnvironmentCredentials, ProfileState};
 use crate::request::Prompt;
 use crate::session_search::{SessionCount, SessionSearchEnd};
@@ -133,6 +134,10 @@ pub enum ResponseBody {
         /// predates the field.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sizes: Vec<TerminalSizeAt>,
+        /// Whether the daemon sends a `TerminalChange::Resized` when the size changes later. An
+        /// older daemon leaves it out, which reads as no.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tells_sizes: bool,
     },
     /// For `machine.terminals`: the machine's terminals, oldest first, and the shells a terminal
     /// can run, the default one among them.
@@ -262,6 +267,12 @@ pub enum ResponseBody {
     },
     /// The profile added or changed.
     Profile(ProfileState),
+    /// For `model_servers.list`, oldest first.
+    ModelServers {
+        servers: Vec<ModelServerStatus>,
+    },
+    /// The model server added or changed.
+    ModelServer(Box<ModelServerStatus>),
     /// For `tasks.list`: every task, oldest first.
     Tasks {
         tasks: Vec<Task>,

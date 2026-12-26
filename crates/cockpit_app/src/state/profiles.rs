@@ -8,24 +8,26 @@ use std::time::SystemTime;
 use cockpit_protocol::{
     AcpProgram, AgentId, AgentStatus, AgentSummary, CLAUDE_HOME_FOLDER, Capability,
     ClaudeCommandLine, ClaudeRoute, CostUsd, CredentialSource, EnvironmentCredentials,
-    FOLDER_SEPARATOR, FolderVariable, HarnessKind, ItemBody, ItemId, LoginKind, NoticeKind,
-    PlanUsage, Profile, ProfileAddParams, ProfileChangeParams, ProfileId, ProfileParams,
-    ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptParams, Request, ResponseBody,
-    SignIn, SignInWait, Timestamp, TranscriptItem, TurnOutcome, UsageWindow, UserMessage,
-    WindowUsage, profile_folder_name,
+    FOLDER_SEPARATOR, FolderVariable, HarnessKind, ItemBody, ItemId, LoginKind, ModelServerId,
+    ModelServerLogin, NoticeKind, PlanUsage, Profile, ProfileAddParams, ProfileChangeParams,
+    ProfileId, ProfileParams, ProfileSpend, ProfileState, Prompt, PromptDelivery, PromptParams,
+    Request, ResponseBody, SignIn, SignInWait, Timestamp, TranscriptItem, TurnOutcome, UsageWindow,
+    UserMessage, WindowUsage, profile_folder_name,
 };
 use strum::VariantArray;
 
 use super::actions::{self, Direction};
 use super::app_state::{AgentEntry, AppState, MachineState};
 use super::drafts::{AddProfileDraft, Drafts};
+use super::model_servers::AddServerForm;
 use super::pages::{self, Page, PageKey};
 use super::product::Product;
 use super::profile_copy::CopyProfilesForm;
 use super::requests::{Outgoing, Purpose};
 use super::ui_state::NewAgentForm;
 use super::{
-    claude_defaults, folder_field, harnesses, past_sessions, relocate, sign_in_card, usage_words,
+    claude_defaults, folder_field, harnesses, model_servers, past_sessions, relocate, sign_in_card,
+    usage_words,
 };
 use crate::format;
 use crate::machine::MachineId;
@@ -258,13 +260,30 @@ pub enum Billing {
     Provider(ClaudeRoute),
     /// An ACP program's own sign-in and models: the program tells no plan.
     OwnModels,
+    /// A model server that Yetack starts: nothing is billed, and no sign-in is needed.
+    ModelServer,
 }
 
 /// What the app says of the usage of an ACP profile.
 pub const OWN_MODELS_NOTE: &str =
     "Its own settings choose its models and its sign-in. It reports no plan usage.";
 
+const MODEL_SERVER_NOTE: &str =
+    "Its model runs on a server that Yetack starts. It has no plan and no limits.";
+const SENT_LOGIN_NOTE: &str = "Its model server gets your Claude login. The account's limits and prices still apply, and do not show here.";
+
+/// What the app says of the usage of a profile with a model server.
+pub fn model_server_note(state: &AppState, machine: MachineId, id: ProfileId) -> &'static str {
+    match profile(state, machine, id) {
+        Some(profile) if !model_servers::needs_no_login(profile) => SENT_LOGIN_NOTE,
+        _ => MODEL_SERVER_NOTE,
+    }
+}
+
 pub fn billing(state: &AppState, machine: MachineId, id: ProfileId) -> Billing {
+    if picks_server(state, machine, id) {
+        return Billing::ModelServer;
+    }
     let sign_ins = known(state, machine).map(|known| &known.sign_ins);
     if let Some(route) = sign_ins
         .and_then(|sign_ins| sign_ins.route(id))
@@ -289,6 +308,11 @@ pub fn billing(state: &AppState, machine: MachineId, id: ProfileId) -> Billing {
     }
 }
 
+/// Whether the profile picks a model server, also before the machine listed its servers.
+fn picks_server(state: &AppState, machine: MachineId, id: ProfileId) -> bool {
+    profile(state, machine, id).is_some_and(|profile| profile.model_server.is_some())
+}
+
 /// What the profile's agents spent on `machine`, at API prices, since the count started. `None` too
 /// for a program that says no cost.
 pub fn spend(state: &AppState, machine: MachineId, id: ProfileId) -> Option<ProfileSpend> {
@@ -303,8 +327,12 @@ pub fn spend(state: &AppState, machine: MachineId, id: ProfileId) -> Option<Prof
     known(state, machine)?.sign_ins.spend(id)
 }
 
-/// The profile's plan usage: the default profile's comes apart from the others'.
+/// The profile's plan usage: the default profile's comes apart from the others'. A profile with a
+/// model server has none, though the daemon may have read one before it picked the server.
 pub fn plan_usage(state: &AppState, machine: MachineId, id: ProfileId) -> Option<&PlanUsage> {
+    if picks_server(state, machine, id) {
+        return None;
+    }
     let known = known(state, machine)?;
     if id.is_default() {
         return Some(&known.plan_usage);
@@ -371,6 +399,7 @@ pub enum PlanChip {
     NotSignedIn,
     Provider(ClaudeRoute),
     OwnModels,
+    ModelServer,
 }
 
 pub fn plan_chip(state: &AppState, machine: MachineId, id: ProfileId, now: SystemTime) -> PlanChip {
@@ -380,6 +409,7 @@ pub fn plan_chip(state: &AppState, machine: MachineId, id: ProfileId, now: Syste
         Billing::NotSignedIn => PlanChip::NotSignedIn,
         Billing::Provider(route) => PlanChip::Provider(route),
         Billing::OwnModels => PlanChip::OwnModels,
+        Billing::ModelServer => PlanChip::ModelServer,
         Billing::Plan => PlanChip::Percent(
             plan_usage(state, machine, id).and_then(|usage| plan_percent(usage, now)),
         ),
@@ -426,9 +456,11 @@ pub fn card_usage(
                 near_limit: percent >= format::CLOSE_TO_LIMIT_PERCENT,
             })
         }
-        Billing::Environment | Billing::NotSignedIn | Billing::Provider(_) | Billing::OwnModels => {
-            None
-        }
+        Billing::Environment
+        | Billing::NotSignedIn
+        | Billing::Provider(_)
+        | Billing::OwnModels
+        | Billing::ModelServer => None,
     }
 }
 
@@ -511,6 +543,7 @@ pub enum ChoiceDetail {
     NotSignedIn,
     Provider(ClaudeRoute),
     OwnModels,
+    ModelServer,
 }
 
 /// A part of what the menu says under a profile's name.
@@ -530,6 +563,7 @@ impl ChoiceDetail {
         };
         match self {
             Self::OwnModels => vec![plain("Its own sign-in and models")],
+            Self::ModelServer => vec![plain("A model server that starts with the first message")],
             Self::Console => vec![plain(match harness {
                 HarnessKind::ClaudeCode => "API billing (Console), billed per token",
                 HarnessKind::Codex | HarnessKind::Acp => "API key, billed per token",
@@ -589,6 +623,7 @@ pub fn choices(state: &AppState, machine: MachineId, now: SystemTime) -> Vec<Pro
             Billing::NotSignedIn => ChoiceDetail::NotSignedIn,
             Billing::Provider(route) => ChoiceDetail::Provider(route),
             Billing::OwnModels => ChoiceDetail::OwnModels,
+            Billing::ModelServer => ChoiceDetail::ModelServer,
             Billing::Plan => {
                 let usage = plan_usage(state, machine, label.id);
                 ChoiceDetail::Plan {
@@ -635,7 +670,13 @@ pub struct SignInTurn {
     pub message: Option<UserMessage>,
 }
 
-pub fn sign_in_turn(entry: &AgentEntry) -> Option<SignInTurn> {
+/// `None` in a profile whose model server refused the made-up token: the notice says what to do,
+/// and no sign-in helps.
+pub fn sign_in_turn(state: &AppState, entry: &AgentEntry) -> Option<SignInTurn> {
+    let machine = MachineId::of(entry.id());
+    if profile(state, machine, entry.summary.profile).is_some_and(model_servers::needs_no_login) {
+        return None;
+    }
     let items: Vec<&TranscriptItem> = entry
         .transcript
         .items()
@@ -709,7 +750,7 @@ pub fn sends_again(state: &AppState, agent: AgentId) -> bool {
     let Some(entry) = state.agents.get(&agent) else {
         return false;
     };
-    sign_in_turn(entry).is_some_and(|turn| can_send_again(state, entry, &turn))
+    sign_in_turn(state, entry).is_some_and(|turn| can_send_again(state, entry, &turn))
 }
 
 /// Sends the message of the turn that found no login again, once.
@@ -717,7 +758,8 @@ pub fn send_again(state: &mut AppState, agent: AgentId) -> Vec<Outgoing> {
     let Some(entry) = state.agents.get(&agent) else {
         return Vec::new();
     };
-    let Some(turn) = sign_in_turn(entry).filter(|turn| can_send_again(state, entry, turn)) else {
+    let Some(turn) = sign_in_turn(state, entry).filter(|turn| can_send_again(state, entry, turn))
+    else {
         return Vec::new();
     };
     let Some(message) = turn.message else {
@@ -790,6 +832,9 @@ pub fn sign_in_line(state: &AppState, entry: &AgentEntry) -> Option<SignInLine> 
         return sends_again(state, entry.id()).then_some(SignInLine::SendAgain);
     }
     let line = match profile(state, MachineId::of(entry.id()), entry.summary.profile) {
+        Some(profile) if model_servers::needs_no_login(profile) => {
+            model_servers::REFUSED_LINE.to_owned()
+        }
         Some(profile) => format!("{} is not signed in", profile.name),
         None => sign_in_card::NOT_SIGNED_IN.to_owned(),
     };
@@ -848,6 +893,8 @@ pub enum ProfilesPage {
     Add(AddProfileForm),
     /// "Copy to another machine".
     Copy(CopyProfilesForm),
+    /// "Add a model server".
+    Server(AddServerForm),
 }
 
 impl ProfilesPage {
@@ -857,15 +904,21 @@ impl ProfilesPage {
             Self::List(view) => view.machine,
             Self::Add(form) => form.machine,
             Self::Copy(form) => form.back.machine,
+            Self::Server(form) => form.machine,
         }
     }
 
     /// Closes the open machine dropdown. Returns whether one was open.
     pub fn close_menu(&mut self) -> bool {
         match self {
-            Self::List(view) => std::mem::take(&mut view.machine_menu),
+            Self::List(view) => {
+                std::mem::take(&mut view.machine_menu) | std::mem::take(&mut view.server_menu)
+            }
             Self::Copy(form) => std::mem::take(&mut form.menu),
-            Self::Add(form) => std::mem::take(&mut form.program_menu),
+            Self::Add(form) => {
+                std::mem::take(&mut form.program_menu) | std::mem::take(&mut form.server_menu)
+            }
+            Self::Server(_) => false,
         }
     }
 }
@@ -880,6 +933,10 @@ pub struct ProfilesView {
     /// The login the user picked for the open card's sign-in command. `None` shows the one the
     /// daemon finds for the profile, which may arrive after the card opened.
     pub login: Option<LoginKind>,
+    /// The model server whose card is open.
+    pub server: Option<ModelServerId>,
+    /// The open card's list of model servers is open.
+    pub server_menu: bool,
 }
 
 /// Shows the Profiles page's list, with the card of `expanded` open. A Profiles page already
@@ -907,16 +964,34 @@ pub fn open_profiles(state: &mut AppState, expanded: Option<ProfileId>) {
             },
         },
     };
+    show_list(state, machine, expanded);
+}
+
+/// Shows the Profiles page's list of `machine`, whatever the page showed.
+pub fn open_profiles_of(state: &mut AppState, machine: MachineId) {
+    show_list(state, machine, None);
+}
+
+fn show_list(state: &mut AppState, machine: MachineId, expanded: Option<ProfileId>) {
     pages::replace(
         state,
         Page::Profiles(ProfilesPage::List(ProfilesView {
             machine,
             expanded,
-            machine_menu: false,
-            login: None,
+            ..ProfilesView::default()
         })),
     );
     check_again(state, machine);
+}
+
+/// Closes the open cards of the list, a profile's and a model server's.
+pub fn close_cards(state: &mut AppState) {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
+        *view = ProfilesView {
+            machine: view.machine,
+            ..ProfilesView::default()
+        };
+    }
 }
 
 /// Shows another machine's profiles in the "Profiles" page.
@@ -928,6 +1003,8 @@ pub fn pick_profiles_machine(state: &mut AppState, machine: MachineId) {
     if view.machine != machine {
         view.machine = machine;
         view.expanded = None;
+        view.server = None;
+        view.server_menu = false;
         check_again(state, machine);
     }
 }
@@ -950,6 +1027,7 @@ pub fn toggle_profile(state: &mut AppState, id: ProfileId) {
     if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
         view.expanded = (view.expanded != Some(id)).then_some(id);
         view.login = None;
+        view.server_menu = false;
     }
 }
 
@@ -1008,6 +1086,8 @@ pub fn rename_profile(
             name: Some(name.to_owned()),
             credentials: None,
             program: None,
+            model_server: None,
+            model_server_login: None,
         },
     )
 }
@@ -1020,6 +1100,8 @@ pub fn set_environment_credentials(machine: MachineId, id: ProfileId, uses: bool
             name: None,
             credentials: Some(credentials(uses)),
             program: None,
+            model_server: None,
+            model_server_login: None,
         },
     )
 }
@@ -1032,7 +1114,7 @@ fn credentials(uses_environment: bool) -> CredentialSource {
     }
 }
 
-fn change_request(machine: MachineId, params: ProfileChangeParams) -> Vec<Outgoing> {
+pub(super) fn change_request(machine: MachineId, params: ProfileChangeParams) -> Vec<Outgoing> {
     vec![Outgoing {
         request: Request::ProfilesChange(params),
         purpose: Purpose::ProfileChanged,
@@ -1086,10 +1168,27 @@ pub struct AddProfileForm {
     pub login: Option<LoginKind>,
     /// The `profiles.add` request is on its way.
     pub adding: bool,
+    /// The model server its agents wait for.
+    pub model_server: Option<ModelServerId>,
+    /// The list of model servers is open.
+    pub server_menu: bool,
+    pub server_login: ModelServerLogin,
     /// The profile, once the daemon added it: the page then shows how to sign in to it.
     pub added: Option<ProfileId>,
     /// Why the daemon refused the profile.
     pub error: Option<String>,
+}
+
+impl AddProfileForm {
+    /// Another server starts without the profile's login: the user agreed to send it to the one
+    /// picked before.
+    pub fn pick_server(&mut self, server: Option<ModelServerId>) {
+        self.server_menu = false;
+        if self.model_server != server {
+            self.model_server = server;
+            self.server_login = ModelServerLogin::Placeholder;
+        }
+    }
 }
 
 pub fn open_add_profile(state: &mut AppState, drafts: &mut Drafts) {
@@ -1114,6 +1213,9 @@ pub fn open_add_profile(state: &mut AppState, drafts: &mut Drafts) {
             use_environment: false,
             login: None,
             adding: false,
+            model_server: None,
+            server_menu: false,
+            server_login: ModelServerLogin::Placeholder,
             added: None,
             error: None,
         })));
@@ -1323,6 +1425,8 @@ pub fn change_command(
             name: None,
             credentials: None,
             program: Some(with_command(own, command)),
+            model_server: None,
+            model_server_login: None,
         },
     )
 }
@@ -1379,9 +1483,18 @@ pub fn add_profile(state: &mut AppState, drafts: &Drafts) -> Vec<Outgoing> {
         request: Request::ProfilesAdd(ProfileAddParams {
             name: name.to_owned(),
             folder,
-            credentials: credentials(form.use_environment),
+            // The page shows no box for it beside a model server.
+            credentials: credentials(form.use_environment && form.model_server.is_none()),
             harness: form.program.harness(),
             program,
+            model_server: form.model_server,
+            model_server_login: if model_servers::asks_about_login(form.program.harness())
+                && form.model_server.is_some()
+            {
+                form.server_login
+            } else {
+                ModelServerLogin::Placeholder
+            },
         }),
         purpose: Purpose::ProfileAdded { color: form.color },
         to: form.machine,
@@ -1396,8 +1509,8 @@ pub fn close_add_profile(state: &mut AppState) {
     let view = ProfilesView {
         machine: form.machine,
         expanded: form.added,
-        machine_menu: false,
         login: form.login,
+        ..ProfilesView::default()
     };
     state
         .ui
@@ -1550,6 +1663,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         }
     }
 
@@ -2219,6 +2334,7 @@ mod tests {
                 expanded: None,
                 machine_menu: false,
                 login: None,
+                ..ProfilesView::default()
             })));
 
         drop_profile(&mut state, lab(), Some(ProfileId::DEFAULT));
@@ -2534,6 +2650,7 @@ mod tests {
                 expanded: Some(new.id),
                 machine_menu: false,
                 login: None,
+                ..ProfilesView::default()
             }))
         );
     }
@@ -2760,6 +2877,7 @@ mod tests {
             expanded: None,
             machine_menu: false,
             login: None,
+            ..ProfilesView::default()
         }));
         assert_eq!(held, list);
         assert_eq!(beside, kept);
@@ -2987,6 +3105,7 @@ mod tests {
                 expanded: Some(work()),
                 machine_menu: false,
                 login: None,
+                ..ProfilesView::default()
             }))
         );
         assert_eq!(closed, Some(ProfilesPage::List(ProfilesView::default())));
@@ -3144,7 +3263,7 @@ mod tests {
             ancestors: Vec::new(),
         });
 
-        let card = sign_in_turn(state.agents.get(&AgentId::new(1)).unwrap());
+        let card = sign_in_turn(&state, state.agents.get(&AgentId::new(1)).unwrap());
 
         assert_eq!(card.and_then(|turn| turn.notice), None);
     }
@@ -3172,7 +3291,7 @@ mod tests {
             ancestors: Vec::new(),
         });
 
-        let card = sign_in_turn(state.agents.get(&AgentId::new(1)).unwrap());
+        let card = sign_in_turn(&state, state.agents.get(&AgentId::new(1)).unwrap());
         let line = sign_in_line(&state, state.agents.get(&AgentId::new(1)).unwrap());
         let while_waiting = send_again(&mut state, AgentId::new(1));
         let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
@@ -3185,7 +3304,7 @@ mod tests {
         entry
             .transcript
             .append(transcript_item(4, message("Export the invoices")));
-        let after = sign_in_turn(entry);
+        let after = sign_in_turn(&state, &state.agents[&AgentId::new(1)]);
 
         assert_eq!(
             card,
@@ -3368,6 +3487,69 @@ mod tests {
         assert!(!signed_in_profile);
     }
 
+    /// The daemon's notice names the server. A sign-in would not help.
+    #[test]
+    fn a_model_server_that_refuses_the_made_up_token_asks_for_no_sign_in() {
+        let mut waiting = in_folder(1, "/work/app", work());
+        waiting.sign_in_wait = SignInWait::Waiting;
+        let mut state = state_with(vec![waiting]);
+        three_profiles(&mut state);
+        let entry = state.agents.get_mut(&AgentId::new(1)).unwrap();
+        entry.transcript.merge_page(HistoryPage {
+            items: vec![
+                transcript_item(1, message("Export")),
+                transcript_item(2, failed_turn(TurnOutcome::NotSignedIn)),
+            ],
+            older_items: OlderItems::None,
+            ancestors: Vec::new(),
+        });
+        let shown = |state: &AppState| {
+            let entry = &state.agents[&AgentId::new(1)];
+            let line = sign_in_line(state, entry).map(|line| line.text().to_owned());
+            (sign_in_turn(state, entry).is_some(), line.unwrap())
+        };
+
+        let without = shown(&state);
+        let own = &mut the_machine_mut(&mut state).profiles[1];
+        own.model_server = Some(ModelServerId::new(1));
+        let placeholder = shown(&state);
+        the_machine_mut(&mut state).profiles[1].model_server_login = ModelServerLogin::Own;
+        let sends_the_login = shown(&state);
+
+        let asks = (true, "Work is not signed in".to_owned());
+        assert_eq!(without, asks);
+        assert_eq!(placeholder, (false, model_servers::REFUSED_LINE.to_owned()));
+        assert_eq!(sends_the_login, asks);
+    }
+
+    /// The login may be a Console account's, which has no plan and bills per token.
+    #[test]
+    fn a_profile_that_sends_its_login_does_not_claim_to_have_no_plan() {
+        let mut state = state_with(Vec::new());
+        three_profiles(&mut state);
+        let profile = &mut the_machine_mut(&mut state).profiles[0];
+        profile.model_server = Some(ModelServerId::new(1));
+        let placeholder = model_server_note(&state, MACHINE, ProfileId::DEFAULT);
+        the_machine_mut(&mut state).profiles[0].model_server_login = ModelServerLogin::Own;
+        let own = model_server_note(&state, MACHINE, ProfileId::DEFAULT);
+
+        assert!(placeholder.contains("no plan"));
+        assert!(own.contains("still apply") && !own.contains("plan"));
+    }
+
+    /// Else the message menu offers to wait for a reset, and the chat to continue after it.
+    #[test]
+    fn a_profile_with_a_model_server_keeps_no_plan_of_before() {
+        let mut state = state_with(Vec::new());
+        three_profiles(&mut state);
+        let has_plan = |state: &AppState| plan_usage(state, MACHINE, ProfileId::DEFAULT).is_some();
+
+        let before = has_plan(&state);
+        the_machine_mut(&mut state).profiles[0].model_server = Some(ModelServerId::new(1));
+
+        assert!(before && !has_plan(&state));
+    }
+
     #[test]
     fn a_later_turn_with_a_login_shows_no_card() {
         let mut state = state_with(vec![in_folder(1, "/work/app", work())]);
@@ -3384,7 +3566,7 @@ mod tests {
         });
 
         assert_eq!(
-            sign_in_turn(state.agents.get(&AgentId::new(1)).unwrap()),
+            sign_in_turn(&state, state.agents.get(&AgentId::new(1)).unwrap()),
             None
         );
         assert_eq!(

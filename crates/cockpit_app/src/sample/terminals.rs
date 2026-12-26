@@ -4,7 +4,7 @@
 use cockpit_client::RequestError;
 use cockpit_protocol::{
     AgentId, Base64, ErrorBody, ErrorCode, Request, ResponseBody, TerminalChange, TerminalId,
-    TerminalInfo, TerminalUpdate,
+    TerminalInfo, TerminalSize, TerminalSizeAt, TerminalUpdate,
 };
 
 use crate::machine::MachineId;
@@ -35,6 +35,66 @@ pub const TESTS_OUTPUT: &str = concat!(
     "\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/calc-parser\x1b[0m \x1b[33m(columns)\x1b[0m $ ",
 );
 
+/// What the web server logs, for a terminal that has a wide screen's size.
+pub const SERVER_LOG: &str = concat!(
+    "\r\n",
+    "  \x1b[2m10:41:07\x1b[0m  GET   /api/products?category=lamps&page=2          \x1b[32m200\x1b[0m   18 ms   14.2 kB   catalog.listProducts\r\n",
+    "  \x1b[2m10:41:07\x1b[0m  GET   /images/lamps/desk-lamp-brass.webp           \x1b[32m200\x1b[0m    4 ms   86.0 kB   static\r\n",
+    "  \x1b[2m10:41:09\x1b[0m  POST  /api/cart/items                              \x1b[32m201\x1b[0m   31 ms    0.6 kB   cart.addItem\r\n",
+    "  \x1b[2m10:41:12\x1b[0m  GET   /api/cart                                    \x1b[32m200\x1b[0m    9 ms    1.1 kB   cart.show\r\n",
+    "  \x1b[2m10:41:15\x1b[0m  GET   /api/shipping/rates?country=FR               \x1b[31m502\x1b[0m  204 ms    0.2 kB   shipping.listRates\r\n",
+);
+
+/// The size of a terminal and of the screens that show it: one the demo's page leads, or one that
+/// another device does until the user types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleSize {
+    shell: TerminalSize,
+    /// The page's screen.
+    screen: TerminalSize,
+    leads: bool,
+}
+
+impl SampleSize {
+    pub fn of_page(size: TerminalSize) -> Self {
+        Self {
+            shell: size,
+            screen: size,
+            leads: true,
+        }
+    }
+
+    pub fn of_another_device(size: TerminalSize) -> Self {
+        Self {
+            shell: size,
+            screen: size,
+            leads: false,
+        }
+    }
+
+    pub fn shell(self) -> TerminalSize {
+        self.shell
+    }
+
+    /// The page's screen has `size`. Returns the shell's size, which the daemon answers with.
+    pub fn resize(&mut self, size: TerminalSize) -> TerminalSize {
+        self.screen = size;
+        if self.leads {
+            self.shell = size;
+        }
+        self.shell
+    }
+
+    /// The user types on the page, which leads from now on. Returns the shell's size when it
+    /// changes.
+    pub fn lead(&mut self) -> Option<TerminalSize> {
+        self.leads = true;
+        let changes = self.shell != self.screen;
+        self.shell = self.screen;
+        changes.then_some(self.shell)
+    }
+}
+
 /// The prompt, which turns the bracketed paste on, as a shell's does.
 const PROMPT: &str =
     "\x1b[?2004h\x1b[1;32mdev@laptop\x1b[0m \x1b[1;34m~/projects/calc-parser\x1b[0m $ ";
@@ -58,6 +118,7 @@ struct SampleTerminal {
     output: String,
     /// What is typed at the prompt.
     line: String,
+    size: SampleSize,
 }
 
 /// What a request gets, and what every client then hears.
@@ -68,27 +129,38 @@ pub struct Answered {
 }
 
 impl SampleTerminals {
-    /// `agent` has two terminals: its tests, which it may read, and a server.
+    /// `agent` has two terminals: its tests, which it may read, and a server, which has the size of
+    /// a wide screen.
     pub fn of(agent: AgentId) -> Self {
         let mut terminals = Self {
             open: Vec::new(),
             next: 1,
         };
-        for (name, shared, output) in [
-            ("cargo test", true, TESTS_OUTPUT),
-            ("dev server", false, SERVER_OUTPUT),
+        let usual = SampleSize::of_page(TerminalSize { cols: 80, rows: 24 });
+        let wide = SampleSize::of_another_device(TerminalSize {
+            cols: 118,
+            rows: 30,
+        });
+        for (name, shared, output, size) in [
+            ("cargo test", true, TESTS_OUTPUT.to_owned(), usual),
+            (
+                "dev server",
+                false,
+                [SERVER_OUTPUT, SERVER_LOG].concat(),
+                wide,
+            ),
         ] {
-            let mut terminal = terminals.start(agent);
+            let mut terminal = terminals.start(agent, size);
             terminal.info.name = Some(name.to_owned());
             terminal.info.shared = shared;
-            terminal.output = output.to_owned();
+            terminal.output = output;
             terminals.open.push(terminal);
         }
         terminals
     }
 
     /// A new shell at its prompt.
-    fn start(&mut self, agent: AgentId) -> SampleTerminal {
+    fn start(&mut self, agent: AgentId, size: SampleSize) -> SampleTerminal {
         let terminal = MachineId::of(agent).app_terminal(TerminalId::new(self.next));
         self.next += 1;
         SampleTerminal {
@@ -102,6 +174,7 @@ impl SampleTerminals {
             },
             output: PROMPT.to_owned(),
             line: String::new(),
+            size,
         }
     }
 
@@ -119,7 +192,7 @@ impl SampleTerminals {
                 });
             }
             Request::AgentTerminalOpen(params) => {
-                let started = self.start(params.agent);
+                let started = self.start(params.agent, SampleSize::of_page(params.size));
                 let info = started.info.clone();
                 self.open.push(started);
                 return Some(Answered {
@@ -145,9 +218,11 @@ impl SampleTerminals {
                 params.terminal,
                 Some(Change::Typed(&params.data)),
             ),
-            Request::TerminalResize(params) => {
-                (params.agent?, params.terminal, Some(Change::Resized))
-            }
+            Request::TerminalResize(params) => (
+                params.agent?,
+                params.terminal,
+                Some(Change::Resized(params.size)),
+            ),
             Request::TerminalShare(params) => (
                 params.agent,
                 params.terminal,
@@ -183,18 +258,18 @@ impl SampleTerminals {
             });
         };
         let closes = matches!(change, Change::Closed);
-        let change = open.take(change);
+        let changes = open.take(change);
         if closes {
             self.open.retain(|open| open.info.terminal != terminal);
         }
-        let update = change.map(|change| TerminalUpdate {
+        let updates = changes.into_iter().map(|change| TerminalUpdate {
             agent: Some(agent),
             terminal,
             change,
         });
         Some(Answered {
             answer: Ok(ResponseBody::Done),
-            updates: update.into_iter().collect(),
+            updates: updates.collect(),
         })
     }
 }
@@ -202,7 +277,7 @@ impl SampleTerminals {
 /// What a request does to a terminal.
 enum Change<'request> {
     Typed(&'request str),
-    Resized,
+    Resized(TerminalSize),
     Shared(bool),
     Renamed(Option<&'request str>),
     Closed,
@@ -213,36 +288,48 @@ impl SampleTerminal {
         ResponseBody::TerminalScreen {
             offset: 0,
             data: Base64::encode(self.output.as_bytes()).as_str().to_owned(),
-            // The demo runs no PTY, so its terminals never took a size.
-            sizes: Vec::new(),
+            sizes: vec![TerminalSizeAt {
+                offset: 0,
+                size: self.size.shell(),
+            }],
+            tells_sizes: true,
         }
     }
 
     /// Makes `change`, and returns what the clients hear of it.
-    fn take(&mut self, change: Change<'_>) -> Option<TerminalChange> {
+    fn take(&mut self, change: Change<'_>) -> Vec<TerminalChange> {
+        let written = u64::try_from(self.output.len()).unwrap_or(u64::MAX);
+        let resized = |size| TerminalChange::Resized {
+            offset: written,
+            size,
+        };
         match change {
             Change::Typed(data) => {
-                let written = self.type_in(data);
-                let offset = u64::try_from(self.output.len()).unwrap_or(u64::MAX);
-                self.output.push_str(&written);
-                (!written.is_empty()).then(|| TerminalChange::Output {
-                    offset,
-                    data: Base64::encode(written.as_bytes()).as_str().to_owned(),
-                })
+                let mut changes: Vec<TerminalChange> =
+                    self.size.lead().map(resized).into_iter().collect();
+                let answer = self.type_in(data);
+                self.output.push_str(&answer);
+                if !answer.is_empty() {
+                    changes.push(TerminalChange::Output {
+                        offset: written,
+                        data: Base64::encode(answer.as_bytes()).as_str().to_owned(),
+                    });
+                }
+                changes
             }
-            Change::Resized => None,
+            Change::Resized(size) => vec![resized(self.size.resize(size))],
             Change::Shared(shared) => {
                 self.info.shared = shared;
-                Some(TerminalChange::Shared { shared })
+                vec![TerminalChange::Shared { shared }]
             }
             Change::Renamed(name) => {
                 let name = name.map(str::trim).filter(|name| !name.is_empty());
                 self.info.name = name.map(str::to_owned);
-                Some(TerminalChange::Renamed {
+                vec![TerminalChange::Renamed {
                     name: self.info.name.clone(),
-                })
+                }]
             }
-            Change::Closed => Some(TerminalChange::Closed),
+            Change::Closed => vec![TerminalChange::Closed],
         }
     }
 
@@ -368,6 +455,23 @@ mod tests {
             kept,
             format!("{PROMPT}{word}{line}{pasted}{stopped}").as_bytes()
         );
+    }
+
+    #[test]
+    fn a_terminal_of_another_device_takes_the_pages_size_once_the_user_types() {
+        let phone = TerminalSize { cols: 50, rows: 30 };
+        let mut size = SampleSize::of_another_device(TerminalSize {
+            cols: 118,
+            rows: 30,
+        });
+
+        let shown = size.resize(phone);
+        let typed = size.lead();
+        let typed_again = size.lead();
+
+        assert_eq!(shown.cols, 118);
+        assert_eq!(typed, Some(phone));
+        assert_eq!(typed_again, None);
     }
 
     #[test]

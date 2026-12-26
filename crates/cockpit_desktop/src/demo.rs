@@ -15,7 +15,7 @@ use cockpit_app::machine_config::{
 use cockpit_app::path_style::PathStyle;
 use cockpit_app::prefs::{CommentPlacement, Dock, GroupBy, ProjectRule, ProjectSplit};
 use cockpit_app::sample::acp::ACP_AGENT;
-use cockpit_app::sample::terminals::{SERVER_OUTPUT, TESTS_OUTPUT};
+use cockpit_app::sample::terminals::{SERVER_LOG, SERVER_OUTPUT, SampleSize, TESTS_OUTPUT};
 use cockpit_app::sample::{
     self, APPROVAL_AGENT, BENCHMARK_AGENT, CHANGELOG_FILE, CODEX_AGENT, CODEX_IDLE_AGENT,
     COUNT_ANSWER, COUNT_ITEM, ERROR_FILE, FUZZ_TASK, GONE_FOLDER, LEXER_FILE, LEXER_LINE_AFTER,
@@ -48,8 +48,9 @@ use cockpit_app::state::{
     AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
     Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop, terminals,
 };
-use cockpit_app::terminal_page::FIT_SETTLE_MS;
+use cockpit_app::terminal_page::{FIT_SETTLE_MS, OutputPart};
 use cockpit_client::RequestError;
+use cockpit_link::TerminalOutput;
 use cockpit_protocol::{
     AgentDetails, AgentHistory, AgentId, AgentLoad, AgentStatus, Answer, AnswerState, Approval,
     BlameRun, BranchState, BuildCommit, CheckoutKind, CheckoutState, ClaudeDefaults, ClaudeRoute,
@@ -58,14 +59,15 @@ use cockpit_protocol::{
     Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
     FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad,
     HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry,
-    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, NOT_SERVING_HINT, Notes, OlderItems,
-    OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId, Profile, ProfileId,
-    ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus, ReleaseVersion, Remote,
-    Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt, ScheduledPromptId,
-    SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn, SignInWait, SlashCommand,
-    SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus, TerminalChange, TerminalId,
-    TerminalInfo, TerminalOwner, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, ModelServerLogin, NOT_SERVING_HINT,
+    Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId,
+    Profile, ProfileId, ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus,
+    ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt,
+    ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn,
+    SignInWait, SlashCommand, SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus,
+    TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow, UserMessage, WaitingPrompt,
+    WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -122,6 +124,36 @@ fn demo_terminal() -> TerminalId {
 /// devbox's invoice agent.
 fn machine_terminal() -> TerminalId {
     TerminalId::new(2)
+}
+
+/// [`machine_terminal`] as the daemon knows its size: a phone's, on which the user typed last.
+pub fn machine_terminal_size() -> SampleSize {
+    SampleSize::of_another_device(TerminalSize { cols: 56, rows: 38 })
+}
+
+/// The size that the page hears after `request`, when that is about [`machine_terminal`].
+pub fn terminal_size_after(size: &mut SampleSize, request: &Request) -> Option<TerminalOutput> {
+    let new = match request {
+        Request::TerminalResize(params) if params.terminal == machine_terminal() => {
+            size.resize(params.size)
+        }
+        Request::TerminalInput(params)
+            if params.terminal == machine_terminal() && !params.answer =>
+        {
+            size.lead()?
+        }
+        _ => return None,
+    };
+    Some(TerminalOutput {
+        agent: None,
+        terminal: machine_terminal(),
+        offset: u64::try_from(machine_terminal_output().len()).unwrap_or(u64::MAX),
+        part: OutputPart::Size(new),
+    })
+}
+
+fn machine_terminal_output() -> String {
+    [SERVER_OUTPUT, SERVER_LOG].concat()
 }
 
 /// The agent of the devbox that owns [`machine_terminal`], by the devbox's ids.
@@ -1498,6 +1530,7 @@ pub fn state(daemon: &ReachLabel) -> AppState {
     local::this_mut(&mut state).daemon_id = Some(demo_daemon("laptop"));
     local::this_mut(&mut state).home = Some(PathBuf::from("/home/dev"));
     local::this_mut(&mut state).harnesses = sample::harnesses();
+    local::this_mut(&mut state).model_servers = sample::model_servers::servers();
     let agents = sample::agents(now)
         .into_iter()
         .chain(sample::codex_agents(now))
@@ -2106,6 +2139,7 @@ pub fn latency(request: &Request) -> Duration {
 pub fn apply(state: &mut AppState, machine: MachineId, request: &Request) {
     relocation::apply(state, machine, request);
     tasks::apply(state, machine, request);
+    sample::model_servers::apply(state, machine, request);
     harnesses::apply(state, machine, request);
     apply_map_request(state, request);
     agent_changes::apply(state, request);
@@ -2329,6 +2363,9 @@ pub fn answer_from(
     if let Some(answer) = tasks::answer(state, machine, request) {
         return answer;
     }
+    if let Some(answer) = sample::model_servers::answer(state, machine, request) {
+        return answer;
+    }
     if let Some(answer) = harnesses::answer(state, machine, request) {
         return answer;
     }
@@ -2495,8 +2532,12 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 
             Ok(ResponseBody::TerminalScreen {
                 offset: 0,
-                data: BASE64.encode(SERVER_OUTPUT),
-                sizes: Vec::new(),
+                data: BASE64.encode(machine_terminal_output()),
+                sizes: vec![TerminalSizeAt {
+                    offset: 0,
+                    size: machine_terminal_size().shell(),
+                }],
+                tells_sizes: true,
             })
         }
         Request::TerminalAttach(params) if params.terminal == demo_terminal() => {
@@ -2508,6 +2549,7 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
                 data: BASE64.encode(TESTS_OUTPUT),
                 // The demo runs no PTY, so its terminal never took a size.
                 sizes: Vec::new(),
+                tells_sizes: false,
             })
         }
         Request::AgentTerminalOpen(_) | Request::MachineTerminalOpen(_) => {
@@ -3314,7 +3356,7 @@ fn apply_map_request(state: &mut AppState, request: &Request) {
 }
 
 /// The demo user's home folder on the server.
-const DEMO_HOME: &str = "/home/dev";
+const DEMO_HOME: &str = sample::profiles::HOME;
 
 fn profiles() -> Vec<Profile> {
     vec![
@@ -3325,6 +3367,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(WORK_PROFILE),
@@ -3333,6 +3377,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(LAB_PROFILE),
@@ -3341,6 +3387,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::Environment,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(CLIENT_PROFILE),
@@ -3349,6 +3397,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(CONSOLE_PROFILE),
@@ -3357,6 +3407,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         Profile {
             id: ProfileId::new(CODEX_PROFILE),
@@ -3365,6 +3417,8 @@ fn profiles() -> Vec<Profile> {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Codex,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         },
         sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
     ]
@@ -3464,61 +3518,11 @@ fn profile_answer(
     machine: MachineId,
     request: &Request,
 ) -> Result<ResponseBody, RequestError> {
-    let profiles = state
-        .machines
-        .get(machine)
-        .map(|known| known.profiles.as_slice())
-        .unwrap_or_default();
+    if let Some(requested) = sample::profiles::requested(state, machine, request) {
+        return requested
+            .map(|profile| ResponseBody::Profile(profile_state(state, machine, profile)));
+    }
     match request {
-        Request::ProfilesAdd(params) => {
-            let id = profiles
-                .iter()
-                .map(|profile| profile.id)
-                .max()
-                .and_then(ProfileId::next)
-                .unwrap_or(ProfileId::DEFAULT);
-            let folder = params.folder.clone().unwrap_or_else(|| {
-                sample::in_folder(
-                    DEMO_HOME,
-                    cockpit_protocol::profile_folder_name(&params.name, params.harness),
-                )
-            });
-            let profile = Profile {
-                id,
-                name: params.name.trim().to_owned(),
-                folder,
-                credentials: params.credentials,
-                harness: params.harness,
-                program: params.program.clone(),
-            };
-            Ok(ResponseBody::Profile(profile_state(
-                state, machine, profile,
-            )))
-        }
-        Request::ProfilesChange(params) => {
-            let Some(mut profile) = profiles
-                .iter()
-                .find(|profile| profile.id == params.profile)
-                .cloned()
-            else {
-                return Err(refused(
-                    ErrorCode::NotFound,
-                    "The demo has no such profile.",
-                ));
-            };
-            if let Some(name) = &params.name {
-                profile.name.clone_from(name);
-            }
-            if let Some(credentials) = params.credentials {
-                profile.credentials = credentials;
-            }
-            if params.program.is_some() {
-                profile.program.clone_from(&params.program);
-            }
-            Ok(ResponseBody::Profile(profile_state(
-                state, machine, profile,
-            )))
-        }
         Request::ProfilesModels(_) => Ok(ResponseBody::Models(sample::codex_models())),
         // Checking the sign-ins again then finds the profile signed in.
         Request::ProfilesSignIn(_) => Ok(ResponseBody::CodeSignIn {
@@ -3569,57 +3573,7 @@ fn apply_profile_request(state: &mut AppState, machine: MachineId, request: &Req
                 }
             }
         }
-        Request::ProfilesAdd(_) | Request::ProfilesChange(_) => {
-            let Ok(ResponseBody::Profile(added)) = profile_answer(state, machine, request) else {
-                return;
-            };
-            let profile = added.profile;
-            let Some(known) = state.machines.get_mut(machine) else {
-                return;
-            };
-            match known.profiles.iter_mut().find(|kept| kept.id == profile.id) {
-                Some(kept) => *kept = profile,
-                None => known.profiles.push(profile),
-            }
-        }
-        Request::ProfilesRemove(params) => {
-            if let Some(known) = state.machines.get_mut(machine) {
-                known
-                    .profiles
-                    .retain(|profile| profile.id != params.profile);
-            }
-        }
-        // Claude Code reads the plan again: its numbers stay, as just updated.
-        Request::ProfilesRefreshUsage(params) => {
-            let Some(known) = state.machines.get_mut(machine) else {
-                return;
-            };
-            let usage = if params.profile.is_default() {
-                Some(&mut known.plan_usage)
-            } else {
-                known.other_plan_usage.get_mut(&params.profile)
-            };
-            let Some(usage) = usage else {
-                return;
-            };
-            let now = Timestamp::from_system_time(SystemTime::now());
-            for window in usage.windows.values_mut() {
-                window.updated_at = now;
-            }
-        }
-        Request::ProfilesResetSpend(params) => {
-            let kept = state
-                .machines
-                .get_mut(machine)
-                .and_then(|known| known.sign_ins.states.get_mut(&params.profile));
-            if let Some(kept) = kept {
-                kept.spend = Some(ProfileSpend {
-                    spent: CostUsd::new(0.0),
-                    since: sample::at(SystemTime::now(), 0),
-                });
-            }
-        }
-        _ => {}
+        _ => sample::profiles::apply(state, machine, request),
     }
 }
 
@@ -3950,9 +3904,7 @@ mod tests {
             .pages
             .open(Page::Profiles(ProfilesPage::List(ProfilesView {
                 machine: local::THIS,
-                expanded: None,
-                machine_menu: false,
-                login: None,
+                ..ProfilesView::default()
             })));
         profile_copy::open(&mut state);
 
@@ -4305,7 +4257,7 @@ pub struct ParseError {
         );
         let sign_in = state.agents.get(&AgentId::new(SIGN_IN_AGENT)).unwrap();
         assert_eq!(sign_in.summary.sign_in_wait, SignInWait::Waiting);
-        assert!(cockpit_app::state::profiles::sign_in_turn(sign_in).is_some());
+        assert!(cockpit_app::state::profiles::sign_in_turn(&state, sign_in).is_some());
     }
 
     #[test]

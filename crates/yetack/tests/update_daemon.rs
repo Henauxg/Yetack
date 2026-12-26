@@ -2,13 +2,7 @@
 //! `systemctl` stand in for the build and the service manager.
 
 #![cfg(unix)]
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, Permissions};

@@ -106,6 +106,12 @@ impl Request {
             | Self::ProfilesModels(_)
             | Self::ProfilesSignIn(_)
             | Self::ProfilesSignInCancel(_)
+            | Self::ModelServersList
+            | Self::ModelServersAdd(_)
+            | Self::ModelServersChange(_)
+            | Self::ModelServersRemove(_)
+            | Self::ModelServersStart(_)
+            | Self::ModelServersStop(_)
             // A task names its machine by `to`, and `map_agents` maps its picked agent.
             | Self::TasksList
             | Self::TasksSave(_)
@@ -185,6 +191,8 @@ impl ResponseBody {
             | Self::ClaudeDefaults(_)
             | Self::Profiles { .. }
             | Self::Profile(_)
+            | Self::ModelServers { .. }
+            | Self::ModelServer(_)
             | Self::TaskImages { .. } => {}
         }
     }

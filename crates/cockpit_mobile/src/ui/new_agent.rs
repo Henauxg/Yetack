@@ -17,10 +17,12 @@ use dioxus::prelude::*;
 use super::attachments::{AttachButton, AttachmentList};
 use super::composer;
 use super::dictation::{self, ListeningBar, MicButton, SpokenText};
+use super::fields::PickField;
 use super::icons::{Icon, IconKind};
 use super::parts::{AppBar, Button, ButtonKind, Lead};
 use super::pickers::{Mark, MarkView};
 use super::presence::use_last;
+use super::profiles::profile_mark;
 use super::resume_session::ResumeSession;
 use super::slash_list::{FirstSlashButton, FirstSlashList};
 use crate::dictation::Field;
@@ -81,14 +83,14 @@ pub fn FormTarget(form: NewAgentForm) -> Element {
     rsx! {
         div { class: "field-row",
             if let Some(machine) = machine {
-                PickField { label: "Machine", menu: FormMenu::Machine,
+                FormPick { label: "Machine", menu: FormMenu::Machine,
                     MarkView { mark: Mark::Server }
                     span { class: "pick-text", "{machine}" }
                 }
             }
             if let Some(profile) = profile {
-                PickField { label: "Profile", menu: FormMenu::Profile,
-                    MarkView { mark: Mark::Profile(profile.color) }
+                FormPick { label: "Profile", menu: FormMenu::Profile,
+                    MarkView { mark: profile_mark(&phone.state.read(), form.machine, profile.id) }
                     span { class: "pick-text", "{profile.name}" }
                 }
             }
@@ -112,21 +114,10 @@ fn target(state: &AppState, form: &NewAgentForm) -> (Option<String>, Option<Prof
 
 /// A field whose tap opens one of the form's menus.
 #[component]
-fn PickField(label: String, menu: FormMenu, children: Element) -> Element {
+fn FormPick(label: String, menu: FormMenu, children: Element) -> Element {
     let phone: Phone = use_context();
     rsx! {
-        div { class: "fl",
-            span { class: "l", aria_hidden: true, "{label}" }
-            button {
-                class: "text-field pick-field",
-                r#type: "button",
-                aria_haspopup: "dialog",
-                onclick: move |_| open_menu(phone, menu),
-                span { class: "visually-hidden", "{label}: " }
-                {children}
-                Icon { kind: IconKind::ChevronDown, size: 14 }
-            }
-        }
+        PickField { label, onclick: move |()| open_menu(phone, menu), {children} }
     }
 }
 
@@ -134,7 +125,7 @@ fn PickField(label: String, menu: FormMenu, children: Element) -> Element {
 #[component]
 fn ProjectField(projects: FormProjects) -> Element {
     rsx! {
-        PickField { label: "Project", menu: FormMenu::Project,
+        FormPick { label: "Project", menu: FormMenu::Project,
             if let Some(picked) = projects.picked {
                 MarkView { mark: Mark::Swatch(picked.color) }
                 span { class: "pick-text", "{picked.name}" }

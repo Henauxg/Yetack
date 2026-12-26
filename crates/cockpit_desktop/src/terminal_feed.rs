@@ -4,16 +4,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use cockpit_app::terminal_page::OutputPart;
 use cockpit_protocol::{AgentId, TerminalId};
 use tokio::sync::mpsc;
 
-/// Output a shell wrote: `data`, base64, starts at byte `offset` of all it wrote.
+/// Output a shell wrote, or a new size of it: `part` starts at byte `offset` of all it wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
     pub agent: AgentId,
     pub terminal: TerminalId,
     pub offset: u64,
-    pub data: String,
+    pub part: OutputPart,
 }
 
 /// The connections' end.

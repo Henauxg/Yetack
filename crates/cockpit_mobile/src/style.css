@@ -1135,6 +1135,10 @@ b {
   color: var(--faint);
   opacity: 1;
 }
+/* A sentence, where the field holds a path. */
+#add-profile-folder::placeholder {
+  font-family: var(--sans);
+}
 .text-field:focus {
   border-color: var(--focus-ring);
   box-shadow: 0 0 0 3px rgba(45, 212, 191, 0.14);
@@ -3161,8 +3165,21 @@ button.option-row:enabled:active {
 .signin-status > .button {
   flex: none;
 }
-.signin-card > .button {
+.signin-card > .button,
+.model-failed > .button {
   min-height: 40px;
+}
+.model-output {
+  max-height: 40vh;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .signin-card > .button:disabled {
   opacity: 1;
@@ -4307,6 +4324,76 @@ button.option-row:enabled:active {
 }
 .terminal-box.instant {
   animation: none;
+}
+/* A terminal shrunk to fit the screen comes to its usual size, and back. */
+.terminal-box.zooming canvas {
+  transition: transform var(--motion-in) var(--ease-out);
+}
+/* Which columns of a zoomed terminal show. The page's script sizes and places it. */
+.terminal-pan {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line-control);
+}
+/* Says that the terminal has another device's size, over the screen's top. */
+.size-note {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 4px 8px 4px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: 13px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity var(--motion-out) var(--ease-in),
+    transform var(--motion-out) var(--ease-in),
+    visibility 0s linear var(--motion-out);
+}
+.size-note[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+.size-words {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.size-cells {
+  margin-left: 8px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.size-note > button {
+  flex: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background var(--motion-hover) var(--ease);
+}
+.size-note > button:active {
+  background: var(--pressed);
 }
 /* The keyboard types here. The terminal draws its own cursor. */
 .terminal-field {
@@ -5813,13 +5900,6 @@ button.map-row:active {
 .pick-aside {
   color: var(--dim);
 }
-.profile-dot {
-  flex: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--profile);
-}
 
 /* A path keeps its end, which tells folders apart: the part before its name gives way. */
 .folder-path {
@@ -5979,6 +6059,248 @@ button.map-row:active {
   .skeleton {
     animation: none;
   }
+}
+
+/* The profiles and the model servers of a machine, and their pages. */
+
+.agent-badge.big,
+.agent-badge.big.letters-alone {
+  min-width: 26px;
+  height: 26px;
+  margin-left: 0;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+.agent-badge.big .harness-logo {
+  width: 17px;
+  height: 17px;
+}
+.appbar > .agent-badge {
+  margin-right: 6px;
+}
+.choice-mark:has(.agent-badge),
+.pick-field > .choice-mark:has(.agent-badge) {
+  width: auto;
+  min-width: 26px;
+}
+.choice-mark .harness-logo {
+  width: 18px;
+  height: 18px;
+}
+.server-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--raised);
+  color: var(--muted);
+}
+
+/* The gap is each card's own, so that it folds away with its card. */
+.profile-cards {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 12px 20px;
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+.profile-cards .machine-card {
+  margin-bottom: 10px;
+}
+.program {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px 10px;
+  color: var(--text-soft);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.section-head + .chat-fold .form-hint {
+  padding: 0 2px 12px;
+}
+.profile-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  text-align: left;
+  transition: background var(--motion-hover) var(--ease);
+}
+.profile-head:active {
+  background: var(--pressed);
+}
+.profile-head > .icon {
+  color: var(--muted);
+}
+.profile-head .mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.profile-state {
+  flex: none;
+  max-width: 45%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+.tag {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  color: var(--dim);
+  font-size: 11px;
+}
+.signin {
+  --status-fill: var(--dim);
+  --status-ring: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--text-soft);
+  font-size: 13px;
+}
+.signin .status-dot {
+  width: 8px;
+  height: 8px;
+}
+.signin.ok {
+  --status-fill: var(--green);
+  --status-ring: var(--green);
+}
+.signin.working,
+.signin-status.working {
+  --status-fill: var(--teal);
+  --status-ring: var(--teal);
+}
+.signin.missing {
+  --status-fill: transparent;
+  --status-ring: var(--amber);
+  color: var(--amber);
+}
+.card-row {
+  border-top: 1px solid var(--line-divider);
+  border-radius: 0 0 14px 14px;
+}
+.card-row .count {
+  margin-left: 0;
+}
+.card-row > .icon {
+  color: var(--muted);
+}
+
+.load-line.plan {
+  grid-template-columns: 78px minmax(0, 1fr) auto;
+}
+.load-line.plan .load-figure {
+  min-width: 96px;
+}
+.limits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.limits-foot,
+.spend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.spend .sum {
+  margin-left: auto;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.form.sections {
+  gap: 0;
+  padding: 0 0 16px;
+}
+.profile-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 16px;
+  border-top: 1px solid var(--line-strong);
+}
+/* The bar has a line of its own above the first part. */
+.sections > .chat-fold:first-child .profile-section {
+  border-top-color: transparent;
+}
+.profile-section > h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+.signin-part {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+/* A closed fold leaves no gap: what it opens keeps its own distance. */
+.profile-section > .chat-fold + .switch-row {
+  margin-top: 0;
+}
+
+.switch-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 48px;
+  text-align: left;
+}
+.switch-label {
+  font-size: 14.5px;
+}
+.switch {
+  flex: none;
+  position: relative;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--line-strong);
+  transition: background var(--motion-in) var(--ease);
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-soft);
+  transition:
+    transform var(--motion-in) var(--ease-out),
+    background var(--motion-in) var(--ease);
+}
+.switch.on {
+  background: var(--teal);
+}
+.switch.on::after {
+  background: var(--text-bright);
+  transform: translateX(16px);
+}
+.switch-row:active .switch {
+  transform: scale(var(--press-scale));
+}
+.idle-choice .segment {
+  padding: 0 4px;
 }
 
 /* The page that forks or moves a conversation. */

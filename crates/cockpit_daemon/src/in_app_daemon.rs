@@ -1,6 +1,6 @@
 //! The daemon inside the desktop app's process: no socket, and each client an in-memory stream.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::DuplexStream;
 use tokio::runtime::Runtime;
@@ -65,11 +65,15 @@ impl InAppDaemon {
     ///
     /// It blocks: call it from a thread outside any Tokio runtime.
     pub fn shutdown(mut self, wait: Duration) {
+        let deadline = Instant::now() + wait;
         if let Some(daemon) = &self.daemon {
             daemon.stop_hub();
+            if let Some(runtime) = &self.runtime {
+                runtime.block_on(daemon.stop_model_servers(wait));
+            }
         }
         if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_timeout(wait);
+            runtime.shutdown_timeout(deadline.saturating_duration_since(Instant::now()));
         }
         self.daemon = None;
     }

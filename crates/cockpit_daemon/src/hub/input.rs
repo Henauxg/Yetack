@@ -6,10 +6,10 @@ use std::time::Instant;
 #[cfg(unix)]
 use cockpit_protocol::ProcessId;
 use cockpit_protocol::{
-    AgentId, BackgroundTaskId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, MoveProgress,
-    PastSession, PermissionMode, Profile, ProfileId, ProfileState, Repository, Request,
-    ResponseBody, ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand, Snapshot,
-    TaskId, TerminalId, Timestamp, TransferAction, TransferId,
+    AgentId, BackgroundTaskId, CostUsd, DaemonId, ErrorBody, Frame, HarnessVersion, ModelServerId,
+    MoveProgress, PastSession, PermissionMode, Profile, ProfileId, ProfileState, Repository,
+    Request, ResponseBody, ResponseResult, Seq, SessionSearchParams, ShellChoice, SlashCommand,
+    Snapshot, TaskId, TerminalId, Timestamp, TransferAction, TransferId,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -18,8 +18,9 @@ use crate::harness::{ChosenOption, PlanUsageRead};
 use crate::hub::clients::ClientId;
 use crate::hub::folders::{BeforeMove, Clearing, ForkCopied, ForkOf, MovedFiles};
 use crate::hub::harnesses::AfterVersion;
+use crate::hub::model_servers::ModelServerNews;
 use crate::hub::past_sessions::SearchProgress;
-use crate::hub::restart::RestartChecked;
+use crate::hub::restart::{Restart, RestartChecked};
 use crate::hub::start::{FolderRequest, Start};
 use crate::hub::terminals::{SpawnedShell, TerminalKind};
 use crate::hub::transfers::Landed;
@@ -125,6 +126,11 @@ pub(crate) enum HubInput {
         copied: Result<MovedFiles, String>,
         reply: Reply,
     },
+    /// What a task says of the model server it brings up or stops.
+    ModelServer {
+        server: ModelServerId,
+        news: ModelServerNews,
+    },
     /// How far the copy of a fork or a move is.
     CopyProgress(MoveProgress),
     /// An agent moved, and the original of its conversation was set aside, or could not be.
@@ -196,7 +202,7 @@ pub(crate) enum HubInput {
     /// A task looked at an agent that `agent.restart` names.
     RestartChecked {
         checked: RestartChecked,
-        reply: Reply,
+        restart: Restart,
     },
     /// The periodic check found the profiles' logins. `None` when it could not run.
     SignInsChecked(Option<Vec<CheckedLogin>>),

@@ -206,7 +206,7 @@ fn KeptForm(id: ProjectId, card: ProjectCard) -> Element {
 }
 
 #[component]
-fn ColorDots(chosen: ProfileColor, onpick: EventHandler<ProfileColor>) -> Element {
+pub fn ColorDots(chosen: ProfileColor, onpick: EventHandler<ProfileColor>) -> Element {
     rsx! {
         div { class: "color-dots", role: "group", aria_label: "Color",
             for &color in ProfileColor::VARIANTS {

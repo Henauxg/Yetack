@@ -1,6 +1,7 @@
 # Inside `nix develop`, or from a plain terminal: nix develop -c just <recipe>
-# `docs`, `fmt-check` and `update-standard` are there. The recipes here replace those of the same name.
+# The shared recipes, such as `docs` and `check-python`, are in `docs/standards/just/`. Those here replace the ones of the same name.
 import 'docs/standards/just/rust.just'
+import 'docs/standards/just/python.just'
 
 # The mobile app's features and dictation's GPU module have builds of their own.
 cargo_scope := "--workspace"
@@ -8,8 +9,8 @@ cargo_scope := "--workspace"
 # The dev shell's rustfmt is the nightly one, and it has no rustup.
 cargo_fmt := if env("IN_NIX_SHELL", "") == "" { "cargo +nightly fmt" } else { "cargo fmt" }
 
-# Makes Cargo's own warnings errors too, such as the one for an unused dependency.
-deny_warnings := "--config \"build.warnings='deny'\" -- -D warnings"
+# Adds the standard's lints, and makes Cargo's own warnings errors too, such as the one for an unused dependency.
+deny_warnings := "--config \"build.warnings='deny'\" -- -D warnings " + clippy_lints
 
 # Lists the recipes.
 default:
@@ -91,8 +92,8 @@ build: speech-dlls
 build:
     cargo build --release -p yetack -p cockpit_desktop
 
-# Runs what CI runs on this system, and checks the format, the docs' build, the shell scripts and the files the docs name.
-check: check-rust check-js test-js shellcheck check-docs
+# Runs what CI runs on this system, and checks the format, the docs' build, the Python and shell scripts and the files the docs name.
+check: check-rust check-js test-js check-python shellcheck check-docs
 
 # Runs the workspace's tests.
 test:
@@ -100,17 +101,27 @@ test:
     cargo test -q -p cockpit_client --features russh --locked
     cargo test -q -p cockpit_mobile --features app --locked
 
+# The app without dictation, the SSH client in the process and the mobile app's window hold code that
+# the workspace's build leaves out.
+
 # Runs clippy as CI does, and finds unused dependencies.
-clippy:
+clippy: needs-rust-1-100
     cargo clippy -q --workspace --all-targets --locked {{ deny_warnings }}
+    cargo clippy -q -p cockpit_desktop --no-default-features --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
+
+# Needs the Rust target and the NDK's compiler: see "The mobile app" in docs/development.md.
+
+# Runs clippy on the mobile app's Android code.
+clippy-android: needs-rust-1-100
+    cargo clippy -q -p cockpit_mobile --features app --target aarch64-linux-android --locked {{ deny_warnings }}
 
 # Dictation's crate builds transcribe.cpp and ggml from C++, which takes minutes in a new worktree.
 # Without it, the app builds without the `voice` feature, so code behind it is left out.
 
 # Runs `check` without dictation and the docs' build: the usual check, unless the change touches dictation.
-check-fast: fmt-check clippy-fast test-fast check-js test-js shellcheck check-docs
+check-fast: fmt-check clippy-fast test-fast check-js test-js check-python shellcheck check-docs
 
 # Runs the workspace's tests without dictation.
 test-fast:
@@ -120,7 +131,7 @@ test-fast:
     cargo test -q -p cockpit_mobile --features app --locked
 
 # Runs clippy without dictation.
-clippy-fast:
+clippy-fast: needs-rust-1-100
     cargo clippy -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_desktop --no-default-features --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
@@ -129,7 +140,7 @@ clippy-fast:
 # `merge_loop.py` runs these two when main moved after every check passed (docs/standards/just/README.md).
 
 # Checks a finished branch again once it holds the newer main: `check-fast` without the tests.
-check-merge: fmt-check clippy-fast check-js shellcheck check-docs
+check-merge: fmt-check clippy-fast check-js check-python shellcheck check-docs
 
 # Runs one crate's tests, with the features `test-fast` gives it.
 test-crate crate:
@@ -181,9 +192,8 @@ check-docs:
 mockup-stylesheet app="desktop":
     @sh contrib/mockup-stylesheet.sh {{ app }}
 
-# Formats the code: the Rust with nightly rustfmt, the page scripts and the style sheets with Deno.
-fmt:
-    {{ cargo_fmt }} --all
+# Formats the code: the Rust with nightly rustfmt, the page scripts and the style sheets with Deno, the Python with ruff.
+fmt: fmt-rust fmt-python
     deno fmt -q
 
 # The service's agents stop with it and resume at its next start. On a server, nothing starts it

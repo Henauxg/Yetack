@@ -17,6 +17,7 @@ use crate::agent::AgentSummary;
 use crate::event::EventRecord;
 use crate::harness::{HarnessInfo, MachineHarness};
 use crate::ids::{AgentId, RequestId, Seq};
+use crate::model_server::ModelServerStatus;
 use crate::move_progress::MoveProgress;
 use crate::profile::Profile;
 use crate::request::Request;
@@ -184,6 +185,11 @@ pub enum ServerMessage {
     /// that predates it skips it, as any message that does not decode.
     HarnessesChanged {
         harnesses: Vec<MachineHarness>,
+    },
+    /// Every model server, after one was saved or removed, or does something else: not numbered,
+    /// not logged, since a client asks `model_servers.list` at each connection.
+    ModelServersChanged {
+        servers: Vec<ModelServerStatus>,
     },
     /// How far this client's search of the sessions is: not numbered, not logged, sent to that
     /// client alone. See [`SessionSearchProgress`].

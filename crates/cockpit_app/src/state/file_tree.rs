@@ -759,13 +759,13 @@ impl MarkIndex {
 }
 
 impl Builder<'_> {
-    fn marks(&self, path: &Path, folder: bool, ignored: bool) -> Marks {
+    fn marks(&self, path: &Path, kind: EntryKind) -> Marks {
         let key = self.style.key(&path.to_string_lossy());
         Marks {
             change: self.index.changed.get(&key).copied(),
             read: self.index.read.contains(&key),
-            holds_change: folder && self.index.holding.contains(&key),
-            ignored,
+            holds_change: kind == EntryKind::Folder && self.index.holding.contains(&key),
+            ignored: false,
             git: self.index.git.get(&key).copied(),
             gone: None,
         }
@@ -819,7 +819,10 @@ impl Builder<'_> {
             let path = root.cloned().unwrap_or(listed);
             let open = is_folder && root.is_none() && self.tree.expanded.contains(&path);
             rows.push(TreeRow {
-                marks: self.marks(&path, is_folder, entry_ignored),
+                marks: Marks {
+                    ignored: entry_ignored,
+                    ..self.marks(&path, entry.kind)
+                },
                 moved_from: None,
                 path: path.clone(),
                 name: entry.name.clone(),
@@ -853,7 +856,7 @@ impl Builder<'_> {
                 open,
                 starts_open: false,
             },
-            marks: self.marks(root, true, false),
+            marks: self.marks(root, EntryKind::Folder),
             moved_from: None,
         });
         if !open {
@@ -924,7 +927,7 @@ impl Builder<'_> {
                             open,
                             starts_open: true,
                         },
-                        marks: self.marks(&root, true, false),
+                        marks: self.marks(&root, EntryKind::Folder),
                         moved_from: None,
                     });
                     if open {
@@ -949,7 +952,7 @@ impl Builder<'_> {
             }
             let open = !self.tree.closed.contains(&path);
             rows.push(TreeRow {
-                marks: self.marks(&path, true, false),
+                marks: self.marks(&path, EntryKind::Folder),
                 moved_from: None,
                 path: path.clone(),
                 name: shown,
@@ -966,7 +969,7 @@ impl Builder<'_> {
         for (_, name) in &node.files {
             let path = self.path_in(folder, name);
             rows.push(TreeRow {
-                marks: self.marks(&path, false, false),
+                marks: self.marks(&path, EntryKind::File),
                 moved_from: None,
                 path,
                 name: (*name).to_owned(),
@@ -1000,7 +1003,7 @@ impl Builder<'_> {
                             .resolve(&folder.to_string_lossy(), &path.to_string_lossy()),
                     );
                     rows.push(TreeRow {
-                        marks: self.marks(&path, false, false),
+                        marks: self.marks(&path, EntryKind::File),
                         moved_from: None,
                         name: file_edits::shown_path(folder, &path),
                         path,

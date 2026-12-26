@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use cockpit_protocol::{
     AgentId, BuildCommit, Catchup, ClientMessage, DaemonId, EventRecord, Frame, FrameError,
-    FrameReader, FrameWriter, HarnessInfo, MachineHarness, MoveProgress, PROTOCOL_VERSION,
-    ReleaseVersion, Request, RequestId, ResponseBody, Seq, ServerMessage, SessionSearchProgress,
-    Task, TerminalUpdate,
+    FrameReader, FrameWriter, HarnessInfo, MachineHarness, ModelServerStatus, MoveProgress,
+    PROTOCOL_VERSION, ReleaseVersion, Request, RequestId, ResponseBody, Seq, ServerMessage,
+    SessionSearchProgress, Task, TerminalUpdate,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -30,8 +30,8 @@ pub(crate) const EVENT_QUEUE: usize = 4096;
 
 /// The unnumbered messages that wait for `next_unnumbered`. One that finds the queue full is
 /// dropped: a client asks `terminal.attach` for the output it missed, the next progress of a move
-/// replaces the one lost, the next change of the tasks brings them all, and a client asks
-/// `machine.harnesses` again as it shows them.
+/// replaces the one lost, the next change of the tasks or of the model servers brings them all, and
+/// a client asks `machine.harnesses` again as it shows them.
 const UNNUMBERED_QUEUE: usize = 4096;
 
 /// What the daemon sends outside its numbered events.
@@ -40,6 +40,7 @@ pub(crate) enum Unnumbered {
     Terminal(TerminalUpdate),
     MoveProgress(MoveProgress),
     TasksChanged(Vec<Task>),
+    ModelServersChanged(Vec<ModelServerStatus>),
     HarnessesChanged(Vec<MachineHarness>),
     SessionSearch(SessionSearchProgress),
 }
@@ -299,6 +300,7 @@ where
             | ServerMessage::Terminal(_)
             | ServerMessage::MoveProgress(_)
             | ServerMessage::TasksChanged { .. }
+            | ServerMessage::ModelServersChanged { .. }
             | ServerMessage::HarnessesChanged { .. }
             | ServerMessage::SessionSearch(_)
             | ServerMessage::Ping,
@@ -436,6 +438,11 @@ fn dispatch(
         ServerMessage::MoveProgress(progress) => {
             let progress = Unnumbered::MoveProgress(progress);
             ends.unnumbered.send_or_drop(progress) != Sent::Closed
+        }
+        ServerMessage::ModelServersChanged { servers } => {
+            ends.unnumbered
+                .send_or_drop(Unnumbered::ModelServersChanged(servers))
+                != Sent::Closed
         }
         ServerMessage::TasksChanged { tasks } => {
             ends.unnumbered

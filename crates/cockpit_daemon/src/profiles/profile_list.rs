@@ -2,8 +2,9 @@ use std::path::{Component, Path, PathBuf};
 
 use cockpit_protocol::{
     AcpProgram, CredentialSource, ErrorBody, ErrorCode, FOLDER_SEPARATOR, HarnessKind,
-    MAX_FOLDER_VARIABLES, MAX_PROFILE_NAME_CHARS, Profile, ProfileAddParams, ProfileChangeParams,
-    ProfileId, enum_or_stored_bool, profile_folder_name,
+    MAX_FOLDER_VARIABLES, MAX_PROFILE_NAME_CHARS, ModelServerChoice, ModelServerId,
+    ModelServerLogin, Profile, ProfileAddParams, ProfileChangeParams, ProfileId,
+    enum_or_stored_bool, profile_folder_name,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,10 @@ pub(crate) struct ProfileList {
         deserialize_with = "enum_or_stored_bool"
     )]
     default_credentials: CredentialSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_model_server: Option<ModelServerId>,
+    #[serde(skip_serializing_if = "ModelServerLogin::is_placeholder")]
+    default_model_server_login: ModelServerLogin,
     added: Vec<Profile>,
     /// Ids are never reused, so an agent never moves to a later profile.
     #[serde(rename = "next_account")]
@@ -35,6 +40,8 @@ impl Default for ProfileList {
         Self {
             default_name: DEFAULT_NAME.to_owned(),
             default_credentials: CredentialSource::SignIn,
+            default_model_server: None,
+            default_model_server_login: ModelServerLogin::Placeholder,
             added: Vec::new(),
             next_profile: ProfileId::new(1),
         }
@@ -88,6 +95,8 @@ impl ProfileList {
             credentials: params.credentials,
             harness: params.harness,
             program,
+            model_server: params.model_server,
+            model_server_login: params.model_server_login,
         };
         self.added.push(profile.clone());
         self.next_profile = next;
@@ -117,6 +126,12 @@ impl ProfileList {
             if let Some(credentials) = params.credentials {
                 self.default_credentials = credentials;
             }
+            pick_server(
+                &mut self.default_model_server,
+                &mut self.default_model_server_login,
+                params.model_server,
+                params.model_server_login,
+            );
             return Ok(self.default_profile(default_folder));
         }
         let profile = self
@@ -133,6 +148,12 @@ impl ProfileList {
         if program.is_some() {
             profile.program = program;
         }
+        pick_server(
+            &mut profile.model_server,
+            &mut profile.model_server_login,
+            params.model_server,
+            params.model_server_login,
+        );
         Ok(profile.clone())
     }
 
@@ -162,6 +183,8 @@ impl ProfileList {
         Self {
             default_name: "Personal".to_owned(),
             default_credentials: CredentialSource::Environment,
+            default_model_server: Some(ModelServerId::new(3)),
+            default_model_server_login: ModelServerLogin::Own,
             added: vec![Profile {
                 id: ProfileId::new(2),
                 name: "Work".to_owned(),
@@ -169,6 +192,8 @@ impl ProfileList {
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: Some(ModelServerId::new(3)),
+                model_server_login: ModelServerLogin::Own,
             }],
             next_profile: ProfileId::new(4),
         }
@@ -182,6 +207,8 @@ impl ProfileList {
             credentials: self.default_credentials,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: self.default_model_server,
+            model_server_login: self.default_model_server_login,
         }
     }
 
@@ -221,6 +248,28 @@ impl ProfileList {
             return Err(invalid(format!("a profile is already named {name}")));
         }
         Ok(name)
+    }
+}
+
+/// Changes a profile's server and what it gets to sign in. The user agreed to send the login to
+/// one server: another one gets the made-up token until they agree again.
+fn pick_server(
+    server: &mut Option<ModelServerId>,
+    login: &mut ModelServerLogin,
+    choice: Option<ModelServerChoice>,
+    chosen_login: Option<ModelServerLogin>,
+) {
+    let picked = match choice {
+        None => *server,
+        Some(ModelServerChoice::None) => None,
+        Some(ModelServerChoice::Server(id)) => Some(id),
+    };
+    if picked != *server {
+        *login = ModelServerLogin::Placeholder;
+    }
+    *server = picked;
+    if let Some(chosen) = chosen_login {
+        *login = chosen;
     }
 }
 
@@ -373,6 +422,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         list.add(params, Some(&home()), &default_folder())
     }
@@ -390,12 +441,16 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness,
             program,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         let change = |profile, program| ProfileChangeParams {
             profile,
             name: None,
             credentials: None,
             program,
+            model_server: None,
+            model_server_login: None,
         };
         let mut added = |params| list.add(params, Some(&home()), &default_folder());
 
@@ -532,6 +587,8 @@ mod tests {
                 credentials: CredentialSource::SignIn,
                 harness: HarnessKind::ClaudeCode,
                 program: None,
+                model_server: None,
+                model_server_login: ModelServerLogin::Placeholder,
             };
             list.add(params, Some(home), default_folder)
         };
@@ -556,6 +613,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
 
         let error = list
@@ -564,6 +623,44 @@ mod tests {
 
         assert_eq!(error.code, ErrorCode::InvalidRequest);
         assert_eq!(list.profiles(&default_folder()).len(), 1);
+    }
+
+    /// The user agreed to send the login to the server picked then, and to no other one.
+    #[test]
+    fn a_profile_that_picks_another_server_keeps_its_login_to_itself_again() {
+        use ModelServerChoice::{None as Without, Server};
+
+        let mut list = ProfileList::default();
+        let work = add(&mut list, "Work", None).unwrap();
+        let [first, second] = [1, 2].map(|id| Server(ModelServerId::new(id)));
+        for profile in [ProfileId::DEFAULT, work.id] {
+            let mut login_after = |model_server, model_server_login| {
+                let params = ProfileChangeParams {
+                    profile,
+                    name: None,
+                    credentials: None,
+                    program: None,
+                    model_server,
+                    model_server_login,
+                };
+                let changed = list.change(params, &default_folder()).unwrap();
+                changed.model_server_login
+            };
+            let own = Some(ModelServerLogin::Own);
+
+            assert_eq!(login_after(Some(first), own), ModelServerLogin::Own);
+            assert_eq!(login_after(None, None), ModelServerLogin::Own);
+            assert_eq!(login_after(Some(first), None), ModelServerLogin::Own);
+            assert_eq!(
+                login_after(Some(second), None),
+                ModelServerLogin::Placeholder
+            );
+            login_after(None, own);
+            assert_eq!(
+                login_after(Some(Without), None),
+                ModelServerLogin::Placeholder
+            );
+        }
     }
 
     #[test]
@@ -575,6 +672,8 @@ mod tests {
             name: name.map(str::to_owned),
             credentials,
             program: None,
+            model_server: None,
+            model_server_login: None,
         };
 
         let renamed = list

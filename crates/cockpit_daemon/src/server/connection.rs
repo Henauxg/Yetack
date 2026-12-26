@@ -1617,9 +1617,10 @@ mod tests {
         };
         let frame = Frame::encode(&request).unwrap();
 
+        let pause = SILENCE_LIMIT.checked_sub(Duration::from_secs(30)).unwrap();
         for part in frame.as_bytes().chunks(frame.as_bytes().len().div_ceil(5)) {
             client.write_raw(part).await;
-            tokio::time::sleep(SILENCE_LIMIT - Duration::from_secs(30)).await;
+            tokio::time::sleep(pause).await;
         }
         let record = client.next_event().await;
         daemon.stop_hub();
@@ -1865,7 +1866,10 @@ mod tests {
 
         tokio::time::sleep(WRITE_TIMEOUT).await;
         let open = stuck.writer.write_all(b"{\"type\":\"pong\"}\n").await;
-        tokio::time::sleep(SILENCE_LIMIT - WRITE_TIMEOUT - Duration::from_secs(10)).await;
+        let rest = SILENCE_LIMIT
+            .checked_sub(WRITE_TIMEOUT + Duration::from_secs(10))
+            .unwrap();
+        tokio::time::sleep(rest).await;
         let closed = stuck.writer.write_all(b"{\"type\":\"pong\"}\n").await;
         feeding.abort();
         daemon.stop_hub();

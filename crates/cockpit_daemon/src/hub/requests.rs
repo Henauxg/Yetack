@@ -19,6 +19,7 @@ use crate::harness::HarnessRequest;
 use crate::harness::claude::words;
 use crate::hub::clients::ClientId;
 use crate::hub::input::{ControlPurpose, Reply};
+use crate::hub::restart::Restart;
 use crate::hub::state::{Agent, HistoryWait, Hub};
 use crate::hub::{agents, errors, history, past_sessions, start};
 use crate::machine_load::AgentRoot;
@@ -90,7 +91,7 @@ impl Hub {
             Request::AgentInterrupt(params) => self.interrupt(params.agent, reply),
             Request::AgentStop(params) => agents::respond(reply, self.stop(params.agent)),
             Request::AgentResume(params) => self.resume(params.agent, ResponseBody::Done, reply),
-            Request::AgentRestart(params) => self.restart(params.agent, reply),
+            Request::AgentRestart(params) => self.restart(params.agent, Restart::Asked(reply)),
             Request::AgentRemove(params) => agents::respond(reply, self.remove(params.agent)),
             Request::AgentClose(params) => agents::respond(reply, self.close(params.agent)),
             Request::AgentHistory(params) => self.history(params, reply),
@@ -297,6 +298,24 @@ impl Hub {
             Request::ProfilesSignIn(params) => self.profiles_sign_in(params.profile, reply),
             Request::ProfilesSignInCancel(params) => {
                 agents::respond(reply, Ok(self.profiles_sign_in_cancel(params.profile)));
+            }
+            Request::ModelServersList => {
+                agents::respond(reply, Ok(self.list_model_servers()));
+            }
+            Request::ModelServersAdd(settings) => {
+                agents::respond(reply, self.add_model_server(settings));
+            }
+            Request::ModelServersChange(params) => {
+                agents::respond(reply, self.change_model_server(params));
+            }
+            Request::ModelServersRemove(params) => {
+                agents::respond(reply, self.remove_model_server(params.server));
+            }
+            Request::ModelServersStart(params) => {
+                agents::respond(reply, self.start_model_server(params.server));
+            }
+            Request::ModelServersStop(params) => {
+                agents::respond(reply, self.stop_model_server(params.server));
             }
             Request::TasksList => agents::respond(reply, Ok(self.list_tasks())),
             Request::TasksSave(params) => self.save_task(params, reply),

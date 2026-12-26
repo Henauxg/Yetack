@@ -27,6 +27,8 @@ pub struct MachineCard {
     /// The server answers no request when it should. The card's edge is red.
     pub down: bool,
     pub load: Option<CardLoad>,
+    /// Its profiles, as many as it last listed.
+    pub profiles: usize,
 }
 
 /// The color of a card's chip.
@@ -195,6 +197,7 @@ fn card(phone: &PhoneState, known: &MachineState, row: MachineRow) -> MachineCar
         action: None,
         down: false,
         load,
+        profiles: known.profiles.len(),
     };
     if let Some(needs) = phone.stops.get(&row.machine) {
         let words = stop_words(needs);
@@ -313,6 +316,7 @@ mod tests {
         assert_eq!(kestrel.tone, CardTone::Connected);
         assert_eq!(kestrel.detail, "2 agents · 0.5.0");
         assert_eq!((&kestrel.note, kestrel.action), (&None, None));
+        assert_eq!(kestrel.profiles, 5);
         let load = kestrel.load.as_ref().unwrap();
         assert_eq!(
             (load.cpu.percent, load.cpu.text.as_str()),
@@ -321,6 +325,7 @@ mod tests {
         let moth = named(&cards, "moth");
         assert!(moth.down && moth.load.is_none());
         assert_eq!(moth.action, Some(CardAction::Retry));
+        assert_eq!(moth.profiles, 0);
         let heron = named(&cards, "heron");
         assert_eq!(heron.detail, "0.4.2");
         assert!(!heron.down);

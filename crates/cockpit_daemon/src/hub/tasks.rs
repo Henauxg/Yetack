@@ -16,8 +16,10 @@ use tokio::sync::oneshot;
 
 use crate::hub::agents::{self, respond};
 use crate::hub::input::{HubInput, Reply};
+use crate::hub::model_servers::awaits_model;
+use crate::hub::restart::awaits_restart;
 use crate::hub::start::FolderRequest;
-use crate::hub::state::Hub;
+use crate::hub::state::{Agent, Hub};
 use crate::hub::{errors, state};
 use crate::store::{StateDir, TaskImagesFile, TasksFile};
 
@@ -363,10 +365,7 @@ impl Hub {
             }
             return self.ran(id, at, failed(AGENT_GONE), reply);
         };
-        let working = matches!(
-            found.view.summary().status,
-            AgentStatus::Working | AgentStatus::NeedsYou
-        );
+        let working = is_busy(found);
         if asked == Asked::BySchedule && if_agent_works == AgentWorks::Skip && working {
             return self.ran(id, at, skipped(AGENT_WORKS), reply);
         }
@@ -495,12 +494,7 @@ impl Hub {
             .values()
             .filter(|agent| agent.record.task == Some(id))
             .max_by_key(|agent| agent.record.id)
-            .is_some_and(|agent| {
-                matches!(
-                    agent.view.summary().status,
-                    AgentStatus::Working | AgentStatus::NeedsYou
-                )
-            })
+            .is_some_and(is_busy)
     }
 
     /// Closes the run agents past the newest [`KEPT_RUNS`] of a task that keeps the last five,
@@ -532,14 +526,13 @@ impl Hub {
             .filter(|run| {
                 self.agents.get(run).is_some_and(|agent| {
                     let summary = agent.view.summary();
-                    let spared =
-                        matches!(summary.status, AgentStatus::Working | AgentStatus::NeedsYou)
-                            || summary.background_running > 0
-                            || summary.mark.is_to_handle()
-                            || agent.starting
-                            || agent.moving.is_some()
-                            || agent.restarting.is_some()
-                            || !agent.scheduled.prompts.is_empty();
+                    let spared = is_busy(agent)
+                        || summary.background_running > 0
+                        || summary.mark.is_to_handle()
+                        || agent.starting
+                        || agent.moving.is_some()
+                        || agent.restarting.is_some()
+                        || !agent.scheduled.prompts.is_empty();
                     !spared
                 })
             })
@@ -680,6 +673,15 @@ fn pause(task: &mut Task, reason: &str) {
     task.next_run = None;
 }
 
+/// Whether the agent is in a turn, or has a message that waits for its model or its restart.
+fn is_busy(agent: &Agent) -> bool {
+    matches!(
+        agent.view.summary().status,
+        AgentStatus::Working | AgentStatus::NeedsYou
+    ) || awaits_model(agent)
+        || (awaits_restart(agent) && !agent.queue.is_empty())
+}
+
 fn skipped(reason: &str) -> RunOutcome {
     RunOutcome::Skipped {
         reason: reason.to_owned(),
@@ -700,10 +702,11 @@ fn task_not_found(id: TaskId) -> ErrorBody {
 mod tests {
     #[cfg(unix)]
     use std::time::Duration;
+    use std::time::Instant;
 
     use cockpit_protocol::{
         Base64, Frame, HarnessKind, ImageMediaType, MAX_TASK_IMAGES, Mark, MissedRun, Position,
-        ProfileId, Schedule, SessionId, TaskDate, TaskSpec, TaskTime, TaskZone, Weekday,
+        ProfileId, PromptId, Schedule, SessionId, TaskDate, TaskSpec, TaskTime, TaskZone, Weekday,
     };
     #[cfg(unix)]
     use cockpit_protocol::{ItemBody, MessageOrigin, PromptDelivery, Request};
@@ -711,6 +714,9 @@ mod tests {
 
     use crate::harness::ProcessSession;
     use crate::hub::folders::{MoveStage, PendingMove};
+    use crate::hub::model_servers::ModelGate;
+    use crate::hub::restart::OldLogin;
+    use crate::hub::state::QueuedPrompt;
     use crate::store::{AgentRecord, AgentsFile, LogName, ResumeAs, StateDir};
     #[cfg(unix)]
     use crate::test_script;
@@ -1433,6 +1439,61 @@ mod tests {
 
         let left: Vec<u32> = hub.agents.keys().map(|agent| agent.get()).collect();
         assert_eq!(left, [1, 2, 3, 5, 6, 7, 8, 9, 10]);
+    }
+
+    /// It has the status of an idle agent until the model runs.
+    #[test]
+    fn a_run_that_waits_for_its_model_counts_as_working() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let id = TaskId::new(1);
+        let agents = (1..=6)
+            .map(|agent| record(agent, temp.path(), Some(id)))
+            .collect();
+        state_with(&state_dir, agents);
+        let runs_in = new_agent(temp.path(), LastRunWorks::Skip, KeepRuns::LastFive);
+        tasks_file_with(&state_dir, id, spec(runs_in));
+        let mut hub = Hub::for_tests(&state_dir);
+        for agent in [1, 6] {
+            let agent = hub.agents.get_mut(&AgentId::new(agent)).unwrap();
+            agent.model_gate = ModelGate::HoldsStart;
+        }
+
+        let last_run_works = hub.last_run_works(id);
+        hub.prune_runs(id);
+
+        assert!(last_run_works);
+        assert_eq!(hub.agents.len(), 6, "the oldest run waits too");
+    }
+
+    /// Its login is not the one its profile chose, so its message goes to its next process.
+    #[test]
+    fn a_run_whose_message_waits_for_its_restart_counts_as_working() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let id = TaskId::new(1);
+        state_with(&state_dir, vec![record(1, temp.path(), Some(id))]);
+        let runs_in = new_agent(temp.path(), LastRunWorks::Skip, KeepRuns::LastFive);
+        tasks_file_with(&state_dir, id, spec(runs_in));
+        let mut hub = Hub::for_tests(&state_dir);
+        let agent = hub.agents.get_mut(&AgentId::new(1)).unwrap();
+        agent.old_login = Some(OldLogin::new(Instant::now()));
+        let prompt = Prompt {
+            text: PROMPT.to_owned(),
+            images: Vec::new(),
+        };
+        let line = agent.harness.kind().prompt_line(&prompt).unwrap();
+
+        let without_message = hub.last_run_works(id);
+        let agent = hub.agents.get_mut(&AgentId::new(1)).unwrap();
+        agent.queue.push_back(QueuedPrompt {
+            id: Some(PromptId::new(1)),
+            line,
+            prompt,
+        });
+        let with_message = hub.last_run_works(id);
+
+        assert_eq!((without_message, with_message), (false, true));
     }
 
     /// Closing an agent that moves to another folder would end the move the user asked for.

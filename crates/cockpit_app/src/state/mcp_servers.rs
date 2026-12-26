@@ -476,12 +476,20 @@ mod tests {
         }
     }
 
-    fn tool(name: &str, read_only: bool, destructive: bool, calls: u32) -> McpTool {
+    /// What a tool says it does with what it reaches.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ToolEffect {
+        Reads,
+        Changes,
+        Destroys,
+    }
+
+    fn tool(name: &str, effect: ToolEffect, calls: u32) -> McpTool {
         McpTool {
             name: name.to_owned(),
             description: None,
-            read_only,
-            destructive,
+            read_only: effect == ToolEffect::Reads,
+            destructive: effect == ToolEffect::Destroys,
             open_world: false,
             calls,
         }
@@ -605,9 +613,9 @@ mod tests {
     #[test]
     fn tool_filters_pick_by_annotation_and_use() {
         let tools = [
-            tool("read_page", true, false, 2),
-            tool("delete_page", false, true, 0),
-            tool("ping", false, false, 0),
+            tool("read_page", ToolEffect::Reads, 2),
+            tool("delete_page", ToolEffect::Destroys, 0),
+            tool("ping", ToolEffect::Changes, 0),
         ];
         let names = |filter| -> Vec<&str> {
             let kept = tools.iter().filter(|tool| keeps(filter, tool));
@@ -623,8 +631,8 @@ mod tests {
     #[test]
     fn two_tools_of_one_name_have_rows_of_their_own() {
         let tools = [
-            tool("search", true, false, 0),
-            tool("search", false, false, 0),
+            tool("search", ToolEffect::Reads, 0),
+            tool("search", ToolEffect::Changes, 0),
         ];
 
         let shown = ShownTools::of(&tools, ToolFilter::All).tools;
@@ -636,11 +644,18 @@ mod tests {
     #[test]
     fn the_filter_chips_show_past_six_tools() {
         let mut tools: Vec<McpTool> = (0..6)
-            .map(|index| tool(&format!("tool_{index}"), index == 0, false, 0))
+            .map(|index| {
+                let effect = if index == 0 {
+                    ToolEffect::Reads
+                } else {
+                    ToolEffect::Changes
+                };
+                tool(&format!("tool_{index}"), effect, 0)
+            })
             .collect();
 
         let short = ShownTools::of(&tools, ToolFilter::ReadOnly);
-        tools.push(tool("tool_6", false, false, 0));
+        tools.push(tool("tool_6", ToolEffect::Changes, 0));
         let long = ShownTools::of(&tools, ToolFilter::ReadOnly);
 
         assert!(short.filters.is_empty());

@@ -441,8 +441,8 @@ mod tests {
     use std::path::Path;
 
     use cockpit_protocol::{
-        AcpProgram, CredentialSource, ProfileAddParams, ProfileChangeParams, Request,
-        ResponseResult,
+        AcpProgram, CredentialSource, ModelServerLogin, ProfileAddParams, ProfileChangeParams,
+        Request, ResponseResult,
     };
     use tokio::sync::oneshot;
 
@@ -461,6 +461,8 @@ mod tests {
             credentials: CredentialSource::SignIn,
             harness: HarnessKind::Acp,
             program: Some(missing_program("no-such-agent-a")),
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         hub.profiles_add(params, reply);
         let Ok(ResponseResult::Ok(ResponseBody::Profile(added))) = added.await else {
@@ -514,6 +516,8 @@ mod tests {
             name: None,
             credentials: None,
             program: Some(missing_program("no-such-agent-b")),
+            model_server: None,
+            model_server_login: None,
         };
         hub.profiles_change(change, reply);
         assert!(matches!(changed.await, Ok(ResponseResult::Ok(_))));

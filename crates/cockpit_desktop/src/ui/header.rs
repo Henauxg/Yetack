@@ -13,7 +13,7 @@ use cockpit_app::state::profiles::{self, Billing, PlanChip};
 use cockpit_app::state::usage_words::{self, PlanWords};
 use cockpit_app::state::{
     Loadable, MachineState, Popover, TitlePlace, actions, agent_badge, claude_code_version,
-    file_tree, git, harnesses, terminals, title_emoji, turn_end,
+    file_tree, git, harnesses, profile_cards, terminals, title_emoji, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -33,7 +33,7 @@ use crate::ui::load_card::{LoadCard, LoadChip};
 use crate::ui::notification_levels::AgentNotificationTag;
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::profiles::{
-    PlanProfiles, ProfileDot, ProfileTag, RefreshChip, RefreshFailure, SpendLines, plan_windows,
+    PlanProfiles, ProfileDot, ProfileTag, RefreshChip, RefreshFailure, SpendLines,
 };
 
 const AT_LIMIT_PERCENT: u8 = 100;
@@ -176,7 +176,8 @@ pub fn Header() -> Element {
         | PlanChip::Environment
         | PlanChip::NotSignedIn
         | PlanChip::Provider(_)
-        | PlanChip::OwnModels => None,
+        | PlanChip::OwnModels
+        | PlanChip::ModelServer => None,
     };
     let context = usage_words::context_percent(entry);
     let files = file_tree::changes(entry);
@@ -205,6 +206,7 @@ pub fn Header() -> Element {
         PlanChip::NotSignedIn => "not signed in".to_owned(),
         PlanChip::Provider(route) => format::route_label(route).to_owned(),
         PlanChip::OwnModels => "its own models".to_owned(),
+        PlanChip::ModelServer => "a model server".to_owned(),
     };
     let profile_words = profile_label
         .as_ref()
@@ -446,7 +448,7 @@ fn UsageCard() -> Element {
     let machine = MachineId::of(entry.id());
     let several = profiles::shows_labels(&state, machine);
     let usage = profiles::plan_usage(&state, machine, agent_profile);
-    let windows = plan_windows(&state, machine, agent_profile);
+    let windows = profile_cards::plan_windows(&state, machine, agent_profile);
     let updated = usage
         .and_then(profiles::updated_at)
         .map(|moment| format::ago_in_sentence(moment, now));
@@ -487,6 +489,11 @@ fn UsageCard() -> Element {
                 div { class: "card-section",
                     span { class: "section-title", "API billing, all agents" }
                     SpendLines { machine, profile: agent_profile }
+                }
+            } else if billing == Billing::ModelServer {
+                div { class: "card-section",
+                    span { class: "section-title", "Model server" }
+                    span { class: "muted small", {profiles::model_server_note(&state, machine, agent_profile)} }
                 }
             } else if billing == Billing::OwnModels {
                 div { class: "card-section",
@@ -565,6 +572,9 @@ fn cost_note(billing: Billing) -> &'static str {
         Billing::Environment => "Billed to the API key at these prices.",
         Billing::Console => "Billed per token, at these prices.",
         Billing::OwnModels => "As the program counts it.",
+        Billing::ModelServer => {
+            "An estimate by the program. A model you run yourself bills nothing."
+        }
         Billing::Plan | Billing::NotSignedIn | Billing::Provider(_) => {
             "An estimate. The plan does not charge per token."
         }

@@ -30,6 +30,14 @@ pub fn send_now_title(program: Product) -> String {
     )
 }
 
+/// What the messages that the daemon holds wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedFor {
+    TurnEnd,
+    /// The agent's model server.
+    Model,
+}
+
 /// What a waiting message's row says of its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingWords {
@@ -40,7 +48,18 @@ pub struct WaitingWords {
 
 impl WaitingWords {
     /// `hold` is what the agent's next step waits for.
-    pub fn of(program: Product, state: WaitingState, hold: Option<&MessageHold>) -> Self {
+    pub fn of(
+        program: Product,
+        state: WaitingState,
+        hold: Option<&MessageHold>,
+        queued_for: QueuedFor,
+    ) -> Self {
+        if state == WaitingState::Queued && queued_for == QueuedFor::Model {
+            return Self {
+                label: "Waits for the model",
+                title: "Sent once the model server runs".to_owned(),
+            };
+        }
         let speaker = program.speaker();
         let (label, title) = match (state, hold) {
             (WaitingState::Sent, Some(MessageHold::Answer { .. })) => (
@@ -118,9 +137,11 @@ pub fn images_count(count: u32) -> Option<String> {
 }
 
 /// Whether the agent can read a waiting message at its next step. A slash command waits for the
-/// turn's end, as every message of an ACP agent does: the daemon refuses to send it sooner.
-pub fn can_send_now(harness: HarnessKind, prompt: &WaitingPrompt) -> bool {
+/// turn's end, as every message of an ACP agent does: the daemon refuses to send it sooner. A
+/// message for the model has no next step before the model runs.
+pub fn can_send_now(harness: HarnessKind, prompt: &WaitingPrompt, queued_for: QueuedFor) -> bool {
     harnesses::steers(harness)
+        && queued_for == QueuedFor::TurnEnd
         && prompt.state == WaitingState::Queued
         && !prompt.text.starts_with(COMMAND_PREFIX)
 }
@@ -153,13 +174,19 @@ mod tests {
             item: ItemId::new(7),
         };
         assert_eq!(name(&answer), "your answer");
-        let words = WaitingWords::of(CLAUDE, WaitingState::Sent, Some(&calls(0)));
+        let words = WaitingWords::of(
+            CLAUDE,
+            WaitingState::Sent,
+            Some(&calls(0)),
+            QueuedFor::TurnEnd,
+        );
         assert_eq!(words.label, "Sent · waits for ");
     }
 
     #[test]
     fn a_waiting_message_names_who_reads_it_and_when() {
-        let sent = |program| WaitingWords::of(program, WaitingState::Sent, None);
+        let sent =
+            |program| WaitingWords::of(program, WaitingState::Sent, None, QueuedFor::TurnEnd);
 
         assert_eq!(
             sent(CLAUDE).title,
@@ -181,10 +208,23 @@ mod tests {
 
     #[test]
     fn a_message_the_daemon_holds_waits_for_the_turn_alone() {
-        let words = WaitingWords::of(CLAUDE, WaitingState::Queued, Some(&calls(0)));
+        let words = WaitingWords::of(
+            CLAUDE,
+            WaitingState::Queued,
+            Some(&calls(0)),
+            QueuedFor::TurnEnd,
+        );
 
         assert_eq!(words.label, "After this turn");
         assert_eq!(HeldBy::of(WaitingState::Queued, Some(&calls(0))), None);
+    }
+
+    #[test]
+    fn a_message_the_daemon_holds_for_the_model_says_so() {
+        let words = |state| WaitingWords::of(CLAUDE, state, None, QueuedFor::Model).label;
+
+        assert_eq!(words(WaitingState::Queued), "Waits for the model");
+        assert_eq!(words(WaitingState::Sent), "Sent · read at the next step");
     }
 
     #[test]
@@ -199,19 +239,31 @@ mod tests {
 
         assert!(can_send_now(
             HarnessKind::ClaudeCode,
-            &prompt("Update the notes.", WaitingState::Queued)
+            &prompt("Update the notes.", WaitingState::Queued),
+            QueuedFor::TurnEnd,
         ));
         assert!(!can_send_now(
             HarnessKind::ClaudeCode,
-            &prompt("/compact", WaitingState::Queued)
+            &prompt("/compact", WaitingState::Queued),
+            QueuedFor::TurnEnd,
         ));
+        assert!(
+            !can_send_now(
+                HarnessKind::ClaudeCode,
+                &prompt("Update the notes.", WaitingState::Queued),
+                QueuedFor::Model,
+            ),
+            "the model does not run"
+        );
         assert!(!can_send_now(
             HarnessKind::Acp,
-            &prompt("Then this", WaitingState::Queued)
+            &prompt("Then this", WaitingState::Queued),
+            QueuedFor::TurnEnd,
         ));
         assert!(!can_send_now(
             HarnessKind::ClaudeCode,
-            &prompt("Update the notes.", WaitingState::Sent)
+            &prompt("Update the notes.", WaitingState::Sent),
+            QueuedFor::TurnEnd,
         ));
     }
 }

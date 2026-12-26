@@ -28,9 +28,9 @@ use crate::machine_load;
 use crate::store;
 use crate::store::{BootId, RecordedProcess};
 
-/// How long a stop waits for the daemon's process to end.
+/// How long a stop waits for the daemon's process to end, its model servers included.
 #[cfg(unix)]
-const STOP_WAIT: Duration = Duration::from_secs(10);
+const STOP_WAIT: Duration = Duration::from_secs(30);
 
 /// A daemon's process, as it records itself in `serve.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +214,7 @@ pub fn lock_held_since(state_dir: &Path) -> Result<Option<SystemTime>, LockHolde
 }
 
 /// Stops the daemon that holds the lock of `state_dir` as systemd stops the background service,
-/// with SIGTERM, then waits up to 10 seconds for its process to end. The daemon leaves its agents
+/// with SIGTERM, then waits up to 30 seconds for its process to end. The daemon leaves its agents
 /// marked as running, so the next daemon resumes them.
 ///
 /// The signal goes to the process the file names, once its start time shows it is still that
@@ -369,6 +369,7 @@ mod tests {
         use rustix::process::Signal;
 
         use super::*;
+        use crate::serve;
         use crate::store::{StateDir, StoreError};
 
         fn sleeper() -> Child {
@@ -569,6 +570,12 @@ mod tests {
 
             assert_eq!(runs, [true, false, false, false]);
             assert!(!holder.runs(), "an ended process");
+        }
+
+        /// Else an update gives up on a daemon that still stops its model servers.
+        #[test]
+        fn a_stop_waits_for_the_model_servers_to_stop() {
+            assert!(STOP_WAIT > serve::MODEL_SERVERS_STOP_TIME);
         }
 
         #[test]

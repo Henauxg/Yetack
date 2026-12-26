@@ -11,7 +11,7 @@ use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::terminal_menu::TerminalItem;
 use cockpit_app::state::terminals::{self, DockedTerminal};
-use cockpit_app::terminal_page::{FIT_SETTLE_MS, GHOSTTY_WEB, SCREEN_SCRIPT};
+use cockpit_app::terminal_page::{FIT_SETTLE_MS, GHOSTTY_WEB, OutputPart, SCREEN_SCRIPT};
 use cockpit_protocol::{AgentId, TerminalId, TerminalSize, TerminalSizeAt};
 use dioxus::dioxus_core;
 use dioxus::prelude::*;
@@ -129,7 +129,8 @@ enum ToPage {
     },
     Output {
         offset: u64,
-        data: String,
+        #[serde(flatten)]
+        part: OutputPart,
     },
     /// The output the daemon kept, the sizes it was written at, and whether it is all recent
     /// ([`terminals::Screen::fresh`]).
@@ -137,6 +138,8 @@ enum ToPage {
         offset: u64,
         data: String,
         sizes: Vec<TerminalSizeAt>,
+        /// [`terminals::Screen::tells_sizes`].
+        tells_sizes: bool,
         fresh: bool,
     },
     Paste {
@@ -371,6 +374,7 @@ fn TerminalScreen(agent: AgentId, terminal: TerminalId) -> Element {
                 offset: screen.offset,
                 data: screen.data,
                 sizes: screen.sizes,
+                tells_sizes: screen.tells_sizes,
                 fresh: screen.fresh,
             };
             if let Some(eval) = script.get() {
@@ -526,8 +530,8 @@ async fn receive(
             // A terminal that starts again keeps the output it gets already.
             if let Some(mut outputs) = phone.feed.peek().open(scope, shown) {
                 spawn(async move {
-                    while let Some(Output { offset, data }) = outputs.recv().await {
-                        say(eval, ToPage::Output { offset, data });
+                    while let Some(Output { offset, part }) = outputs.recv().await {
+                        say(eval, ToPage::Output { offset, part });
                     }
                 });
             }
@@ -623,7 +627,11 @@ mod tests {
             }),
             Some(ToPage::Output {
                 offset: 4,
-                data: "bHMK".to_owned(),
+                part: OutputPart::Data("bHMK".to_owned()),
+            }),
+            Some(ToPage::Output {
+                offset: 7,
+                part: OutputPart::Size(TerminalSize { cols: 50, rows: 30 }),
             }),
             Some(ToPage::Screen {
                 offset: 0,
@@ -632,6 +640,7 @@ mod tests {
                     offset: 0,
                     size: TerminalSize { cols: 80, rows: 24 },
                 }],
+                tells_sizes: true,
                 fresh: true,
             }),
             Some(ToPage::Paste {
@@ -678,9 +687,11 @@ mod tests {
             json!([
                 { "type": "library", "source": "export {}" },
                 { "type": "output", "offset": 4, "data": "bHMK" },
+                { "type": "output", "offset": 7, "size": { "cols": 50, "rows": 30 } },
                 {
                     "type": "screen", "offset": 0, "data": "bHMK",
                     "sizes": [{ "offset": 0, "size": { "cols": 80, "rows": 24 } }],
+                    "tells_sizes": true,
                     "fresh": true,
                 },
                 { "type": "paste", "text": "ls" },

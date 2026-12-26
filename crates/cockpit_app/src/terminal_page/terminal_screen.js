@@ -265,13 +265,14 @@ function takeAnswers(entry, keep) {
 }
 
 // Writes the kept output `data`, which starts at byte `start`, at the sizes the shell wrote each
-// part for, then gives the terminal the pane's size again: each cursor move lands, and each line
-// wraps, where it did. Without `sizes`, from a daemon that predates them, it all goes in at the
-// pane's size. The PTY learns of no size the replay takes, and the shell gets the answers to the
-// output's queries only for a `fresh` terminal.
-function replay(entry, start, data, sizes, fresh) {
+// part for: each cursor move lands, and each line wraps, where it did. The terminal then keeps the
+// last size when the daemon `tells` the ones to come, else it has the pane's again. Without `sizes`,
+// from a daemon that predates them, it all goes in at the pane's size. The shell gets the answers to
+// the output's queries only for a `fresh` terminal.
+function replay(entry, start, data, sizes, fresh, tells) {
   const term = entry.term;
   const pane = { cols: term.cols, rows: term.rows };
+  const last = tells ? sizes.at(-1)?.size ?? null : null;
   const at = (offset) => Math.min(data.length, Math.max(0, offset - start));
   const parts = sizes.length === 0
     ? [{ from: 0, size: pane }]
@@ -292,19 +293,14 @@ function replay(entry, start, data, sizes, fresh) {
   } finally {
     // A terminal that fails here and may not start again still takes the keys typed.
     try {
-      resizeTo(term, pane);
+      resizeTo(term, last ?? pane);
       takeAnswers(entry, fresh);
     } finally {
       entry.replaying.on = false;
       entry.replaying.answers = false;
     }
   }
-  // Until told, the daemon takes the PTY's size for this screen's, and gives it to the PTY once the
-  // user types here.
-  const last = sizes.at(-1)?.size;
-  if (last !== undefined && (last.cols !== pane.cols || last.rows !== pane.rows)) {
-    entry.sendSize(pane);
-  }
+  entry.sizer.replayed(last, fresh);
 }
 
 // The scrollbar's thumb is never shorter than this, in pixels.

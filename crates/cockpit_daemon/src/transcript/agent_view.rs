@@ -11,11 +11,11 @@ use cockpit_protocol::{
     Answer, AnswerState, Approval, AskedQuestion, BackgroundTask, BackgroundTaskId,
     BackgroundTaskKind, BackgroundTaskStatus, ContextUsage, CostUsd, Decline, Effort, EffortSource,
     Event, ForkSupport, HarnessKind, HarnessVersion, Image, ItemBody, ItemId, Mark, McpServer,
-    McpToolId, MessageOrigin, NoticeKind, PendingId, PermissionMode, Plan, Position, ProfileId,
-    Prompt, PromptId, Question, QuestionAnswer, Repository, Requirement, ScheduledPrompt,
-    SessionId, SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus, SubagentToolCall,
-    TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem, TurnEnd,
-    UserMessage, WaitingPrompt, WaitingState,
+    McpToolId, MessageOrigin, ModelWait, NoticeKind, PendingId, PermissionMode, Plan, Position,
+    ProfileId, Prompt, PromptId, Question, QuestionAnswer, Repository, Requirement,
+    ScheduledPrompt, SessionId, SessionUse, SignInWait, SlashCommand, SubagentRun, SubagentStatus,
+    SubagentToolCall, TaskListItem, Timestamp, ToolCall, ToolCallStatus, ToolKind, TranscriptItem,
+    TurnEnd, UserMessage, WaitingPrompt, WaitingState,
 };
 
 use crate::harness::{ChosenOption, PlanUsageReport};
@@ -144,6 +144,8 @@ pub(crate) struct AgentView {
     /// From a prompt, or the start of a turn, until the turn ends.
     working: bool,
     exited: bool,
+    /// The end of the last daemon cut off a turn.
+    cut_off: bool,
     /// The summary's harness version is the running process's, not an earlier one's.
     version_known: bool,
     /// When the process last wrote a line in the running turn, or the turn started, or an answer
@@ -174,6 +176,7 @@ impl AgentView {
             pending: HashMap::new(),
             working: false,
             exited: false,
+            cut_off: false,
             version_known: false,
             last_line_at: None,
             sign_in_failed_at: None,
@@ -196,6 +199,8 @@ impl AgentView {
             .and_then(|item| item.id.next())
             .unwrap_or(ItemId::new(1));
         let mut view = Self::new(summary.clone());
+        view.cut_off = summary.turn_started_at.is_some()
+            || matches!(summary.status, AgentStatus::Working | AgentStatus::NeedsYou);
         view.published = Some(summary);
         view.details = details;
         view.commands = commands;
@@ -218,6 +223,7 @@ impl AgentView {
         view.drop_waiting_prompts();
         view.summary.activity = None;
         view.summary.starting_since = None;
+        view.summary.model_wait = None;
         // The log does not say when a turn the previous daemon cut off last did something: the
         // later of its start and the last activity logged stands for it.
         let turn_started = view.summary.turn_started_at.take();
@@ -264,6 +270,7 @@ impl AgentView {
             starting_since: None,
             next_scheduled_at: None,
             task: None,
+            model_wait: None,
         };
         Self::new(summary)
     }
@@ -722,6 +729,11 @@ impl AgentView {
 
     /// The `claude` process ended: what waited is cancelled, what ran failed.
     pub(crate) fn process_exited(&mut self, notice: String, now: Timestamp) {
+        self.end_process(notice, now);
+        self.drop_waiting_prompts();
+    }
+
+    fn end_process(&mut self, notice: String, now: Timestamp) {
         self.exited = true;
         self.end_work();
         self.summary.last_activity_at = Some(now);
@@ -731,6 +743,7 @@ impl AgentView {
         self.stop_subagents(Some(now));
         self.summary.activity = None;
         self.summary.starting_since = None;
+        self.summary.model_wait = None;
         self.push_item(
             None,
             ItemBody::Notice {
@@ -739,14 +752,15 @@ impl AgentView {
                 kind: NoticeKind::Plain,
             },
         );
-        self.drop_waiting_prompts();
     }
 
-    /// The process of an idle agent ended to start again. That is no activity of the agent.
+    /// The process of an idle agent ended to start again. That is no activity of the agent. The
+    /// messages that wait in the hub go to the next process, which tries its login anew.
     pub(crate) fn process_restarts(&mut self, notice: String, now: Timestamp) {
         let last_activity_at = self.summary.last_activity_at;
-        self.process_exited(notice, now);
+        self.end_process(notice, now);
         self.summary.last_activity_at = last_activity_at;
+        self.summary.sign_in_wait = SignInWait::NotWaiting;
     }
 
     /// The prompts Claude will not read, since no process runs: each becomes a notice that keeps
@@ -951,6 +965,21 @@ impl AgentView {
     /// The agent's program starts, and does nothing until it answers.
     pub(crate) fn set_starting(&mut self, now: Timestamp) {
         self.summary.starting_since = Some(now);
+    }
+
+    pub(crate) fn set_model_wait(&mut self, wait: Option<ModelWait>) {
+        self.summary.model_wait = wait;
+    }
+
+    /// The turn that was cut off waits for its model. It stays in the log as cut off, for the next
+    /// daemon, until the agent's program starts.
+    pub(crate) fn hold_cut_off_turn(&mut self) {
+        self.summary.turn_started_at = self.summary.last_activity_at;
+    }
+
+    /// Whether the end of the last daemon cut off a turn of the agent's.
+    pub(crate) fn was_cut_off(&self) -> bool {
+        self.cut_off
     }
 
     pub(crate) fn set_started(&mut self) {

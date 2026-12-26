@@ -869,11 +869,17 @@ impl Reader {
             self.expected_context = Some(ExpectedContext::Skill(skill));
         }
         let output = tools::result_text(&result.content);
-        // Claude Code's record says so, or the call's input asked for it.
-        let launched = !result.is_error
-            && (tools::launched_in_background(tool_use_result)
-                || view.subagent_run(item_id) == Some(SubagentRun::Background));
-        if launched {
+        // Claude Code's record says that the call runs in the background, or its input asked for it.
+        let ending = if result.is_error {
+            CallEnding::Failed
+        } else if tools::launched_in_background(tool_use_result)
+            || view.subagent_run(item_id) == Some(SubagentRun::Background)
+        {
+            CallEnding::Launched
+        } else {
+            CallEnding::Done
+        };
+        if ending == CallEnding::Launched {
             view.subagent_runs_in_background(item_id);
         }
         view.subagent_call_finished(item_id, result.is_error, &output, now);
@@ -881,7 +887,7 @@ impl Reader {
         if let Some(item) = view.item_mut(item_id)
             && let ItemBody::ToolCall(call) | ItemBody::Subagent(call) = &mut item.body
         {
-            changed_file = finish_call(call, result.is_error, output, launched, tool_use_result);
+            changed_file = finish_call(call, ending, output, tool_use_result);
         }
         // A question or a plan has no call to finish: its item shows the answer.
         if let Some((path, lines)) = changed_file {
@@ -1130,15 +1136,23 @@ fn task_notified(view: &mut AgentView, notification: TaskNotification, now: Time
     );
 }
 
+/// What a call's result says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallEnding {
+    Done,
+    Failed,
+    /// Its work goes on in the background.
+    Launched,
+}
+
 /// Finishes a call with its result, and returns the file it changed with its line counts.
 fn finish_call(
     call: &mut ToolCall,
-    failed: bool,
+    ending: CallEnding,
     output: String,
-    launched: bool,
     tool_use_result: Option<&Value>,
 ) -> Option<(PathBuf, ChangedLines)> {
-    if failed {
+    if ending == CallEnding::Failed {
         call.status = ToolCallStatus::Failed;
         if call.tool.parse::<ToolName>() == Ok(ToolName::Bash) {
             call.exit_code = tools::exit_code(&output);
@@ -1149,7 +1163,7 @@ fn finish_call(
     call.status = ToolCallStatus::Done;
     // A background launch returns Claude Code's notes for Claude, such as the subagent's id:
     // the subagent's own lines and its end say what it did.
-    call.output = (!launched).then_some(output);
+    call.output = (ending != CallEnding::Launched).then_some(output);
     call.edit.as_ref()?;
     // The item's edit may have lost its texts to the size limit: the input still holds them.
     let mut edit = tools::input_edit(&call.tool, &call.input)?;
@@ -1423,6 +1437,7 @@ mod tests {
             starting_since: None,
             next_scheduled_at: None,
             task: None,
+            model_wait: None,
         };
         let mut view = TestAgent::new(summary, Duration::from_secs(3600));
         view.mark_published();

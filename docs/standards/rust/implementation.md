@@ -2,48 +2,14 @@
 
 ## Panics
 
-### Let Clippy check the no-panic rule
+### Let Clippy check what it can
 
-Panics are not used to report failures ([api_design.md](api_design.md#do-not-panic)).
-A crate that follows this standard denies the lints that find them, and allows
-them in tests:
+`just clippy` denies each lint of [lints.txt](lints.txt), such as those that
+find a panic ([api_design.md](api_design.md#do-not-panic)). The settings in
+[clippy.toml](clippy.toml) ban functions that the rules below name.
 
-```toml
-# Cargo.toml
-[lints.clippy]
-unwrap_used = "deny"
-expect_used = "deny"
-panic = "deny"
-todo = "deny"
-unimplemented = "deny"
-unreachable = "deny"
-indexing_slicing = "warn"
-mod_module_files = "deny"
-```
-
-```toml
-# clippy.toml, in this folder: a copy at the workspace root, or CLIPPY_CONF_DIR
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-allow-indexing-slicing-in-tests = true
-```
-
-The test exemption covers `#[test]` functions and `#[cfg(test)]` modules, not
-the helper functions of an integration test file under `tests/`. Such a file
-allows the panic lints at its top, with the reason:
-
-```rust
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
-```
-
-A panic that review allows carries its reason in an `expect` attribute, which
-the compiler checks:
+Where a lint is wrong, or review allows the code, an `expect` attribute gives
+the reason. The compiler says when it is no longer needed:
 
 ```rust
 #[expect(clippy::expect_used, reason = "the rules table ships with the binary and is checked at startup")]
@@ -52,9 +18,24 @@ fn rules_table() -> RulesTable {
 }
 ```
 
-Indexing (`v[i]`) is only a warning: replacing every index with `.get(i)` is
-heavy, and an index the surrounding code guarantees is fine. Prefer iterating
-or `.get(i)` where the guarantee is not plain.
+An `expect` fails where its lint does not fire. For a lint that fires on one
+system only, write `#[cfg_attr(windows, expect(...))]`. `wildcard_imports` does
+not fire in a crate's test build: write `#[cfg_attr(not(test), expect(...))]`.
+
+Tests may use `unwrap`, `expect`, `panic!` and an index. Clippy accepts them in
+`#[test]` functions and in `#[cfg(test)]` modules. In a workspace, it still
+reports them in the helper functions of an integration test. If a test has such
+helpers, mark the whole test as test code. Write this line at the top of its main
+file, such as `tests/orders.rs`. It also covers the modules of that file:
+
+```rust
+#![cfg(test)]
+```
+
+An index (`v[i]`) and the subtraction of a `Duration` can panic too. Iterate,
+or use `.get(i)`, `saturating_sub`, or `checked_sub` for an `Instant`. Where the
+code around plainly rules the panic out, an `expect` that says how is fine.
+Clippy misses `-=`.
 
 ### Prefer pattern matching to check-then-unwrap
 
@@ -118,13 +99,12 @@ assert!(values.is_sorted(), "values should always be sorted");
 
 ### Do not call `panic::catch_unwind`
 
-Do not use `panic::catch_unwind`. It works only with `panic = "unwind"`, and
+Do not call `panic::catch_unwind`. It works only with `panic = "unwind"`, and
 code that relies on it to recover hides the bug that panicked.
 
-It is allowed as defense in depth, never relied on for any property: a
-codebase that already avoids panics may wrap a critical entry point in it in
-case one slips through. The author must convince the reviewer that the code
-does most of what it can to avoid panics.
+It is allowed as one more protection at a critical entry point, in code that
+already does most of what it can to avoid panics. The `expect` says how it does.
+Nothing may rely on it.
 
 ## Writing code
 
@@ -287,7 +267,7 @@ and stopping a child process, may read through the poison when two things hold:
 - the path must run all the same, because skipping it costs more than the
   panic did, such as processes left running after the program ends.
 
-A comment at each such read says why both hold there.
+The `expect` at each such read says why both hold there.
 
 ## Databases
 
@@ -295,10 +275,16 @@ A comment at each such read says why both hold there.
 
 A query reaches the database through a library that checks it as the code
 compiles: its SQL against the database's schema, and the types of its
-parameters and of the rows it returns. sqlx's `query!`, `query_as!` and
-`query_file!` macros check it against a database, or against the query data
-that `cargo sqlx prepare` saves for builds without one. Diesel's query builder
-checks it through Rust's types, from the schema it generates.
+parameters and of the rows it returns. sqlx's `query!`, `query_as!`,
+`query_scalar!` and `query_file!` macros check it against a database, or against
+the query data that `cargo sqlx prepare` saves. Diesel's query builder checks it
+through Rust's types.
+
+Clippy bans sqlx's `query`, `query_as`, `query_scalar` and `QueryBuilder`: SQL
+that must be built as the program runs needs an `expect`. It misses
+`QueryBuilder::default`, the `_unchecked!` macros, and a text given straight to
+a connection or a pool. It also leaves `raw_sql` alone, which is only for a
+statement that the macros cannot take.
 
 ```rust
 // Good: a misspelled column, or an `id` of the wrong type, stops the build.
@@ -402,10 +388,10 @@ as a test does. A crate's fuzz targets sit in a `fuzz/` crate beside it,
 outside the workspace, because `cargo-fuzz` runs on nightly Rust. Their code
 still builds on stable: nightly is a tool here, as it is for rustfmt.
 
-The workspace's lints do not reach a crate outside it, so the fuzz crate's
-`Cargo.toml` copies the workspace's `[lints.clippy]` table. Lint it with
-`cargo clippy` run in its folder. Each target allows the panic lints at its
-top, as an integration test file does:
+`just clippy` does not reach a crate outside the workspace. A project with fuzz
+targets lints them with a recipe of its own, which passes `{{ clippy_lints }}`
+to a `cargo clippy` run in their folder. Clippy does not take a fuzz target for
+a test, so each one allows the panic lints at its top:
 
 ```rust
 #![no_main]

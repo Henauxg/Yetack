@@ -20,7 +20,7 @@ use super::{
     agent_map, blocks_view, composer, file_quotes, file_reread, file_tree, open_file, profiles,
     quotes, reopen_files, terminals, to_handle,
 };
-use crate::keymap::{Chord, Command};
+use crate::keymap::{Chord, Command, HeldModifiers};
 use crate::prefs::EscStop;
 
 /// `KeyboardEvent.key` values.
@@ -188,8 +188,12 @@ pub enum KeyTarget {
 
 pub fn handle_key(state: &mut AppState, drafts: &mut Drafts, press: &KeyPress) -> Vec<Outgoing> {
     let command = press.ctrl || press.meta;
-    let bound = Chord::of(&press.key, command, press.alt, press.shift)
-        .and_then(|chord| state.prefs.keys.command(&chord));
+    let held = HeldModifiers {
+        ctrl: command,
+        alt: press.alt,
+        shift: press.shift,
+    };
+    let bound = Chord::of(&press.key, held).and_then(|chord| state.prefs.keys.command(&chord));
     if let Some(bound) = bound {
         return run(state, drafts, bound, press);
     }

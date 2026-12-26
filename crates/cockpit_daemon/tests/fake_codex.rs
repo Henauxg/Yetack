@@ -1,10 +1,5 @@
 //! The fake `codex`, driven through `codex_protocol` as the daemon drives the real one.
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;

@@ -18,9 +18,9 @@ use super::sending::Sending;
 use super::transcript::Transcript;
 use super::{
     actions, claude_command, code_sign_in, daemon_start, daemon_update, details_updates,
-    file_reread, file_tree, git, grouping, harnesses, machine_sources, move_progress,
-    notification_levels, pages, past_sessions, profile_usage, project_menu, projects, resume,
-    saved_files, sending, speech_hints, tasks, terminal_menu, terminals,
+    file_reread, file_tree, git, grouping, harnesses, machine_sources, model_servers,
+    move_progress, notification_levels, pages, past_sessions, profile_usage, project_menu,
+    projects, resume, saved_files, sending, speech_hints, tasks, terminal_menu, terminals,
 };
 use crate::machine::MachineId;
 
@@ -117,6 +117,7 @@ fn apply_session_update(
             speech_hints::connected(state, machine);
             file_tree::connected(state, machine);
             tasks::connected(state, machine);
+            model_servers::connected(state, machine);
             harnesses::connected(state, machine);
             machine_sources::connected(state, machine);
             Vec::new()
@@ -163,6 +164,10 @@ fn apply_session_update(
         }
         SessionUpdate::TasksChanged(listed) => {
             tasks::changed(state, machine, listed);
+            Vec::new()
+        }
+        SessionUpdate::ModelServersChanged(servers) => {
+            model_servers::changed(state, machine, servers);
             Vec::new()
         }
         SessionUpdate::HarnessesChanged(listed) => {
@@ -664,8 +669,9 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
     if state.ui.closing.contains(&agent) {
         return None;
     }
-    let profile_name = profiles::profile(state, MachineId::of(agent), summary.profile)
-        .map(|profile| profile.name.clone());
+    let profile = profiles::profile(state, MachineId::of(agent), summary.profile);
+    let refused = profile.is_some_and(model_servers::needs_no_login);
+    let profile_name = profile.map(|profile| profile.name.clone());
     let Some(entry) = state.agents.get_mut(&agent) else {
         state.agents.insert(agent, AgentEntry::new(summary));
         saved_files::restore(state, agent);
@@ -679,6 +685,7 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
     if after == AgentStatus::NeedsYou && before != AgentStatus::NeedsYou {
         let body = if summary.sign_in_wait == SignInWait::Waiting {
             match profile_name {
+                _ if refused => format!("{}.", model_servers::REFUSED_LINE),
                 Some(name) => format!("The profile {name} is not signed in."),
                 None => "Its profile is not signed in.".to_owned(),
             }

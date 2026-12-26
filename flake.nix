@@ -136,7 +136,8 @@
           default = pkgs.mkShell {
             # shaderc's glslc and the Vulkan headers build dictation's GPU module, for `just run-gpu`.
             # Deno lints, checks and formats the page scripts: CI installs the same version.
-            nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake pkgs.shaderc pkgs.deno ];
+            # Python runs `just check-python` and `just update-standard`.
+            nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake pkgs.shaderc pkgs.deno pkgs.python3 ];
             buildInputs = desktopLibraries pkgs ++ [ pkgs.vulkan-headers pkgs.vulkan-loader pkgs.spirv-headers ];
             # Settings another project's environment may export would send builds to its
             # target folder or replace this repository's clippy config. The app links the speech

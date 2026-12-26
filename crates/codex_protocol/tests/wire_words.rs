@@ -1,11 +1,6 @@
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
-
 //! The words Codex writes, which the types take from their variants' names.
+
+#![cfg(test)]
 
 use codex_protocol::{
     CollabTool, ErrorKind, ItemStatus, McpAuthStatus, McpRuntimeStatus, McpStartupStatus,

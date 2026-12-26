@@ -1,0 +1,16 @@
+allow_attributes
+allow_attributes_without_reason
+expect_used
+fn_params_excessive_bools
+indexing_slicing
+mod_module_files
+needless_for_each
+panic
+ref_option
+todo
+unchecked_time_subtraction
+undocumented_unsafe_blocks
+unimplemented
+unreachable
+unwrap_used
+wildcard_imports

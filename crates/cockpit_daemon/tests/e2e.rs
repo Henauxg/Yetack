@@ -2,13 +2,7 @@
 //! socket.
 
 #![cfg(unix)]
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -27,8 +21,8 @@ use cockpit_protocol::{
     Image, ImageMediaType, ImportStartParams, ImportWriteParams, ItemBody, LocateFilesParams,
     LoginKind, MAX_CHUNK_BYTES, MAX_LOCATED_FILES, MachineTerminalOpenParams, McpCallbackParams,
     McpRemoveParams, McpScope, McpServerParams, McpServerStatus, McpSignIn, McpToggleAction,
-    McpToggleParams, MemoryCopy, MoveParams, PROTOCOL_VERSION, PathOrigin, PendingId,
-    PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Profile,
+    McpToggleParams, MemoryCopy, ModelServerLogin, MoveParams, PROTOCOL_VERSION, PathOrigin,
+    PendingId, PermissionMode, Plan, PlanAnswer, PlanDecision, PlanUsage, ProcessId, Profile,
     ProfileAddParams, ProfileId, ProfileParams, ProfilePlanUsage, ProfileState, Prompt,
     PromptDelivery, PromptParams, Question, QuestionAnswer, QueuedPromptParams, ReadFileParams,
     RenameParams, Request, RequestId, ResponseBody, ResponseResult, SearchOutcome, SearchScope,
@@ -497,6 +491,8 @@ impl Client {
             credentials,
             harness: HarnessKind::ClaudeCode,
             program: None,
+            model_server: None,
+            model_server_login: ModelServerLogin::Placeholder,
         };
         match self.ok(Request::ProfilesAdd(params)).await {
             ResponseBody::Profile(state) => state,
@@ -3350,6 +3346,7 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
             offset,
             data,
             sizes,
+            tells_sizes,
         } = client.ok(Request::TerminalAttach(params)).await
         else {
             panic!("expected a screen");
@@ -3364,6 +3361,7 @@ async fn a_terminal_runs_a_shell_in_the_agents_folder() {
                 "{sizes:?}"
             );
             assert_eq!(sizes.last().map(|last| last.size), Some(wide), "{sizes:?}");
+            assert!(tells_sizes);
             break text;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

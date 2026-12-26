@@ -1,5 +1,6 @@
 //! The screens.
 
+mod add_profile;
 mod add_server;
 mod agent_map;
 mod agent_menu;
@@ -16,6 +17,7 @@ mod chat_scroll;
 mod composer;
 mod dictation;
 mod exited_bar;
+mod fields;
 mod file;
 mod file_quotes;
 mod files;
@@ -28,6 +30,7 @@ mod machines;
 mod markdown;
 mod mcp;
 mod mcp_sign_in;
+mod model_servers;
 mod move_bar;
 mod new_agent;
 mod new_agent_sheets;
@@ -35,12 +38,14 @@ mod notes;
 mod parts;
 mod pickers;
 mod presence;
+mod profiles;
 mod projects;
 mod quotes;
 mod relocate;
 mod relocate_sheets;
 mod resume_session;
 mod rows;
+mod sign_in;
 mod slash_list;
 mod ssh_key;
 mod stopped;

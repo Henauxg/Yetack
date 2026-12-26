@@ -1,13 +1,7 @@
 //! The daemon in the app with an agent, on Windows as on Unix: the fake `claude` runs as it is,
 //! without the shell script `in_app.rs` wraps it in.
 
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::time::Duration;
 
