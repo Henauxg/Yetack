@@ -41,6 +41,7 @@ On `main` since the last handoff of 2026-12-22:
 | The pages of the profiles and the model servers | `0aaa1b13` |
 | The Letters field in "Add a profile", in both apps, and the width of the port field in "Add a server" | `54cc78da` |
 | The order of the profiles, and their copy to another machine | `d742b8bd` |
+| The app lock, and the Settings page | `05e5cca2` |
 
 ## What is left
 
@@ -49,14 +50,12 @@ Nothing here is agreed as the next step: ask the maintainer which one comes firs
 | | What | First |
 |---|---|---|
 | 1 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
-| 2 | An app lock | ask whether it is still wanted, and where in the order |
 
 1. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
    - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
    - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
    - Nobody measured what it costs. The app sends a keepalive to each server every 15 seconds, and each daemon a ping every 30: on mobile data that would keep waking the radio, so the interval has to grow first.
    - The maintainer said on 2026-12-25 that no notification while the phone is locked is fine for now.
-2. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
 To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
 
@@ -78,6 +77,7 @@ Do not ask these again.
 - **Profiles.** A list for each machine, then a page for each profile (layout A), with a line between its parts. A switch, "Use a custom model server", shows the menu of servers. The phone also adds, starts, stops and removes model servers.
 - **The order of the profiles** has a page of its own, where a handle drags each profile (layout A). Each app keeps its own order.
 - **The copy of the profiles** shows the machine they come from, and takes their letters too, in both apps.
+- **The app lock** is on from the first start, and off with the reason shown on a phone without a PIN. It locks after 1 minute away by default. The preview in the recent apps is blank while it is on. Turning it off asks for the fingerprint or the PIN. It covers only the screen: the SSH key asks for nothing. It is on a Settings page, opened by a gear on the agents list (layout A).
 - **CI's APK** is thrown away: that job only checks.
 
 ## To try on a real phone
@@ -85,6 +85,7 @@ Do not ask these again.
 The emulator and the demo stood in for all of this. On the maintainer's phone, once the work is done:
 
 - The first start: the app makes its SSH key, in the secure chip if the phone has one. The emulator has none.
+- The app lock: the fingerprint and the PIN, a return after a minute away, the preview in the recent apps, and turning it off. It was tried on the emulator with Android 14 only. Android 9 and 10 ask on another page, and up to Android 12 the lock also refuses screenshots.
 - Log in to a real server, send a message, send another during a turn, stop, resume.
 - Start an agent, move a conversation, and sign in to an MCP server, on a real server.
 - The banner: another agent asks while a chat, a file or a form is open. The swipe up, and Open.
@@ -109,11 +110,14 @@ An app signed with one computer's debug key does not update one signed with anot
 - **The demo on Android**: the app has no command line there. On a throwaway branch, make `main.rs` open a scene (`arguments.demo.or(Some(demo::Scene::Terminal))`), push it, and run the recipe above. Never merge it, and delete the branch.
 - **The SSH login without a real server**: a small `russh` server on your computer, which the emulator reaches at `10.0.2.2`. It accepts one public key and prints the fingerprint of each login. That is how the Keystore's key was checked across the jni update. The app's debug build lets `adb shell run-as io.github.henauxg.yetack` read and write its files, `servers.json` and `known_hosts` among them.
 - **The daemon's `bridge` exists only on Unix**, so a Windows computer cannot serve the app: use Linux or WSL.
+- **The app lock on the emulator**: `adb shell locksettings set-pin 1234` sets a PIN, and `adb shell am start -a android.settings.FINGERPRINT_ENROLL` opens the fingerprint setup. `adb emu finger touch 1`, then `adb emu finger remove`, is the finger. Removing the PIN also deletes the fingerprint.
 - **The recognizer** is missing on a computer's window, where the demo has a made-up one. The emulator's was not tried.
 
 ## Traps found on the way
 
 - This Dioxus fork writes a `bool` attribute as the text "true" or "false", except for names it knows: write `inert` as `x.then_some(true)`.
+- wry makes the web view after the activity's first `onStart` and `onResume`. An object made in `onWebViewCreate` misses both, so it reads the activity's `lifecycle` for its first state.
+- The page's animation frames wait while the app is behind, and run at the next return. What waits for one frame can then act on the wrong return.
 - A `key` on an element nested in an `rsx!` template is dropped. To mount an element afresh, put it in a `for` over a list of one.
 - `initial_value` sets only the default value: a field the user typed in keeps its text. The composer writes its field through `document::eval`.
 - A script started with `document::eval` may not run yet when a component first shows. What talks to one waits for its signal, as `DictationLanguages` does.
