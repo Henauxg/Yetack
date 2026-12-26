@@ -58,7 +58,15 @@ check-merge: fmt-check clippy check-python
 | `check-python` | Checks the formatting and the lint rules with `ruff`, and the types with `ty` for Linux, macOS and Windows |
 | `fmt-python` | Formats the code and sorts its imports |
 
-The first run installs the [pinned versions](../python/requirements.txt) of both tools in `.python-tools`, which git ignores. The project's code does not need this folder.
+Both recipes install the tools with [uv](https://docs.astral.sh/uv/). Install uv 0.9.17 or later on each computer and in CI. On Windows, run `winget install astral-sh.uv`. The first run creates the folder `.python-tools`, which git ignores, and installs the versions pinned in [uv.lock](../python/uv.lock) there. The project's code does not need this folder.
+
+The programs that uv installs do not start on NixOS. If the project has a Nix shell, let Nix install both tools there, and the shell does not need uv. Add this line to the `mkShell` of the project's `flake.nix`, where `pkgs` is its nixpkgs:
+
+```nix
+PYTHON_TOOLS = "${import ./docs/standards/python/tools.nix { inherit pkgs; }}/bin";
+```
+
+The recipes then use the tools in that folder. They have the versions pinned in `uv.lock`, and Nix checks their hashes. After an update of the standard, open the shell again to get the new versions.
 
 - **Select the code to check:** `python_code := "scripts tools"`. By default, the recipes check the whole project except the files copied from this repository.
 - **Tell ty where to find modules**, if the code adds their folder to `sys.path` at runtime: `ty_args := "--extra-search-path scripts/shared"`.

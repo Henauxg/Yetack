@@ -15,7 +15,7 @@ judgment call for review.
 
 Rust can usually represent an object graph without shared ownership. These
 pointers add runtime cost and complexity of their own, and programmers coming
-from other languages tend to reach for them too quickly.
+from other languages tend to use them too quickly.
 
 ### Prefer borrows to deep copies
 
@@ -97,18 +97,18 @@ type inference.
 ### Prefer an `enum` to a `bool` in APIs
 
 Use an `enum` parameter instead of a `bool` when the parameter's purpose is not
-obvious. Clippy refuses two `bool` parameters: at the call, `true, false` does
-not say which is which. Where a `bool` stays, consider a short inline comment at
-the call site naming it.
+obvious. Clippy rejects two `bool` parameters, because `true, false` at the call
+site does not say which is which. If you keep a `bool`, consider naming it in a
+short inline comment at the call site.
 
 ## Errors
 
 ### Do not panic
 
-Report a failure to the caller, never by a panic:
+Never report a failure with a panic. Return it to the caller:
 
-- an `Option` for a simple failure whose cause is obvious and about which the
-  caller needs nothing more: a missing value, a mismatch;
+- an `Option` for a simple failure, such as a missing value or a mismatch, if its
+  cause is obvious and the caller needs no other information;
 - a `Result` for a failure the caller needs context to handle, such as an I/O
   or network error that correct code cannot rule out ahead of time, or bad data
   read from outside (a file, user input, the network).
@@ -121,10 +121,10 @@ fn checked_add(a: u32, b: u32) -> Option<u32> { ... }
 fn open_file(path: &Path) -> Result<File, io::Error> { ... }
 ```
 
-A panic is allowed only where no other way exists, decided case by case in
-review, with a comment saying why. The typical case is an application that
-cannot start because an invariant is badly broken, and even there an error
-shown to the user is better than a panic.
+A panic is allowed only if there is no other way. This is decided case by case in
+review, and a comment must say why. The typical case is an application that
+cannot start because an invariant is badly broken. Even then, an error shown to
+the user is better than a panic.
 
 Tests may panic: an assertion is how a test fails.
 
@@ -152,23 +152,27 @@ the domain. Give the value a type.
 fn place(pos: (i32, i32), count: i32) {}
 
 // Good
-struct Pos { x: i32, y: i32 }
+struct Pos {
+    x: i32,
+    y: i32,
+}
 struct Count(u16);
 fn place(pos: Pos, count: Count) {}
 ```
 
 A struct with named fields is the default. A tuple struct with one field (a
-newtype) is fine for a single wrapped value. A tuple with several fields is not
-a type: `.0` and `.1` quickly become confusing. A short-lived tuple in a very
-local context, where nothing can be mixed up, is fine.
+newtype) is fine for a single wrapped value. Do not use a tuple with several
+fields as a type, because `.0` and `.1` quickly become confusing. A short-lived
+tuple in a very local context, where nothing can be mixed up, is fine.
 
 Use a newtype rather than a type alias when:
 
 - the type has a notably different meaning from the one it wraps;
 - the type warrants an API of its own;
-- the underlying type may change later, especially when not every use is ours;
-- the values are easy to mix up. A date type may keep `Day`, `Month` and
-  `Year` apart in its own calculations.
+- the underlying type may change later, especially when some of the code that
+  uses it is not ours;
+- the values are easy to mix up. For example, a date type may use separate `Day`,
+  `Month` and `Year` types in its own calculations.
 
 Do not invent wrappers for values that already have a strong type from the
 language or a library, or for local counters, lengths and byte sizes that are
@@ -176,9 +180,9 @@ not domain values.
 
 ### Make invalid states unrepresentable
 
-Choose types so that a value breaking a rule cannot be built. An enum whose
-variants carry only the data that applies to each replaces flags and optional
-fields whose combinations every user must check.
+Choose types so that a value breaking a rule cannot be built. Do not use
+flags and optional fields if every user must check their combinations. Use an
+enum in which each variant has only the data that applies to it.
 
 ```rust
 // Bad: `session` can be set while `connected` is false.
@@ -194,17 +198,19 @@ enum Connection {
 }
 ```
 
-A collection whose items must be unique or sorted takes a type that keeps
-them so. Where speed does not matter, use a `BTreeMap` keyed by what must be
-unique. Where it does, write a type that keeps the guarantee over faster
-storage, such as a sorted `Vec`.
+If the items of a collection must be unique or sorted, use a type that guarantees
+it. If speed does not matter, use a `BTreeMap` keyed by what must be unique. If
+speed matters, write a type that gives the same guarantee with faster storage,
+such as a sorted `Vec`.
 
-A rule no type can hold, such as one that ties a value to another one held
-elsewhere, is checked once, where the value is built or read.
+Some rules cannot be expressed by a type, such as one that links a value to
+another value stored elsewhere. Check such a rule once, where the value is built
+or read.
 
 ### Match a primitive's signedness and width to its value
 
-The primitive inside a type matches the value, not a default `i32` or `i64`.
+Choose the primitive inside a type to match the value. Do not use `i32` or `i64`
+by default.
 
 - Unsigned when the value cannot be negative: counts, sizes, extents, row IDs.
   Signed only when a negative value is a real, meaningful state.
@@ -235,9 +241,10 @@ impl ItemId {
 }
 ```
 
-Convert at the storage boundary only. With an SQL `INTEGER` column (signed),
-the Rust API stays unsigned: `u32::try_from(row.id)` into `ItemId::new` when
-reading, and `id.get().into()` as an `i64` when binding. Reject a negative or
+Convert only where the code reads from the storage or writes to it. An SQL
+`INTEGER` column is signed, but the Rust API stays unsigned. When reading,
+convert `row.id` with `u32::try_from`, and pass the `u32` to `ItemId::new`. When
+binding, convert the ID to an `i64` with `id.get().into()`. Reject a negative or
 overflowing ID. Never truncate one. The queries themselves are checked as the
 code compiles
 ([implementation.md](implementation.md#check-queries-as-the-code-compiles)).
@@ -251,10 +258,11 @@ kind or mode name, a file name, a flag), separators, sigils, operators, and
 error codes. A typo in a repeated string still compiles, and a rename has to
 find every copy.
 
-A set of words that the code matches against or lists is an enum. Code
-matches the enum, never the text, so a new word does not compile until every
-`match` handles it. Derive the text, the parsing and the list of variants with
-[strum](https://docs.rs/strum) rather than writing them by hand:
+If the code matches against a set of words or lists them, declare them as an
+enum. Match the enum, never the text, so that after you add a word, the code does
+not compile until every `match` handles it. Derive the text, the parsing and the
+list of variants with [strum](https://docs.rs/strum) rather than writing them by
+hand:
 
 ```rust
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -287,7 +295,7 @@ Any other reusable string, such as a file name or a separator, is a
 constant: `const MANIFEST: &str = "manifest.json";`.
 
 When the text comes from the variant names, renaming a variant changes the
-format. Pin the words in a test, so that the rename fails it:
+format. Pin the words in a test, so that the test fails after a rename:
 
 ```rust
 #[test]
@@ -303,21 +311,26 @@ takes them from the struct's field names, so renaming a field changes the
 format without any error. Pin them in a test that reads, or writes and
 compares, a hand-written example of the format.
 
-A message that names one of these words writes it through the enum or the
-constant, so that a rename updates the message too:
+If a message contains one of these words, write it with the enum or the constant,
+so that a rename updates the message too:
 
 ```rust
 // Bad
-"`enum` needs `of` or `values`".to_owned()
+"`list` needs `of` or `values`".to_owned()
 
 // Good
-format!("`{}` needs `{}` or `{}`", KindName::Enum, Key::Of, Key::Values)
+format!(
+    "`{}` needs `{}` or `{}`",
+    KindName::List,
+    Key::Of,
+    Key::Values
+)
 ```
 
 This does not apply to the prose of a message, to a string used in one place
 only, or to test input: a test's input, a fixture, a program that stands in
-for another one in tests, and demo sample data. They are written as the user
-or the other program would write them.
+for another one in tests, and demo sample data. Write test input as the user or
+the other program would write it.
 
 Class names and other values written in user interface markup may repeat, as
 they do in the stylesheet that defines them. A class name the code computes or
@@ -565,8 +578,8 @@ shorthand to make code shorter.
 
 An enum that is part of a library's public API is marked
 `#[non_exhaustive]`, so a new variant does not break its callers.
-Between crates of this repository it is not needed: one change fixes every
-`match` (Clippy lint [`exhaustive_enums`](https://rust-lang.github.io/rust-clippy/master/index.html#exhaustive_enums)).
+Between crates of this repository it is not needed, because one change fixes
+every `match` (Clippy lint [`exhaustive_enums`](https://rust-lang.github.io/rust-clippy/master/index.html#exhaustive_enums)).
 
 Exceptions, where the enum will not change:
 

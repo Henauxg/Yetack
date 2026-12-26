@@ -1,0 +1,13 @@
+# ruff and ty, which check the Python code. `uv.lock` pins their versions and hashes.
+[project]
+name = "python-tools"
+version = "0"
+requires-python = ">=3.11"
+dependencies = ["ruff", "ty"]
+
+[tool.uv]
+package = false
+# The first version that reads an age in `exclude-newer`.
+required-version = ">=0.9.17"
+# A bad release is often found within days.
+exclude-newer = "7 days"

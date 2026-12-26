@@ -51,5 +51,5 @@ A separate desktop hides only the windows of the programs that the command start
 - **A shared server ends with the command that started it.** Start `adb` or `sccache` before the hidden command if other sessions use it.
 - **Nobody sees a dialog that waits for an answer.** Set a time limit in the tests.
 - **`npm`, `npx` and other `.cmd` or `.bat` programs run in `cmd.exe`**, which changes some characters, such as `&`, `|` and `%`. The script fails if an argument contains one of them. Run `node <script>` instead.
-- **Programs on the user's desktop do not find the hidden windows.** Take screenshots in the hidden command or in the app itself, for example through the DevTools protocol.
+- **Programs on the user's desktop do not find the hidden windows.** Take screenshots in the hidden command or in the app itself, for example through the DevTools protocol. WebView2 keeps drawing hidden windows, so these screenshots are not blank.
 - **Simulated keyboard and mouse input may not arrive**, for example from `SendInput`. Send the input to the app itself, for example through the DevTools protocol.

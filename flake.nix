@@ -136,9 +136,11 @@
           default = pkgs.mkShell {
             # shaderc's glslc and the Vulkan headers build dictation's GPU module, for `just run-gpu`.
             # Deno lints, checks and formats the page scripts: CI installs the same version.
-            # Python runs `just check-python` and `just update-standard`.
+            # Python runs `just update-standard`.
             nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake pkgs.shaderc pkgs.deno pkgs.python3 ];
             buildInputs = desktopLibraries pkgs ++ [ pkgs.vulkan-headers pkgs.vulkan-loader pkgs.spirv-headers ];
+            # The ruff and ty of `just check-python`: those that uv installs do not start on NixOS.
+            PYTHON_TOOLS = "${import ./docs/standards/python/tools.nix { inherit pkgs; }}/bin";
             # Settings another project's environment may export would send builds to its
             # target folder or replace this repository's clippy config. The app links the speech
             # library in the target folder, and finds it there through its run path: the compiler

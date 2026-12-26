@@ -45,10 +45,11 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      # Each version of the action holds the SHA-256 of the just it downloads, and checks it.
+      # Each version of the action holds the SHA-256 of the just and the uv it downloads, and checks them.
+      # uv installs ruff and ty for `just check-python`.
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
-          tool: just@1.55.1
+          tool: just@1.55.1,uv@0.13.15
           fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: just clippy

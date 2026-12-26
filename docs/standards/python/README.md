@@ -98,4 +98,4 @@ Declare `bool` parameters as keyword-only, after `*`, so that calls are readable
 
 A script uses only the standard library, so that it runs without installing anything. Its tests use `unittest`. An application may use packages, including `pytest`, if their versions are pinned.
 
-`ruff` and `ty` are development tools. [requirements.txt](requirements.txt) pins their versions, and `just check-python` installs them.
+`ruff` and `ty` are development tools. [uv.lock](uv.lock) pins their versions and hashes, and `just check-python` installs them with uv. A project's Nix shell can get the same versions from [tools.nix](tools.nix), as [the page on the recipes](../just/README.md#python-code) says.

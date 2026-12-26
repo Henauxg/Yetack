@@ -10,15 +10,21 @@ python_code := "."
 ty_args := ""
 
 python_standard := source_directory() / "../python"
-python_tools := if os() == "windows" { ".python-tools/Scripts" } else { ".python-tools/bin" }
+
+# The folder of ruff and ty. A Nix shell names its own in `PYTHON_TOOLS`.
+nix_python_tools := env("PYTHON_TOOLS", "")
+python_tools := if nix_python_tools != "" { nix_python_tools } else if os() == "windows" { python_env / "Scripts" } else { python_env / "bin" }
+
+# Windows cannot replace an environment that WSL made in the same checkout, so each system has its own.
+python_env := ".python-tools" / os()
 
 ruff_settings := python_standard / "ruff.toml"
 ty_settings := python_standard / "ty.toml"
 
-# Installs the pinned versions of ruff and ty for this checkout.
+# Installs the pinned versions of ruff and ty for this checkout, unless a Nix shell has them.
 [private]
-python-tools:
-    @{{ python }} -B '{{ python_standard / "tools.py" }}'
+python-tools $UV_PROJECT_ENVIRONMENT=(justfile_directory() / python_env):
+    @{{ if nix_python_tools == "" { "uv sync -q --frozen --project '" + python_standard + "'" } else { "" } }}
 
 # ty takes the code for one system at a time.
 

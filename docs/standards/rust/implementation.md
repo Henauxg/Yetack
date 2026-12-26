@@ -8,11 +8,14 @@
 find a panic ([api_design.md](api_design.md#do-not-panic)). The settings in
 [clippy.toml](clippy.toml) ban functions that the rules below name.
 
-Where a lint is wrong, or review allows the code, an `expect` attribute gives
-the reason. The compiler says when it is no longer needed:
+If a lint is wrong, or if review allows the code, add an `expect` attribute with
+the reason. The compiler tells you when the attribute is no longer needed:
 
 ```rust
-#[expect(clippy::expect_used, reason = "the rules table ships with the binary and is checked at startup")]
+#[expect(
+    clippy::expect_used,
+    reason = "the rules table ships with the binary and is checked at startup"
+)]
 fn rules_table() -> RulesTable {
     RulesTable::parse(RULES).expect("the shipped rules table parses")
 }
@@ -32,10 +35,11 @@ file, such as `tests/orders.rs`. It also covers the modules of that file:
 #![cfg(test)]
 ```
 
-An index (`v[i]`) and the subtraction of a `Duration` can panic too. Iterate,
-or use `.get(i)`, `saturating_sub`, or `checked_sub` for an `Instant`. Where the
-code around plainly rules the panic out, an `expect` that says how is fine.
-Clippy misses `-=`.
+An index (`v[i]`) and the subtraction of a `Duration` can panic too. Instead of
+an index, iterate or use `.get(i)`. Instead of the subtraction, use
+`saturating_sub`, or `checked_sub` for an `Instant`. If the surrounding code
+clearly makes the panic impossible, an `expect` attribute that says how is fine.
+Clippy does not report `-=` on a `Duration`.
 
 ### Prefer pattern matching to check-then-unwrap
 
@@ -91,7 +95,10 @@ debug_assert!(
 assert!(refund > 0, "a refund must be positive, got {refund:?}");
 
 // Flags a misuse of the API.
-debug_assert!(self.stream.is_some(), "call connect() before executing queries");
+debug_assert!(
+    self.stream.is_some(),
+    "call connect() before executing queries"
+);
 
 // Bad: the message only repeats the condition.
 assert!(values.is_sorted(), "values should always be sorted");
@@ -103,8 +110,8 @@ Do not call `panic::catch_unwind`. It works only with `panic = "unwind"`, and
 code that relies on it to recover hides the bug that panicked.
 
 It is allowed as one more protection at a critical entry point, in code that
-already does most of what it can to avoid panics. The `expect` says how it does.
-Nothing may rely on it.
+already does most of what it can to avoid panics. The `expect` attribute says how
+that code avoids them. Nothing may rely on `catch_unwind`.
 
 ## Writing code
 
@@ -113,7 +120,7 @@ Nothing may rely on it.
 Write enough explicit types that someone who knows the codebase can tell what
 the inferred types are. Prefer a type on the variable to a turbofish. When the
 compiler forces a turbofish, `_` inside it is fine. In a `let ... else`, a
-turbofish is fine too: a type there would have to annotate the pattern.
+turbofish is fine too, because a type there would have to annotate the pattern.
 
 Add a type in particular:
 
@@ -244,8 +251,8 @@ Use `format!()` or `write!()`:
 - to join more than two strings: `format!("{a}{b}{c}")`, not `a + b + c`;
 - to substitute values into a literal string, instead of `str::replace`.
 
-They allocate less than `+`, and standard format strings beat a templating
-syntax of our own.
+They allocate less than `+`, and standard format strings are better than a
+templating syntax of our own.
 
 ### Do not run code before `main()`
 
@@ -256,35 +263,36 @@ Do not make code run before `main()`, for example with the
 
 ### Never read through a poisoned mutex
 
-Never reach inside a poisoned mutex to get at its content, however tempting
-the case.
+Never access the content of a poisoned mutex, however tempting the case.
 
 Exception: code whose work must still run after a panic, such as starting
-and stopping a child process, may read through the poison when two things hold:
+and stopping a child process, may read the content if both of these conditions
+are true:
 
-- the content stays valid whatever a panicking holder left, such as an enum
-  whose every value is a state the code handles;
-- the path must run all the same, because skipping it costs more than the
-  panic did, such as processes left running after the program ends.
+- the content is valid whatever state the code that panicked left it in. An
+  example is an enum, if the code handles each of its values;
+- the code must still run, because skipping it has worse consequences than the
+  panic, such as processes left running after the program ends.
 
-The `expect` at each such read says why both hold there.
+The `expect` attribute at each such read says why both conditions are true
+there.
 
 ## Databases
 
 ### Check queries as the code compiles
 
-A query reaches the database through a library that checks it as the code
-compiles: its SQL against the database's schema, and the types of its
-parameters and of the rows it returns. sqlx's `query!`, `query_as!`,
-`query_scalar!` and `query_file!` macros check it against a database, or against
-the query data that `cargo sqlx prepare` saves. Diesel's query builder checks it
-through Rust's types.
+Send each query to the database through a library that checks it as the code
+compiles. The library must check the SQL against the database's schema, and the
+types of the parameters and of the rows that the query returns. sqlx's `query!`,
+`query_as!`, `query_scalar!` and `query_file!` macros check it against a
+database, or against the query data that `cargo sqlx prepare` saves. Diesel's
+query builder checks it through Rust's types.
 
-Clippy bans sqlx's `query`, `query_as`, `query_scalar` and `QueryBuilder`: SQL
-that must be built as the program runs needs an `expect`. It misses
-`QueryBuilder::default`, the `_unchecked!` macros, and a text given straight to
-a connection or a pool. It also leaves `raw_sql` alone, which is only for a
-statement that the macros cannot take.
+Clippy bans sqlx's `query`, `query_as`, `query_scalar` and `QueryBuilder`. If SQL
+must be built as the program runs, add an `expect` attribute. Clippy does not
+report `QueryBuilder::default`, the `_unchecked!` macros, or a text passed
+directly to a connection or a pool. It does not report `raw_sql` either. Use
+`raw_sql` only for a statement that the macros do not support.
 
 ```rust
 // Good: a misspelled column, or an `id` of the wrong type, stops the build.
@@ -299,9 +307,9 @@ let user = sqlx::query_as::<_, User>("SELECT id, name FROM users WHERE id = $1")
     .await?;
 ```
 
-A query is code in a language the Rust compiler does not read. Checked as the
-code compiles, a typo or a change to the schema stops the build, rather than a
-request in production.
+A query is code in a language the Rust compiler does not read. If a library
+checks it as the code compiles, a typo or a change to the schema makes the build
+fail, instead of a request in production.
 
 ## Macros
 
@@ -323,10 +331,10 @@ When choosing a macro or generated code, weigh its costs:
 - refactorings across the codebase become harder and more expensive.
 
 A `macro_rules!` macro works on the syntax tree, so it is less fragile than
-textual code generation, which makes it the choice for simple generation.
+textual code generation. Use it for simple generation.
 
-A procedural macro that checks what the compiler cannot is worth these costs,
-such as sqlx's query macros, which check SQL against the database's schema
+A procedural macro is worth these costs if it checks what the compiler cannot.
+For example, sqlx's query macros check SQL against the database's schema
 ([Check queries as the code compiles](#check-queries-as-the-code-compiles)).
 
 ## Unsafe code
@@ -362,8 +370,8 @@ the file they test, with `use super::*`. Integration tests sit in the crate's
 ### Write deterministic tests
 
 A test gives the same result on every run: on a fast machine or a loaded one,
-alone or beside other tests. Avoid what makes it depend on timing or on its
-neighbours:
+alone or beside other tests. Avoid what makes it depend on timing or on other
+tests:
 
 - Sleeping, then asserting. Wait for the event itself, under a deadline long
   enough for a loaded machine. Only a failing test waits that long.
@@ -371,7 +379,7 @@ neighbours:
   on exits, fail at once with its output.
 - Asserting that nothing happens within a short delay. Show it with a signal
   or a paused clock.
-- Blocking with no time limit, as `recv` does where `recv_timeout` would not.
+- Blocking with no time limit. For example, use `recv_timeout` instead of `recv`.
 - Real time. Pause or inject the clock, as `#[tokio::test(start_paused = true)]`
   does.
 - Unseeded randomness, and the order of a hash map or a folder listing.
@@ -390,7 +398,7 @@ still builds on stable: nightly is a tool here, as it is for rustfmt.
 
 `just clippy` does not reach a crate outside the workspace. A project with fuzz
 targets lints them with a recipe of its own, which passes `{{ clippy_lints }}`
-to a `cargo clippy` run in their folder. Clippy does not take a fuzz target for
+to a `cargo clippy` run in their folder. Clippy does not treat a fuzz target as
 a test, so each one allows the panic lints at its top:
 
 ```rust

@@ -21,21 +21,20 @@ rule is replaced, and our own rules are added (strong types in
 
 Most rules come from one or more of these goals.
 
-- **Readability and maintainability come before ease of writing.** Code lives
+- **Readability and maintainability come before ease of writing.** Code is used
   for a long time, so a little more effort when writing is worth it when it
   makes the code easier to read later.
 - **Rules favor automation.** Formatters, linters and refactoring tools work
-  better on consistent code. A refactoring that a tool applies across the whole
-  codebase needs code the tool can handle easily, so some rules choose patterns
-  that refactor well.
+  better on consistent code. Some rules choose patterns that a tool can easily
+  refactor across the whole codebase.
 - **Rules stay consistent with the wider Rust ecosystem where possible.** The
   ecosystem is already fairly consistent. Following it means fewer surprises and
   less to learn.
-- **Every rule pulls its weight.** Every author and reviewer has to keep these
-  rules in mind, so a rule is included only when it has a clear benefit.
+- **Every rule must be worth its cost.** Every author and reviewer has to keep
+  these rules in mind, so a rule is included only when it has a clear benefit.
 - **Rules settle minor disagreements.** Reasonable people disagree on many small
-  style questions. A rule saves rehashing them in every review. Rules that have
-  no other benefit are kept to a minimum.
+  style questions. With a rule, people do not have to discuss them again in
+  every review. Rules that have no other benefit are kept to a minimum.
 
 ## Built on the public Rust rules
 
@@ -46,8 +45,8 @@ otherwise:
   of which rustfmt applies automatically ([organization.md](organization.md#formatting));
 - the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/).
 
-A conflict is a case where this standard asks for a pattern those rules
-discourage, or one that goes against the pattern they mainly encourage.
+This standard says otherwise when it asks for a pattern that those rules
+discourage, or for one that goes against the pattern they mainly encourage.
 
 ## Library code and application code
 
@@ -56,8 +55,8 @@ Rules about API design apply differently to two kinds of code.
 - **Library code** has callers outside this repository: users of a published
   crate, or other projects. Its callers cannot be fixed in the same change as
   the library, so for library code the API design rules are binding.
-- **Application code** is everything else, however many crates of this
-  repository use it: one change can update it and all its callers. For
+- **Application code** is everything else, even if many crates of this
+  repository use it, because one change can update it and all its callers. For
   application code, the API design rules are a strong recommendation.
   Application code should favor simplicity and directness over broad reuse:
   avoid generalizing early, and build what the immediate need requires.

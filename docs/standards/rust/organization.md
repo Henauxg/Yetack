@@ -28,9 +28,9 @@ whether submodules would help organize them.
 
 ### Name a module with submodules `foo.rs`, beside `foo/`
 
-A module `foo` that has submodules lives in `foo.rs`, and its submodules in the
-directory `foo/`. Do not use `foo/mod.rs`. The lint `clippy::mod_module_files`
-enforces this.
+If a module `foo` has submodules, put it in `foo.rs`, and put its submodules in
+the directory `foo/`. Do not use `foo/mod.rs`. The lint
+`clippy::mod_module_files` enforces this.
 
 ```
 src/
@@ -55,14 +55,17 @@ This shows a file's purpose at a glance.
 
 ### Put code in another language in a file of its own
 
-Code in another language that Rust code passes on, such as a web view's
-JavaScript, a SQL query, a shell script or a shader, goes in a file of that
-language once it is longer than five lines. The file sits beside the Rust file
-that loads it and is named after it, with a suffix when that file loads
-several. Rust takes it with `include_str!`, or, if possible, with a macro that
-checks it as it reads it, such as sqlx's `query_file!` for a query, whose path
-starts at the crate's root
-([implementation.md](implementation.md#check-queries-as-the-code-compiles)).
+Rust code sometimes passes on code in another language, such as a web view's
+JavaScript, a SQL query, a shell script or a shader. If that code is longer than
+five lines, put it in a file of its language. Put the file beside the Rust file
+that loads it, and name it after the Rust file. Add a suffix if the Rust file
+loads several.
+
+Load the file with `include_str!` or, if possible, with a macro that checks the
+code as it reads it. For a query, sqlx's `query_file!` does this
+([implementation.md](implementation.md#check-queries-as-the-code-compiles)). The
+path given to `query_file!` starts at the crate's root.
+
 A shorter piece, such as one expression, may stay a string literal.
 
 ```
@@ -85,8 +88,8 @@ reads as data.
 ### Do not implement APIs in non-leaf modules
 
 A non-leaf module contains only module declarations (not definitions) and
-re-exports. With the layout above, `foo.rs` holds the `mod` lines and the
-`pub use` lines, and the code lives in `foo/`.
+re-exports. With the layout above, `foo.rs` contains the `mod` lines and the
+`pub use` lines, and the code is in `foo/`.
 
 A small amount of code that ties the submodules together is fine. The goal is
 that these modules hold little code.
@@ -102,10 +105,11 @@ reading code without editor navigation, and harder for tools to refactor.
 
 Clippy allows these:
 
-- `use super::*` in a test module. Another inline module names what it takes;
-- `use MyEnum::*`, which is only for the methods of that enum, and functions
+- `use super::*` in a test module. In any other inline module, import each item
+  by name;
+- `use MyEnum::*`. Use it only in the methods of that enum, and in functions
   mainly about it;
-- `pub use submodule::*`, which is only for a non-leaf module;
+- `pub use submodule::*`. Use it only in a non-leaf module;
 - a third-party crate's prelude, such as `use bevy::prelude::*`. Do not define
   preludes of our own.
 
@@ -115,11 +119,6 @@ A `use` statement has no `::` inside its braces. rustfmt applies this with
 `imports_granularity = "Module"` (see [Formatting](#formatting)).
 
 ```rust
-// Good
-use foo::Foo;
-use foo::bar::Bar;
-use foo::bar::Baz;
-
 // Good
 use foo::Foo;
 use foo::bar::{Bar, Baz};
@@ -151,12 +150,12 @@ and call `module::function()`.
 // Good
 use std::mem;
 
-let x = mem::transmute(y);
+let old = mem::replace(&mut x, y);
 
 // Bad
-use std::mem::transmute;
+use std::mem::replace;
 
-let x = transmute(y);
+let old = replace(&mut x, y);
 ```
 
 Exceptions:
@@ -167,7 +166,7 @@ Exceptions:
 
 Many Rust codebases assume an unqualified lowercase name is local, so `foo()`
 is read as coming from the same module. The rule mainly settles review
-disagreements, and gives a small edge when reading code without editor
+disagreements, and makes code slightly easier to read without editor
 navigation.
 
 ### Import type names and use them unqualified
@@ -200,8 +199,8 @@ cargo +nightly fmt
 ```
 
 The settings are in [`rustfmt.toml`](rustfmt.toml), in this folder. A
-crate that follows the standard uses them, by a copy at the workspace root or
-with `--config-path`:
+crate that follows the standard uses them, either from a copy at the workspace
+root or with `--config-path`:
 
 ```toml
 max_width = 100
@@ -219,9 +218,9 @@ imports_granularity = "Module"
 rustfmt does not cover one more rule: write an invisible character in a
 literal as an escape. A zero-width joiner is `\u{200D}`.
 
-rustfmt never splits a string literal, so a long one runs past the width.
-Leave it whole: a message kept in one piece is found by searching the code
-for the text a user saw. Do not split it with `\` or `concat!`.
+rustfmt never splits a string literal, so a long one can exceed the maximum
+width. Leave it whole, so that a search of the code for the text that a user saw
+finds it. Do not split it with `\` or `concat!`.
 
 ### Opt out of formatting only for alignment or generated code
 

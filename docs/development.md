@@ -20,7 +20,7 @@ With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the 
 The recipes run cargo with quiet flags, so the output stays short. [standards/just/](./standards/just/README.md) holds those that all projects share, and the rules for the others.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one. The recipes give clippy the rest of the standard's lints, so run `just clippy` or `just clippy-fast` rather than a plain `cargo clippy`.
-The Python scripts in `experiments/voice-bench/scripts/` follow [the Python standard](./standards/python/README.md). `just check-python` checks them, on the computer and in CI, and needs Python 3.11 or later. Its first run in a checkout downloads ruff and ty into `.python-tools`, which git ignores. Outside the dev shell, `just check`, `just check-fast`, `just check-merge` and `just fmt` need Python too.
+The Python scripts in `experiments/voice-bench/scripts/` follow [the Python standard](./standards/python/README.md). `just check-python` checks them with ruff and ty, on the computer and in CI. The dev shell has both tools. Outside it, `just check-python`, `just check`, `just check-fast`, `just check-merge` and `just fmt` need [uv](https://docs.astral.sh/uv/) 0.9.17 or later (`winget install astral-sh.uv` on Windows). uv installs ruff and ty in `.python-tools`, which git ignores, on the first run in a checkout.
 
 The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them and the style sheets, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `crates/cockpit_app/page_scripts/page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
 
@@ -93,7 +93,7 @@ On the first of each month, Dependabot opens pull requests that update the actio
 
 `flake.lock` also decides the version of Deno. When `deno --version` changes in the dev shell, put the new version in `ci.yml` in the same pull request.
 
-`ci.yml` also names the version of just that it installs. Dependabot updates the action that installs it, but not that version: change it by hand, in the three jobs that install it.
+`ci.yml` also names the versions of just and uv that it installs. Dependabot updates the action that installs them, but not those versions: change them by hand, to versions that the pinned action has the hashes of. Three jobs install just, and the Linux job installs uv.
 
 Dependabot leaves Dioxus alone, since it comes from a fork whose hash `flake.nix` also names. CI takes the latest stable Rust by itself.
 
