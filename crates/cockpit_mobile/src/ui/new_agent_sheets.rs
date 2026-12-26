@@ -2,6 +2,7 @@
 //! the project, the model with its effort, and the mode.
 
 use cockpit_app::format;
+use cockpit_app::machine::MachineId;
 use cockpit_app::state::folder_field::FieldOwner;
 use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::new_agent_form::{AUTOMATIC, FormProjects};
@@ -10,9 +11,12 @@ use cockpit_app::state::{FormMenu, NewAgentForm, actions, claude_defaults, machi
 use cockpit_protocol::Effort;
 use dioxus::prelude::*;
 
+use super::agent_menu::MenuRow;
 use super::composer;
+use super::icons::IconKind;
 use super::pickers::{ChoiceRow, Mark};
 use super::presence::use_last;
+use super::profiles::profile_mark;
 use crate::phone::{Clock, Phone};
 
 pub fn title(menu: FormMenu) -> &'static str {
@@ -89,22 +93,33 @@ fn ProfileRows(form: NewAgentForm) -> Element {
             for choice in choices {
                 ProfileRow {
                     key: "{choice.label.id.get()}",
+                    machine: form.machine,
                     chosen: choice.label.id == picked,
                     choice,
                 }
             }
         }
+        div { class: "sheet-divider" }
+        MenuRow {
+            icon: IconKind::Pencil,
+            label: "Manage profiles",
+            onclick: move |()| phone.update(|state, own| {
+                own.close_form_menu(state);
+                own.open_profiles(state, form.machine);
+            }),
+        }
     }
 }
 
 #[component]
-fn ProfileRow(choice: ProfileChoice, chosen: bool) -> Element {
+fn ProfileRow(machine: MachineId, choice: ProfileChoice, chosen: bool) -> Element {
     let phone: Phone = use_context();
     let ProfileChoice {
         label,
         program,
         detail,
     } = choice;
+    let mark = profile_mark(&phone.state.read(), machine, label.id);
     rsx! {
         ChoiceRow {
             name: label.name,
@@ -113,7 +128,7 @@ fn ProfileRow(choice: ProfileChoice, chosen: bool) -> Element {
                     span { class: if part.warns { "warns" }, "{part.text}" }
                 }
             },
-            mark: Mark::Profile(label.color),
+            mark,
             chosen,
             onclick: move |()| phone.update_form(|own, state, drafts| {
                 profiles::pick_new_agent_profile(state, drafts, label.id);

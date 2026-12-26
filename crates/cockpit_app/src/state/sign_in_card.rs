@@ -41,7 +41,7 @@ pub struct TextPart {
     pub emphasis: Emphasis,
 }
 
-fn part(text: impl Into<String>, emphasis: Emphasis) -> TextPart {
+pub(super) fn part(text: impl Into<String>, emphasis: Emphasis) -> TextPart {
     TextPart {
         text: text.into(),
         emphasis,

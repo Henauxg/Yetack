@@ -15,24 +15,25 @@ use cockpit_app::state::resume::{self, FolderState, Refusal};
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::{
     AgentEntry, Alert, AlertKind, AppState, Block, ConnectionState, Drafts, FormMenu, MachineState,
-    NewAgentTab, RelocateAction, actions, relocate,
+    NewAgentTab, RelocateAction, actions, apply_response, code_sign_in, model_servers, relocate,
 };
 use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
 use cockpit_client::{SignError, SignFuture, SshSigner};
 use cockpit_protocol::{
-    AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval, ClaudeRoute, Cores,
-    CostUsd, CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, ItemId,
-    LoadHistory, LoginKind, MachineLoad, Mark, ModelServerLogin, PROTOCOL_VERSION, PendingId,
-    PermissionMode, Position, Profile, ProfileId, ProfileSpend, ProfileState, ReleaseVersion,
-    Repository, ResourceUse, ServerLoad, SessionId, SessionUse, SignIn, SignInWait, TaskProgress,
-    TerminalId, Timestamp, TranscriptItem,
+    AgentId, AgentStatus, AgentSummary, AllowOnce, AnswerState, Approval, Cores, CostUsd,
+    CredentialSource, EditTexts, EffortSource, FileEdit, HarnessKind, ItemBody, ItemId,
+    LoadHistory, MachineLoad, Mark, ModelFailure, ModelServerId, ModelServerLogin,
+    ModelServerState, PROTOCOL_VERSION, PendingId, PermissionMode, Position, Profile, ProfileId,
+    ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionId, SessionUse, SignInWait,
+    TaskProgress, TerminalId, Timestamp, TranscriptItem,
 };
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::add_server_form::FormError;
 use crate::agents_view::FilterChoice;
+use crate::demo_profiles::{self, ACP_PROFILE, CODEX_PROFILE, CONSOLE_PROFILE, WORK_PROFILE};
 use crate::dictation::{Ask, Dictation, Field, REFUSED};
 use crate::key::{KeyPlace, PhoneKey};
 use crate::needs_user::NeedsUser;
@@ -47,14 +48,6 @@ const HERON: MachineId = MachineId::new(4);
 
 const HOUR: u64 = 60 * 60;
 const DAY: u64 = 24 * HOUR;
-/// The profile signed in to an Anthropic Console login.
-const CONSOLE_PROFILE: u32 = 2;
-
-/// The profile signed in to ChatGPT, whose agents run in Codex.
-const CODEX_PROFILE: u32 = 3;
-
-/// The profile whose agents run in opencode.
-const ACP_PROFILE: u32 = 4;
 
 /// After every item of the first agent's sample.
 const EDIT_APPROVAL_ITEM: u32 = 500;
@@ -96,6 +89,20 @@ pub enum Scene {
     TemporaryProject,
     ProjectRule,
     DeleteProject,
+    Profiles,
+    ProfilesMachine,
+    Profile,
+    ProfileSignIn,
+    ProfileBilling,
+    ProfileCode,
+    ProfileServer,
+    PickServer,
+    ModelServer,
+    ModelServerFailed,
+    AddProfile,
+    ProfileProgram,
+    AddModelServer,
+    RemoveProfile,
     Blocks,
     McpServers,
     McpServer,
@@ -371,6 +378,20 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
                 Picker::DeleteProject(id)
             });
         }
+        Scene::Profiles
+        | Scene::ProfilesMachine
+        | Scene::Profile
+        | Scene::ProfileSignIn
+        | Scene::ProfileBilling
+        | Scene::ProfileCode
+        | Scene::ProfileServer
+        | Scene::PickServer
+        | Scene::ModelServer
+        | Scene::ModelServerFailed
+        | Scene::AddProfile
+        | Scene::ProfileProgram
+        | Scene::AddModelServer
+        | Scene::RemoveProfile => open_profiles(&mut state, &mut phone, scene),
         Scene::Blocks => {
             let agent = open_first(&mut state, &mut phone);
             phone.open_block(&mut state, agent, Block::Tasks);
@@ -453,6 +474,66 @@ fn open_form(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
         Scene::ResumeSession => {
             actions::with_new_agent_form(state, |form| form.tab = NewAgentTab::Resume);
         }
+        _ => {}
+    }
+}
+
+/// Opens what `scene` shows of atlas's profiles and model servers.
+fn open_profiles(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
+    let mut drafts = Drafts::default();
+    phone.open(Screen::Machines);
+    phone.open_profiles(state, ATLAS);
+    let console = ProfileId::new(CONSOLE_PROFILE);
+    let codex = ProfileId::new(CODEX_PROFILE);
+    let local = ProfileId::new(ACP_PROFILE);
+    let small = ModelServerId::new(sample::model_servers::CODER_SMALL);
+    match scene {
+        Scene::ProfilesMachine => phone.picker = Some(Picker::ProfilesMachine),
+        Scene::Profile => phone.open_profile(state, ProfileId::DEFAULT),
+        Scene::ProfileSignIn => phone.open_profile(state, ProfileId::new(WORK_PROFILE)),
+        Scene::ProfileBilling => phone.open_profile(state, console),
+        Scene::RemoveProfile => {
+            phone.open_profile(state, console);
+            phone.picker = Some(Picker::RemoveProfile(ATLAS, console));
+        }
+        Scene::ProfileCode => {
+            for outgoing in code_sign_in::start(state, ATLAS, codex) {
+                if let Some(answer) = demo_profiles::answer(state, ATLAS, &outgoing.request) {
+                    let method = outgoing.request.method();
+                    apply_response(state, &mut drafts, method, outgoing.purpose, answer, ATLAS);
+                }
+            }
+            phone.open_profile(state, codex);
+        }
+        Scene::ProfileServer => phone.open_profile(state, local),
+        Scene::PickServer => {
+            phone.open_profile(state, local);
+            model_servers::toggle_menu(state);
+            phone.follow_profiles(state);
+        }
+        Scene::ModelServer => {
+            let large = ModelServerId::new(sample::model_servers::CODER_LARGE);
+            phone.open_listed_server(state, large);
+        }
+        Scene::ModelServerFailed => {
+            let mut servers = model_servers::servers(state, ATLAS).to_vec();
+            let status = servers.iter_mut().find(|status| status.server.id == small);
+            if let Some(status) = status {
+                status.state = ModelServerState::Failed(ModelFailure {
+                    reason: "The start command ended with code 127".to_owned(),
+                    output: "coder-small.sh: line 12: llama-server: command not found".to_owned(),
+                });
+            }
+            model_servers::changed(state, ATLAS, servers);
+            phone.open_listed_server(state, small);
+        }
+        Scene::AddProfile | Scene::ProfileProgram => {
+            phone.open_add_profile(state, &mut drafts);
+            if scene == Scene::ProfileProgram {
+                phone.picker = Some(Picker::ProfileProgram);
+            }
+        }
+        Scene::AddModelServer => phone.open_add_model_server(state, &mut drafts),
         _ => {}
     }
 }
@@ -677,7 +758,7 @@ fn server(name: &str, user: &str, host: &str) -> Server {
 fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, load: MachineLoad) {
     let profiles = vec![
         profile(0, "Personal"),
-        profile(1, "Work"),
+        profile(WORK_PROFILE, "Work"),
         profile(CONSOLE_PROFILE, "Team API"),
         Profile {
             folder: "/home/dev/.codex".into(),
@@ -687,44 +768,13 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
         sample::acp::acp_profile(ProfileId::new(ACP_PROFILE)),
     ];
     let states = profiles.iter().map(|profile| {
-        let console = profile.id == ProfileId::new(CONSOLE_PROFILE);
-        let codex = profile.harness == HarnessKind::Codex;
-        let acp = profile.harness == HarnessKind::Acp;
-        let signed_in = profile.id == ProfileId::DEFAULT || console || codex;
-        let folder = profile.folder.display();
-        let sign_in_command = if codex {
-            format!("CODEX_HOME='{folder}' codex login --device-auth")
-        } else if acp {
-            "opencode".to_owned()
-        } else {
-            format!("CLAUDE_CONFIG_DIR='{folder}' claude auth login")
-        };
-        let login = if console {
-            LoginKind::Console
-        } else {
-            LoginKind::Subscription
-        };
-        let state = ProfileState {
-            profile: profile.clone(),
-            sign_in: if acp {
-                SignIn::Unknown
-            } else if signed_in {
-                SignIn::SignedIn
-            } else {
-                SignIn::NotSignedIn
-            },
-            console_sign_in_command: (!codex && !acp)
-                .then(|| format!("{sign_in_command} --console")),
-            sign_in_command,
-            login: signed_in.then_some(login),
-            spend: console.then(|| ProfileSpend {
-                spent: CostUsd::new(5.47),
-                since: ago(2 * DAY),
-            }),
-            route: ClaudeRoute::Anthropic,
-        };
+        let state = demo_profiles::profile_state(profile.clone(), None);
         (profile.id, state)
     });
+    let mut codex_usage = sample::plan_usage(SystemTime::now());
+    for window in codex_usage.windows.values_mut() {
+        window.utilization = Some(0.12);
+    }
     let sign_ins = SignIns {
         states: states.collect(),
         checked_at: Some(SystemTime::now()),
@@ -740,6 +790,7 @@ fn connect(state: &mut AppState, phone: &mut PhoneState, machine: MachineId, loa
             sign_ins,
             harnesses: sample::harnesses(),
             plan_usage: sample::plan_usage(SystemTime::now()),
+            other_plan_usage: BTreeMap::from([(ProfileId::new(CODEX_PROFILE), codex_usage)]),
             model_servers: sample::model_servers::servers(),
             ..known.clone()
         };
@@ -1204,6 +1255,20 @@ mod tests {
                 "temporary-project",
                 "project-rule",
                 "delete-project",
+                "profiles",
+                "profiles-machine",
+                "profile",
+                "profile-sign-in",
+                "profile-billing",
+                "profile-code",
+                "profile-server",
+                "pick-server",
+                "model-server",
+                "model-server-failed",
+                "add-profile",
+                "profile-program",
+                "add-model-server",
+                "remove-profile",
                 "blocks",
                 "mcp-servers",
                 "mcp-server",

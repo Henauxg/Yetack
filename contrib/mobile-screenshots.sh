@@ -14,7 +14,9 @@ out=$target/mobile-screenshots
 scenes=${*:-agents filtered grouping project empty connecting nothing machines add-server \
 add-server-error ssh-key host-key-first host-key-changed key-refused sign-failed sign-timeout \
 no-key agent banner menu projects edit-project new-project temporary-project project-rule \
-delete-project blocks mcp-servers mcp-server mcp-sign-in problem \
+delete-project profiles profiles-machine profile profile-sign-in profile-billing \
+profile-code profile-server pick-server model-server model-server-failed add-profile \
+profile-program add-model-server remove-profile blocks mcp-servers mcp-server mcp-sign-in problem \
 working-folder move move-far move-folder folder-gone}
 [ -x "$app" ] || { echo "build $app first: cargo build -p cockpit_mobile --features app" >&2; exit 1; }
 

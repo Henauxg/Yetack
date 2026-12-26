@@ -964,6 +964,15 @@ pub fn open_profiles(state: &mut AppState, expanded: Option<ProfileId>) {
             },
         },
     };
+    show_list(state, machine, expanded);
+}
+
+/// Shows the Profiles page's list of `machine`, whatever the page showed.
+pub fn open_profiles_of(state: &mut AppState, machine: MachineId) {
+    show_list(state, machine, None);
+}
+
+fn show_list(state: &mut AppState, machine: MachineId, expanded: Option<ProfileId>) {
     pages::replace(
         state,
         Page::Profiles(ProfilesPage::List(ProfilesView {
@@ -973,6 +982,16 @@ pub fn open_profiles(state: &mut AppState, expanded: Option<ProfileId>) {
         })),
     );
     check_again(state, machine);
+}
+
+/// Closes the open cards of the list, a profile's and a model server's.
+pub fn close_cards(state: &mut AppState) {
+    if let Some(ProfilesPage::List(view)) = state.ui.pages.profiles_mut() {
+        *view = ProfilesView {
+            machine: view.machine,
+            ..ProfilesView::default()
+        };
+    }
 }
 
 /// Shows another machine's profiles in the "Profiles" page.

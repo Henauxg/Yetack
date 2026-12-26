@@ -1257,7 +1257,7 @@ The paths below are in `crates/cockpit_desktop/src/`, except `state/`, `render/`
 
 ## Mobile app
 
-An Android app (`cockpit_mobile`), in Dioxus like the desktop app, that reuses `cockpit_app`'s state and logic with its own interface. It shows the agents list, the machines, "Add a server", a server's host key, the phone's SSH key, and an agent's chat, tabs, files, terminals, blocks and MCP servers, the form that starts an agent or resumes a session, and the page that moves or forks a conversation. The other screens are [decided](#decisions) and not built.
+An Android app (`cockpit_mobile`), in Dioxus like the desktop app, that reuses `cockpit_app`'s state and logic with its own interface. It shows the agents list, the machines, "Add a server", a server's host key, the phone's SSH key, and an agent's chat, tabs, files, terminals, blocks and MCP servers, the form that starts an agent or resumes a session, the page that moves or forks a conversation, and the pages of the profiles and the model servers. The app lock is [decided](#decisions) and not built.
 
 ### Decisions
 
@@ -1318,7 +1318,13 @@ The paths are in `crates/cockpit_mobile/src/`.
   - The page of an agent that starts takes the form's place. If the user left the form meanwhile, the agent only joins the list.
   - The first message takes images as a chat's does (`ui/attachments.rs`), and Start waits while the page reads them. They stay in memory: the form kept on disk has none.
   - A "/" word lists the commands and skills over the fields above it (`first_message`, `ui/slash_list.rs`). The agent has not started, so they are those of another agent, chosen as on the desktop (`state::field_palette`), and a note says so when that one runs in another folder.
-- The phone shows the start of an agent's model and the card of a failed one, with Try again and Edit the message. It lists, adds and changes no model server.
+- The phone shows the start of an agent's model and the card of a failed one, with Try again, Edit the message, and a button that opens the server's page.
+- The profiles and the model servers (`ui/profiles.rs`, `ui/model_servers.rs`, `ui/add_profile.rs`) show the shared state's Profiles page (`state::profiles`, `state::profile_cards`, `state::model_servers`), in the desktop's words. Where the desktop unfolds a card, the phone opens a screen. `profile_places` keeps the screens and the shared page together.
+  - The list shows one machine at a time, with the profiles of one program together. A machine's card and the Profile menu of the new agent form open it.
+  - There is no Save. A field saves when the user leaves it (`ui/fields.rs`). It also saves on the back gesture and when the app goes behind, because the page may close with the field open.
+  - The switch "Use a custom model server" opens the list of servers. If the list closes without a pick, the switch goes off again. The app picks a server added from that list for the profile.
+  - Once a profile is added, its page opens. The page starts with the sign-in if the profile is not signed in.
+  - Remove asks for a confirmation, as Delete does for a project.
 - The move page (`relocate`, `ui/relocate.rs`) moves or forks a conversation to another folder, profile or machine. The form, its checks and its steps are the shared state's (`state::relocate`, `state::transfer`, `state::move_progress`), and its words are both apps' (`state::move_page`).
   - The agent menu's row "Working folder" opens a sheet (`ui/working_folder.rs`): Fork to and Move to, then the branch's name to copy, the uncommitted files and the branch on GitHub.
   - Each row of the page shows where the conversation is and where it goes. The machine and the profile open menus that slide up (`ui/relocate_sheets.rs`), and the folder its screen.

@@ -5,6 +5,7 @@ use cockpit_app::format;
 use cockpit_app::prefs::ProfileColor;
 use cockpit_app::state::AppState;
 use cockpit_app::state::actions::{self, MenuAction, MenuPick, WindowAction};
+use cockpit_app::state::agent_badge::AgentBadge;
 use cockpit_app::state::agent_options::{self, AgentOptions};
 use cockpit_app::state::model_menu::{self, ModelMenu};
 use cockpit_app::state::product::Product;
@@ -14,20 +15,24 @@ use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_protocol::{AgentId, AgentOption, CommandKind, MAX_TITLE_CHARS};
 use dioxus::prelude::*;
 
+use super::add_profile::{self, ProgramRows};
 use super::agent_menu::{self, AgentMenu, AgentRowMenu, RenameForm};
 use super::agent_project::{self, AgentProjects, NewProjectForm};
+use super::agents::AgentBadgeView;
 use super::ask_sheet::{AskClose, AskStop, CLOSE_TITLE};
 use super::dictation::{self, AskDownload, AskService, DictationLanguages};
-use super::icons::{Icon, IconKind};
+use super::icons::{HarnessLogo, Icon, IconKind};
 use super::mcp::McpServerMenu;
+use super::model_servers::{AskRemoveServer, ServerRows};
 use super::new_agent_sheets::{self, FormChoices};
 use super::parts::{Button, ButtonKind};
 use super::presence::{use_last, use_presence};
+use super::profiles::{AskRemoveProfile, ProfilesMachines};
 use super::projects::{self, AskDeleteProject, NewRule};
 use super::relocate_sheets::{self, RelocateChoices};
 use super::subagent_page::SubagentMenu;
 use super::working_folder::{self, WorkingFolder};
-use super::{attachments, composer};
+use super::{attachments, composer, model_servers, profiles};
 use crate::agents_view;
 use crate::composer_view::{self, MenuRow};
 use crate::message_images::MessageTo;
@@ -62,6 +67,11 @@ pub fn PickerSheet() -> Element {
         Picker::Rename(_) => "Rename",
         Picker::ProjectRule(_) => projects::RULE_TITLE,
         Picker::DeleteProject(_) => projects::DELETE_TITLE,
+        Picker::ProfilesMachine => "Machine",
+        Picker::ProfileProgram => add_profile::PROGRAM_TITLE,
+        Picker::ModelServer => model_servers::TITLE,
+        Picker::RemoveProfile(..) => profiles::REMOVE_TITLE,
+        Picker::RemoveModelServer(..) => model_servers::REMOVE_TITLE,
         Picker::WorkingFolder(_) => working_folder::TITLE,
         Picker::Relocate(_, menu) => relocate_sheets::title(menu),
         Picker::McpServer(_) => "Server",
@@ -104,6 +114,12 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                 Picker::Rename(agent) => rsx! { RenameForm { agent } },
                 Picker::ProjectRule(id) => rsx! { NewRule { id } },
                 Picker::DeleteProject(id) => rsx! { AskDeleteProject { id } },
+                Picker::RemoveProfile(machine, profile) => rsx! {
+                    AskRemoveProfile { machine, profile }
+                },
+                Picker::RemoveModelServer(machine, server) => rsx! {
+                    AskRemoveServer { machine, server }
+                },
                 Picker::WorkingFolder(agent) => rsx! { WorkingFolder { agent } },
                 Picker::McpServer(agent) => rsx! { McpServerMenu { agent } },
                 Picker::Subagent(agent, item) => rsx! { SubagentMenu { agent, item } },
@@ -120,6 +136,9 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             Picker::Project => rsx! { ProjectChoices {} },
                             Picker::AgentProject(agent) => rsx! { AgentProjects { agent } },
                             Picker::Machine => rsx! { MachineChoices {} },
+                            Picker::ProfilesMachine => rsx! { ProfilesMachines {} },
+                            Picker::ProfileProgram => rsx! { ProgramRows {} },
+                            Picker::ModelServer => rsx! { ServerRows {} },
                             Picker::Grouping => rsx! { GroupingChoices {} },
                             Picker::Model(agent) => rsx! { ModelChoices { agent } },
                             Picker::Mode(agent) => rsx! { ModeChoices { agent } },
@@ -133,6 +152,8 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             | Picker::Rename(_)
                             | Picker::ProjectRule(_)
                             | Picker::DeleteProject(_)
+                            | Picker::RemoveProfile(..)
+                            | Picker::RemoveModelServer(..)
                             | Picker::WorkingFolder(_)
                             | Picker::McpServer(_)
                             | Picker::Subagent(..)
@@ -657,14 +678,15 @@ fn action_icon(action: MenuAction) -> IconKind {
 }
 
 /// What a row of a menu shows before its name.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
     None,
     Server,
     Icon(IconKind),
     /// A project's color.
     Swatch(Option<ProfileColor>),
-    Profile(ProfileColor),
+    Profile(AgentBadge),
+    Program(Product),
 }
 
 #[component]
@@ -683,8 +705,14 @@ pub fn MarkView(mark: Mark) -> Element {
         Mark::Swatch(None) => rsx! {
             span { class: "swatch none" }
         },
-        Mark::Profile(color) => rsx! {
-            span { class: "profile-dot", style: "--profile: {color.css()}" }
+        Mark::Profile(badge) => rsx! {
+            AgentBadgeView { badge, big: true }
+        },
+        Mark::Program(program) if program.logo_path().is_some() => rsx! {
+            HarnessLogo { program }
+        },
+        Mark::Program(_) => rsx! {
+            Icon { kind: IconKind::Terminal, size: 18 }
         },
     };
     rsx! {

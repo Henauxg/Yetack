@@ -41,6 +41,12 @@ pub const SWITCH_LABEL: &str = "Use a custom model server";
 /// What the button of the list says until a server is picked.
 pub const PICK_LABEL: &str = "Pick a server";
 pub const ADD_LABEL: &str = "Add a server…";
+pub const IDLE_LABEL: &str = "Stop after this long without use";
+/// What the empty fields of a new server show.
+pub const NAME_EXAMPLE: &str = "Coder Large";
+pub const START_EXAMPLE: &str = "/home/me/models/coder.sh start";
+pub const ADDRESS_EXAMPLE: &str = "http://127.0.0.1:8080/health";
+pub const STOP_EXAMPLE: &str = "/home/me/models/coder.sh stop";
 const SWITCH_OFF_NOTE: &str = "Off: its agents use the program's own models.";
 const SWITCH_ON_NOTE: &str = "On: its agents use the model of this server.";
 pub const LOGIN_LABEL: &str = "Send this profile's Claude login to the model server";
@@ -562,6 +568,15 @@ pub fn remove_block(
             }
     );
     (!lets_go).then(|| "Stop it first.".to_owned())
+}
+
+/// What to ask before the removal.
+pub fn remove_question(state: &AppState, machine: MachineId, id: ModelServerId) -> Option<String> {
+    let name = &server(state, machine, id)?.server.settings.name;
+    let machine = &state.machines.get(machine)?.daemon.machine;
+    Some(format!(
+        "Remove {name} from {machine}? No profile uses it. Its commands and its model stay there."
+    ))
 }
 
 /// Whether the page offers "Stop now": the daemon stops only what it started.
@@ -1288,6 +1303,21 @@ mod tests {
         assert_eq!(
             profiles::billing(&state(false), MACHINE, PROFILE),
             Billing::OwnModels
+        );
+    }
+
+    #[test]
+    fn removing_a_server_asks_with_its_name_and_its_machine() {
+        let state = state(false);
+        let machine = &state.machines.get(MACHINE).unwrap().daemon.machine;
+        let name = settings().name;
+
+        let question = remove_question(&state, MACHINE, coder()).unwrap();
+
+        assert!(question.starts_with(&format!("Remove {name} from {machine}?")));
+        assert_eq!(
+            remove_question(&state, MACHINE, ModelServerId::new(9)),
+            None
         );
     }
 

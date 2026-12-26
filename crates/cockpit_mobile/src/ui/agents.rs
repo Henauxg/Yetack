@@ -415,11 +415,11 @@ fn RowActivity(activity: String, warns: bool, moving: Option<String>) -> Element
 
 /// The agent's program and profile, where their names have no room.
 #[component]
-fn AgentBadgeView(badge: AgentBadge) -> Element {
+pub fn AgentBadgeView(badge: AgentBadge, #[props(default)] big: bool) -> Element {
     let class = badge.class();
     rsx! {
         span {
-            class,
+            class: if big { "{class} big" } else { "{class}" },
             style: badge.color.map(|color| format!("--acct: {}", color.css())),
             role: "img",
             aria_label: "{badge.title}",

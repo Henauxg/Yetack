@@ -55,7 +55,6 @@ Ideas and fixes noted for later. None of them is planned yet.
   - A server that neither started nor stopped offers Remove, which the daemon refuses. A stop command and "Start now" get out of it.
   - Whether the machine has the memory for two servers at once. Each start command has to check for itself.
   - Two daemons that use one server on a third machine: each stops it by its own agents' use alone.
-  - The phone cannot add or change a server.
   - "Copy to another machine" leaves the pick behind, since each machine has its own servers.
 - **Known limits of the Agent Client Protocol's agents**:
   - A program that tells its options only after the session opened loses the choices made at the start.
@@ -124,7 +123,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
 - **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
 - **The phone's projects are its own.** They are apart from the desktop's, and the phone cannot change their order, which the desktop does by a drag.
-- **What the phone's new agent form lacks.** The profile menu has no "Manage profiles", since the phone has no page for them.
+- **What the phone's profiles lack.** The user cannot change their order, which the desktop does by a drag. "Copy to another machine" is missing.
 
 ## Not checked yet
 

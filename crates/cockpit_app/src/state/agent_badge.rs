@@ -1,7 +1,7 @@
 //! The small tile that stands for an agent's program and profile on its row: the program's logo,
 //! the profile's letters, or both, on the profile's color.
 
-use cockpit_protocol::AgentSummary;
+use cockpit_protocol::{AgentSummary, ProfileId};
 
 use super::app_state::AppState;
 use super::product::Product;
@@ -70,6 +70,24 @@ pub fn of(state: &AppState, summary: &AgentSummary) -> Option<AgentBadge> {
     })
 }
 
+/// The badge of a profile in a list of the profiles, which shows its program and its color in any
+/// case.
+pub fn of_profile(state: &AppState, machine: MachineId, id: ProfileId) -> Option<AgentBadge> {
+    let label = profiles::label_of(state, machine, id)?;
+    let product = profiles::product(state, machine, id);
+    let content = state.prefs.sidebar.badge;
+    let logo =
+        (content != BadgeContent::Letters && product.logo_path().is_some()).then_some(product);
+    let letters = (content != BadgeContent::Logo || logo.is_none())
+        .then(|| label.letters.as_str().to_owned());
+    Some(AgentBadge {
+        logo,
+        letters,
+        color: Some(label.color),
+        title: format!("{}. Profile: {}", product.name(), label.name),
+    })
+}
+
 /// Logos show once the machines have profiles of two programs: with one, they tell nothing.
 pub fn shows_logos(state: &AppState) -> bool {
     let mut programs = state
@@ -93,7 +111,7 @@ mod tests {
     use cockpit_protocol::{AgentStatus, HarnessKind, ProfileId};
 
     use super::*;
-    use crate::state::fixtures::{profile_of, state_with, summary, the_machine_mut};
+    use crate::state::fixtures::{MACHINE, profile_of, state_with, summary, the_machine_mut};
 
     fn badge(state: &AppState, agent: &AgentSummary) -> Option<(Option<Product>, Option<String>)> {
         of(state, agent).map(|badge| (badge.logo, badge.letters))
@@ -125,6 +143,24 @@ mod tests {
         assert_eq!(badge(&state, &agent), Some((claude, letters)));
         let title = of(&state, &agent).map(|badge| badge.title);
         assert_eq!(title.as_deref(), Some("Claude Code. Profile: Personal"));
+    }
+
+    /// The lists of profiles show each one's badge, where an agent's would show none.
+    #[test]
+    fn a_profile_has_its_badge_with_one_program_too() {
+        let mut state = state_with(Vec::new());
+        the_machine_mut(&mut state).profiles =
+            vec![profile_of(HarnessKind::ClaudeCode, 0, "Personal")];
+        let parts = |state: &AppState| {
+            let badge = of_profile(state, MACHINE, ProfileId::DEFAULT);
+            badge.map(|badge| (badge.logo, badge.letters))
+        };
+        let logo = parts(&state);
+        state.prefs.sidebar.badge = BadgeContent::Letters;
+
+        assert_eq!(logo, Some((Some(Product::ClaudeCode), None)));
+        assert_eq!(parts(&state), Some((None, Some("PE".to_owned()))));
+        assert_eq!(of_profile(&state, MACHINE, ProfileId::new(7)), None);
     }
 
     #[test]

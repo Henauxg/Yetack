@@ -13,7 +13,7 @@ use cockpit_app::state::profiles::{self, Billing, PlanChip};
 use cockpit_app::state::usage_words::{self, PlanWords};
 use cockpit_app::state::{
     Loadable, MachineState, Popover, TitlePlace, actions, agent_badge, claude_code_version,
-    file_tree, git, harnesses, terminals, title_emoji, turn_end,
+    file_tree, git, harnesses, profile_cards, terminals, title_emoji, turn_end,
 };
 use cockpit_app::{format, path_style};
 use cockpit_protocol::{
@@ -33,7 +33,7 @@ use crate::ui::load_card::{LoadCard, LoadChip};
 use crate::ui::notification_levels::AgentNotificationTag;
 use crate::ui::presence::{Presence, use_presence};
 use crate::ui::profiles::{
-    PlanProfiles, ProfileDot, ProfileTag, RefreshChip, RefreshFailure, SpendLines, plan_windows,
+    PlanProfiles, ProfileDot, ProfileTag, RefreshChip, RefreshFailure, SpendLines,
 };
 
 const AT_LIMIT_PERCENT: u8 = 100;
@@ -448,7 +448,7 @@ fn UsageCard() -> Element {
     let machine = MachineId::of(entry.id());
     let several = profiles::shows_labels(&state, machine);
     let usage = profiles::plan_usage(&state, machine, agent_profile);
-    let windows = plan_windows(&state, machine, agent_profile);
+    let windows = profile_cards::plan_windows(&state, machine, agent_profile);
     let updated = usage
         .and_then(profiles::updated_at)
         .map(|moment| format::ago_in_sentence(moment, now));

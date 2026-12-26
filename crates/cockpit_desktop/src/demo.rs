@@ -59,15 +59,15 @@ use cockpit_protocol::{
     Effort, EntryKind, EntryLink, EnvironmentCredentials, ErrorBody, ErrorCode, FileChange,
     FileStatus, GitBlame, GitCommitFile, GitFile, GitIgnore, GitStatus, HarnessKind, HarnessLoad,
     HistoryPage, ItemBody, ItemId, LineCounts as GitLineCounts, LoadAverage, LoadHistory, LogEntry,
-    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, ModelServerChoice, ModelServerLogin,
-    NOT_SERVING_HINT, Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage,
-    Position, ProcessId, Profile, ProfileId, ProfileSpend, ProfileState, Prompt, PromptId,
-    RateLimitStatus, ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody,
-    ScheduledPrompt, ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint, SessionId,
-    ShellChoice, SignIn, SignInWait, SlashCommand, SpeechHintsFile, SubagentStatus, TaskId,
-    TaskProgress, TaskStatus, TerminalChange, TerminalId, TerminalInfo, TerminalOwner,
-    TerminalSize, TerminalSizeAt, TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow,
-    UserMessage, WaitingPrompt, WaitingState, WindowUsage,
+    LoginKind, MachineLoad, MachineTerminalInfo, McpSignIn, ModelServerLogin, NOT_SERVING_HINT,
+    Notes, OlderItems, OnRemote, PROTOCOL_VERSION, PastSession, PlanUsage, Position, ProcessId,
+    Profile, ProfileId, ProfileSpend, ProfileState, Prompt, PromptId, RateLimitStatus,
+    ReleaseVersion, Remote, Repository, Request, ResourceUse, ResponseBody, ScheduledPrompt,
+    ScheduledPromptId, SendTrigger, ServerLoad, ServerPoint, SessionId, ShellChoice, SignIn,
+    SignInWait, SlashCommand, SpeechHintsFile, SubagentStatus, TaskId, TaskProgress, TaskStatus,
+    TerminalChange, TerminalId, TerminalInfo, TerminalOwner, TerminalSize, TerminalSizeAt,
+    TerminalUpdate, Timestamp, TranscriptItem, Upstream, UsageWindow, UserMessage, WaitingPrompt,
+    WaitingState, WindowUsage,
 };
 use dioxus::prelude::{Signal, WritableExt};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -3356,7 +3356,7 @@ fn apply_map_request(state: &mut AppState, request: &Request) {
 }
 
 /// The demo user's home folder on the server.
-const DEMO_HOME: &str = "/home/dev";
+const DEMO_HOME: &str = sample::profiles::HOME;
 
 fn profiles() -> Vec<Profile> {
     vec![
@@ -3518,71 +3518,11 @@ fn profile_answer(
     machine: MachineId,
     request: &Request,
 ) -> Result<ResponseBody, RequestError> {
-    let profiles = state
-        .machines
-        .get(machine)
-        .map(|known| known.profiles.as_slice())
-        .unwrap_or_default();
+    if let Some(requested) = sample::profiles::requested(state, machine, request) {
+        return requested
+            .map(|profile| ResponseBody::Profile(profile_state(state, machine, profile)));
+    }
     match request {
-        Request::ProfilesAdd(params) => {
-            let id = profiles
-                .iter()
-                .map(|profile| profile.id)
-                .max()
-                .and_then(ProfileId::next)
-                .unwrap_or(ProfileId::DEFAULT);
-            let folder = params.folder.clone().unwrap_or_else(|| {
-                sample::in_folder(
-                    DEMO_HOME,
-                    cockpit_protocol::profile_folder_name(&params.name, params.harness),
-                )
-            });
-            let profile = Profile {
-                id,
-                name: params.name.trim().to_owned(),
-                folder,
-                credentials: params.credentials,
-                harness: params.harness,
-                program: params.program.clone(),
-                model_server: params.model_server,
-                model_server_login: params.model_server_login,
-            };
-            Ok(ResponseBody::Profile(profile_state(
-                state, machine, profile,
-            )))
-        }
-        Request::ProfilesChange(params) => {
-            let Some(mut profile) = profiles
-                .iter()
-                .find(|profile| profile.id == params.profile)
-                .cloned()
-            else {
-                return Err(refused(
-                    ErrorCode::NotFound,
-                    "The demo has no such profile.",
-                ));
-            };
-            if let Some(name) = &params.name {
-                profile.name.clone_from(name);
-            }
-            if let Some(credentials) = params.credentials {
-                profile.credentials = credentials;
-            }
-            if params.program.is_some() {
-                profile.program.clone_from(&params.program);
-            }
-            match params.model_server {
-                Some(ModelServerChoice::Server(server)) => profile.model_server = Some(server),
-                Some(ModelServerChoice::None) => profile.model_server = None,
-                None => {}
-            }
-            if let Some(login) = params.model_server_login {
-                profile.model_server_login = login;
-            }
-            Ok(ResponseBody::Profile(profile_state(
-                state, machine, profile,
-            )))
-        }
         Request::ProfilesModels(_) => Ok(ResponseBody::Models(sample::codex_models())),
         // Checking the sign-ins again then finds the profile signed in.
         Request::ProfilesSignIn(_) => Ok(ResponseBody::CodeSignIn {
@@ -3633,57 +3573,7 @@ fn apply_profile_request(state: &mut AppState, machine: MachineId, request: &Req
                 }
             }
         }
-        Request::ProfilesAdd(_) | Request::ProfilesChange(_) => {
-            let Ok(ResponseBody::Profile(added)) = profile_answer(state, machine, request) else {
-                return;
-            };
-            let profile = added.profile;
-            let Some(known) = state.machines.get_mut(machine) else {
-                return;
-            };
-            match known.profiles.iter_mut().find(|kept| kept.id == profile.id) {
-                Some(kept) => *kept = profile,
-                None => known.profiles.push(profile),
-            }
-        }
-        Request::ProfilesRemove(params) => {
-            if let Some(known) = state.machines.get_mut(machine) {
-                known
-                    .profiles
-                    .retain(|profile| profile.id != params.profile);
-            }
-        }
-        // Claude Code reads the plan again: its numbers stay, as just updated.
-        Request::ProfilesRefreshUsage(params) => {
-            let Some(known) = state.machines.get_mut(machine) else {
-                return;
-            };
-            let usage = if params.profile.is_default() {
-                Some(&mut known.plan_usage)
-            } else {
-                known.other_plan_usage.get_mut(&params.profile)
-            };
-            let Some(usage) = usage else {
-                return;
-            };
-            let now = Timestamp::from_system_time(SystemTime::now());
-            for window in usage.windows.values_mut() {
-                window.updated_at = now;
-            }
-        }
-        Request::ProfilesResetSpend(params) => {
-            let kept = state
-                .machines
-                .get_mut(machine)
-                .and_then(|known| known.sign_ins.states.get_mut(&params.profile));
-            if let Some(kept) = kept {
-                kept.spend = Some(ProfileSpend {
-                    spent: CostUsd::new(0.0),
-                    since: sample::at(SystemTime::now(), 0),
-                });
-            }
-        }
-        _ => {}
+        _ => sample::profiles::apply(state, machine, request),
     }
 }
 

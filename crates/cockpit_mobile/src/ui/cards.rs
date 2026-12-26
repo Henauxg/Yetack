@@ -4,27 +4,26 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use cockpit_app::machine::MachineId;
 use cockpit_app::render::{self, DiffRow, LineKind};
 use cockpit_app::state::cards::{self, RequestAnswer};
-use cockpit_app::state::code_sign_in::{self, CodeSignIn};
-use cockpit_app::state::sign_in_card::{self, Emphasis, StatusTone, TextPart};
-use cockpit_app::state::{QuestionDraft, SentAnswer, actions, model_servers, profiles};
+use cockpit_app::state::{
+    QuestionDraft, SentAnswer, actions, model_servers, profiles, sign_in_card,
+};
 use cockpit_protocol::{
-    AgentId, AllowOnce, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, ProfileId,
-    Question, Selection,
+    AgentId, AllowOnce, AnswerState, ApprovalDecision, Decline, ItemId, PlanDecision, Question,
+    Selection,
 };
 use dioxus::prelude::*;
 
 use super::dictation::{self, ListeningBar, MicButton, SpokenText};
 use super::icons::{Icon, IconKind};
 use super::markdown::Markdown;
-use super::parts::{self, CommandBox, FileNameLink, Fold};
+use super::parts::{self, CommandBox, FileNameLink, Fold, TextParts};
 use super::presence::use_presence;
+use super::sign_in::{CodeSignInBox, SignInStatusRow};
 use crate::chat_view::{ApprovalStep, ApprovalView, CardState, EditDiff, PlanView, RequestLine};
 use crate::dictation::Field;
 use crate::phone::{Clock, Phone};
-use crate::platform::Platform;
 
 /// For this long after a pick shows the next question, the options take no tap: a quick second
 /// tap would land on an option of a question not yet read. The panel's fade lasts about as long.
@@ -697,72 +696,6 @@ fn EndedQuestion(question: Question) -> Element {
     }
 }
 
-/// A sign-in by a code: a button, then the page and the code, or why it failed.
-#[component]
-fn CodeSignInBox(machine: MachineId, profile: ProfileId) -> Element {
-    let phone: Phone = use_context();
-    let sign_in = code_sign_in::shown(&phone.state.read(), machine, profile);
-    let start = move |_| phone.change(|state, _| code_sign_in::start(state, machine, profile));
-    let cancel = move |_| phone.change(|state, _| code_sign_in::cancel(state, machine, profile));
-    let steps = use_presence(sign_in.as_ref().and_then(CodeSignIn::code).cloned());
-    let words = sign_in.as_ref().map(CodeSignIn::words).unwrap_or_default();
-    rsx! {
-        if let Some(shown) = &steps {
-            div { class: parts::fold_class(shown, false), inert: shown.leaving.then_some(true),
-                div { class: "fold-clip",
-                    div { class: "code-steps",
-                        span { class: "card-note", "Open this page and sign in, here or on another device. Type this code there." }
-                        CommandBox { command: shown.value.code.clone() }
-                        CodePageButton { url: shown.value.url.clone() }
-                    }
-                }
-            }
-        }
-        match sign_in {
-            None => rsx! {
-                button { class: "button primary", r#type: "button", onclick: start, "{code_sign_in::START}" }
-            },
-            Some(CodeSignIn::Starting | CodeSignIn::Waiting(_)) => rsx! {
-                div { class: "signin-status", role: "status",
-                    span { class: "spinner", aria_hidden: true }
-                    span { class: "signin-words", span { class: "signin-state", "{words}" } }
-                    button { class: "button", r#type: "button", onclick: cancel, "Cancel" }
-                }
-            },
-            Some(CodeSignIn::Failed(reason)) => rsx! {
-                div { class: "signin-status missing", role: "alert",
-                    span { class: "status-dot", aria_hidden: true }
-                    span { class: "signin-words",
-                        span { class: "signin-state", "{words}" }
-                        span { class: "signin-detail", "{reason}" }
-                    }
-                    button { class: "button", r#type: "button", onclick: start, "Try again" }
-                }
-            },
-        }
-    }
-}
-
-/// Opens the page of a sign-in in the browser, or shows its address when it cannot.
-#[component]
-fn CodePageButton(url: String) -> Element {
-    let platform: Platform = use_context();
-    let mut refused = use_signal(|| false);
-    let address = url.clone();
-    let open = move |_| {
-        if let Err(error) = platform.open_url(&url) {
-            tracing::warn!("cannot open the sign-in page: {error}");
-            refused.set(true);
-        }
-    };
-    rsx! {
-        button { class: "button primary", r#type: "button", onclick: open, "Open the page" }
-        if refused() {
-            CommandBox { command: address }
-        }
-    }
-}
-
 /// The card of an agent whose turn found no login: how to sign in, whether the profile is signed
 /// in now, and the message to send again.
 #[component]
@@ -794,32 +727,7 @@ pub fn SignInCard(agent: AgentId) -> Element {
             }
             if card.waits {
                 if let Some(status) = status {
-                    div {
-                        class: match status.tone {
-                            StatusTone::Signed => "signin-status signed",
-                            StatusTone::Missing => "signin-status missing",
-                            StatusTone::Plain => "signin-status",
-                        },
-                        span { class: "status-dot", aria_hidden: true }
-                        span { class: "signin-words",
-                            span { class: "signin-state", "{status.word}" }
-                            if !status.detail.is_empty() {
-                                span { class: "signin-detail", "{status.detail}" }
-                            }
-                        }
-                        button {
-                            class: "button",
-                            r#type: "button",
-                            disabled: status.checking,
-                            onclick: move |_| phone.update(|state, _| profiles::check_again(state, machine)),
-                            if status.checking {
-                                span { class: "spinner", aria_hidden: true }
-                            } else {
-                                Icon { kind: IconKind::Reconnect, size: 17 }
-                            }
-                            "{sign_in_card::CHECK_AGAIN}"
-                        }
-                    }
+                    SignInStatusRow { machine, status }
                 }
                 if !card.refused && let Some(command) = card.command.clone() {
                     button {
@@ -896,21 +804,15 @@ pub fn ModelFailedCard(agent: AgentId) -> Element {
                             "Edit the message"
                         }
                     }
+                    button {
+                        class: "button",
+                        r#type: "button",
+                        onclick: move |_| {
+                            phone.update(|state, own| own.open_model_server(state, machine, server));
+                        },
+                        "Server settings"
+                    }
                 }
-            }
-        }
-    }
-}
-
-/// A sentence whose names stand out.
-#[component]
-fn TextParts(parts: Vec<TextPart>) -> Element {
-    rsx! {
-        for (at, part) in parts.into_iter().enumerate() {
-            match part.emphasis {
-                Emphasis::Plain => rsx! { span { key: "{at}", "{part.text}" } },
-                Emphasis::Strong => rsx! { b { key: "{at}", "{part.text}" } },
-                Emphasis::Code => rsx! { code { key: "{at}", class: "card-path", "{part.text}" } },
             }
         }
     }

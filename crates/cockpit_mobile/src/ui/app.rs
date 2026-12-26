@@ -1,6 +1,7 @@
 use cockpit_app::state::folder_field::FieldOwner;
 use dioxus::prelude::*;
 
+use super::add_profile::AddProfile;
 use super::add_server::AddServer;
 use super::agent_map::AgentMapPage;
 use super::agent_page::AgentPage;
@@ -13,10 +14,12 @@ use super::folder_page::FolderPage;
 use super::images::ImageViewer;
 use super::machines::Machines;
 use super::mcp::{McpServerPage, McpServersPage};
+use super::model_servers::{AddModelServer, ModelServerPage};
 use super::new_agent::NewAgent;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
+use super::profiles::{ProfileList, ProfilePage};
 use super::projects::{ProjectPage, ProjectsPage};
 use super::relocate::RelocatePage;
 use super::ssh_key::SshKey;
@@ -124,6 +127,11 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Stop(machine) => rsx! { Stopped { machine } },
                 Screen::Projects => rsx! { ProjectsPage {} },
                 Screen::Project => rsx! { ProjectPage {} },
+                Screen::Profiles => rsx! { ProfileList {} },
+                Screen::Profile(machine, profile) => rsx! { ProfilePage { machine, profile } },
+                Screen::AddProfile => rsx! { AddProfile {} },
+                Screen::ModelServer(machine, server) => rsx! { ModelServerPage { machine, server } },
+                Screen::AddModelServer => rsx! { AddModelServer {} },
                 Screen::Agent(agent) => rsx! { AgentPage { agent, leaving } },
                 Screen::Tabs(agent) => rsx! { TabsPage { agent } },
                 Screen::Files(agent) => rsx! { FilesPage { agent } },

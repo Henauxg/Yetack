@@ -4,10 +4,12 @@
 use cockpit_app::format;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::model_servers::{
-    self, ADD_LABEL, ADDRESS_HINT, ANOTHER_COMPUTER_NOTE, AddServerForm, LOGIN_HELP, LOGIN_LABEL,
-    LOGIN_OFF_NOTE, LOGIN_ON_NOTE, PICK_LABEL, SERVERS_HELP, START_HINT, STOP_HINT, SWITCH_LABEL,
-    ServerChange, ServerSwitch, StateWords, Tone,
+    self, ADD_LABEL, ADDRESS_EXAMPLE, ADDRESS_HINT, ANOTHER_COMPUTER_NOTE, AddServerForm,
+    IDLE_LABEL, LOGIN_HELP, LOGIN_LABEL, LOGIN_OFF_NOTE, LOGIN_ON_NOTE, NAME_EXAMPLE, PICK_LABEL,
+    SERVERS_HELP, START_EXAMPLE, START_HINT, STOP_EXAMPLE, STOP_HINT, SWITCH_LABEL, ServerChange,
+    ServerSwitch, StateWords, Tone,
 };
+use cockpit_app::state::profile_cards::NO_SERVER_YET;
 use cockpit_app::state::profiles::ProfilesView;
 use cockpit_protocol::{
     AgentId, HarnessKind, ModelServerId, ModelServerLogin, ModelServerSettings, ModelServerState,
@@ -240,7 +242,7 @@ pub fn ServerList(machine: MachineId, view: ProfilesView) -> Element {
                 }
             }
             if is_empty {
-                span { class: "page-note", "None yet. Add one to run a model of your own with a profile: Yetack starts it for the first message." }
+                span { class: "page-note", "{NO_SERVER_YET}" }
             }
             for id in ids {
                 ServerCard { key: "{id.get()}", machine, server: id, open: view.server == Some(id) }
@@ -422,10 +424,10 @@ fn IdleChoice(picked: Option<u32>, onpick: EventHandler<Option<u32>>) -> Element
     rsx! {
         div { class: "field-group",
             div { class: "field-head",
-                span { class: "field-label", "Stop after this long without use" }
+                span { class: "field-label", "{IDLE_LABEL}" }
                 FieldHelp { field: "the time without use", text: "A message that waits for your answer counts as use, and so does a subagent or a command that still runs. Never: it stops with Yetack, or when you stop it." }
             }
-            div { class: "segmented server-idle", role: "group", aria_label: "Stop after this long without use",
+            div { class: "segmented server-idle", role: "group", aria_label: IDLE_LABEL,
                 for choice in model_servers::idle_choices(picked) {
                     button {
                         key: "{choice:?}",
@@ -476,7 +478,7 @@ pub fn AddServerPage(form: AddServerForm) -> Element {
                         class: "text-input",
                         r#type: "text",
                         spellcheck: false,
-                        placeholder: "Coder Large",
+                        placeholder: NAME_EXAMPLE,
                         initial_value: "{seed.name}",
                         onmounted: move |event| async move {
                             // The page may have closed already: nothing to focus then.
@@ -488,14 +490,14 @@ pub fn AddServerPage(form: AddServerForm) -> Element {
                 TypedField {
                     label: "Start command",
                     seed: seed.start.clone(),
-                    placeholder: "/home/me/models/coder.sh start",
+                    placeholder: START_EXAMPLE,
                     hint: START_HINT,
                     oninput: move |typed| cockpit.with_drafts(|_, drafts| drafts.add_server.start = typed),
                 }
                 TypedField {
                     label: "Ready address",
                     seed: seed.ready_address.clone(),
-                    placeholder: "http://127.0.0.1:8080/health",
+                    placeholder: ADDRESS_EXAMPLE,
                     hint: ADDRESS_HINT,
                     oninput: move |typed| cockpit.with_drafts(|_, drafts| drafts.add_server.ready_address = typed),
                 }
@@ -505,7 +507,7 @@ pub fn AddServerPage(form: AddServerForm) -> Element {
                 TypedField {
                     label: "Stop command",
                     seed: seed.stop.clone(),
-                    placeholder: "/home/me/models/coder.sh stop",
+                    placeholder: STOP_EXAMPLE,
                     hint: STOP_HINT,
                     oninput: move |typed| cockpit.with_drafts(|_, drafts| drafts.add_server.stop = typed),
                 }

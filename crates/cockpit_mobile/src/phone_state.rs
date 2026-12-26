@@ -12,13 +12,14 @@ use cockpit_app::state::agent_map::MapView;
 use cockpit_app::state::docks::Dock;
 use cockpit_app::state::file_tree::{self, RowKind, TreeFilter, TreeRow};
 use cockpit_app::state::machine_load::LoadView;
+use cockpit_app::state::profiles::{self, ProfilesPage};
 use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
     AppState, FormMenu, GitShown, Outgoing, RelocateMenu, SelectionRule, Shown, ShownServers,
-    TerminalsShown, ViewMode, actions, grouping,
+    TerminalsShown, ViewMode, actions, grouping, model_servers,
 };
-use cockpit_protocol::{AgentId, Image, ItemId, TerminalId, is_pdf_name};
+use cockpit_protocol::{AgentId, Image, ItemId, ModelServerId, ProfileId, TerminalId, is_pdf_name};
 use strum::VariantArray;
 
 use crate::add_server_form::{AddServerForm, FormError};
@@ -53,6 +54,12 @@ pub enum Screen {
     Projects,
     /// The page that edits the project `PhoneState::edited_project` names.
     Project,
+    /// The profiles and the model servers of a machine.
+    Profiles,
+    Profile(MachineId, ProfileId),
+    AddProfile,
+    ModelServer(MachineId, ModelServerId),
+    AddModelServer,
     Agent(AgentId),
     /// The agent's chat, its open files and its terminals, as cards.
     Tabs(AgentId),
@@ -123,6 +130,16 @@ pub enum Picker {
     ProjectRule(ProjectId),
     /// The question before the project is deleted.
     DeleteProject(ProjectId),
+    /// The machine whose profiles show.
+    ProfilesMachine,
+    /// The program of the profile to add.
+    ProfileProgram,
+    /// The model server of the profile whose page or form shows.
+    ModelServer,
+    /// The question before the profile is removed.
+    RemoveProfile(MachineId, ProfileId),
+    /// The question before the model server is removed.
+    RemoveModelServer(MachineId, ModelServerId),
     /// The actions on the MCP server whose page shows.
     McpServer(AgentId),
     /// The actions on the subagent whose page shows.
@@ -639,6 +656,16 @@ impl PhoneState {
                 projects::kept(state, *project).is_some()
             }
             Picker::Relocate(agent, _) => state.ui.pages.relocate(*agent).is_some(),
+            Picker::ProfilesMachine | Picker::ModelServer => state.ui.pages.profiles().is_some(),
+            Picker::ProfileProgram => {
+                matches!(state.ui.pages.profiles(), Some(ProfilesPage::Add(_)))
+            }
+            Picker::RemoveProfile(machine, profile) => {
+                profiles::profile(state, *machine, *profile).is_some()
+            }
+            Picker::RemoveModelServer(machine, server) => {
+                model_servers::server(state, *machine, *server).is_some()
+            }
             Picker::Project
             | Picker::Machine
             | Picker::Grouping
@@ -702,6 +729,11 @@ impl PhoneState {
                 | Screen::SshKey
                 | Screen::Projects
                 | Screen::Project
+                | Screen::Profiles
+                | Screen::Profile(..)
+                | Screen::AddProfile
+                | Screen::ModelServer(..)
+                | Screen::AddModelServer
                 | Screen::Agent(_)
                 | Screen::Tabs(_)
                 | Screen::Blocks(_)

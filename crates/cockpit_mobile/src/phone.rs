@@ -35,7 +35,7 @@ use crate::server_shell::ServerShell;
 use crate::startup::{Run, Startup};
 use crate::storage::{SavedUnsent, Storage};
 use crate::terminal_feed::{Output, TerminalFeed};
-use crate::{demo, demo_close, demo_move, demo_new_agent, saved_form, unsent};
+use crate::{demo, demo_close, demo_move, demo_new_agent, demo_profiles, saved_form, unsent};
 
 /// What the reason of a sign-in that cannot come back calls the device the app runs on.
 const THIS_DEVICE: &str = "this phone";
@@ -62,6 +62,8 @@ pub struct Phone {
     pub drafts: Signal<Drafts>,
     /// The terminals' output, which goes to the page apart from the state.
     pub feed: CopyValue<TerminalFeed>,
+    /// Saves the field being typed in.
+    typed_field: CopyValue<Option<Box<dyn Fn()>>>,
     /// `None` while nothing may be saved.
     storage: CopyValue<Option<Storage>>,
     /// The messages not sent yet, as the file has them.
@@ -152,8 +154,13 @@ impl Phone {
 
     /// Closes the image or the menu, else the top screen. Leaving an agent's page selects no agent.
     pub fn back(&self) {
+        self.save_field();
         // A form closes when it holds nothing: the words count.
         self.keep_dictation();
+        if self.phone.peek().leaves_profiles() {
+            self.update(|state, phone| phone.leave_profiles(state));
+            return;
+        }
         let (leaves, form) = {
             let phone = self.phone.peek();
             (phone.leaves_agent(), phone.leaves_form())
@@ -176,6 +183,27 @@ impl Phone {
             }
             (None, None) => self.change_phone(PhoneState::back),
         }
+    }
+
+    /// Keeps what saves the field being typed in, for a page that is left with the field open.
+    pub fn hold_field(&self, save: Box<dyn Fn()>) {
+        let mut field = self.typed_field;
+        field.set(Some(save));
+    }
+
+    /// Saves the field being typed in, if any.
+    pub fn save_field(&self) {
+        let mut field = self.typed_field;
+        let save = field.write().take();
+        if let Some(save) = save {
+            save();
+        }
+    }
+
+    /// The field being typed in goes away with its page, unsaved.
+    pub fn forget_field(&self) {
+        let mut field = self.typed_field;
+        field.set(None);
     }
 
     /// Opens the chat of the agent a banner names, once every screen is left as back leaves it: a
@@ -249,6 +277,7 @@ impl Phone {
     pub fn behind(&self) {
         let mut is_in_front = self.is_in_front;
         is_in_front.set(false);
+        self.save_field();
         // Android's question about the microphone may hide the page before anything is heard.
         let listens = {
             let dictation = self.dictation.peek();
@@ -369,6 +398,7 @@ pub fn use_phone(startup: Startup) -> Phone {
     use_context_provider(|| images);
     let feed = use_hook(TerminalFeed::default);
     let provided_feed = use_hook(|| CopyValue::new(feed.clone()));
+    let typed_field = use_hook(|| CopyValue::new(None));
     let link = use_coroutine(move |requests: UnboundedReceiver<ToLinks>| {
         let run = run.clone();
         let platform = platform.clone();
@@ -396,6 +426,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         phone,
         drafts,
         feed: provided_feed,
+        typed_field,
         storage: stored,
         kept_unsent,
         kept_prefs,
@@ -409,6 +440,7 @@ pub fn use_phone(startup: Startup) -> Phone {
     use_page_kept(provided);
     use_started_shown(provided);
     use_moved_shown(provided);
+    use_profiles_shown(provided);
     use_git_shown(provided);
     // The state the app starts with may already need requests, such as an agent the demo opens.
     use_hook(|| provided.update(|_, _| {}));
@@ -444,6 +476,16 @@ fn use_moved_shown(phone: Phone) {
     use_effect(move || {
         if moved() {
             phone.update(|state, phone| phone.follow_moved(state));
+        }
+    });
+}
+
+/// Shows the page of the profiles that the shared state holds, as once a daemon added one.
+fn use_profiles_shown(phone: Phone) {
+    let moved = use_memo(move || phone.phone.read().profiles_moved(&phone.state.read()));
+    use_effect(move || {
+        if moved() {
+            phone.update(|state, phone| phone.follow_profiles(state));
         }
     });
 }
@@ -529,6 +571,7 @@ impl Demo {
                 .or_else(|| demo_close::answer(&mut self.samples, state, machine, request))
                 .or_else(|| demo_new_agent::answer(&mut self.samples, state, machine, request))
                 .or_else(|| demo_move::answer(&mut self.samples, state, machine, request))
+                .or_else(|| demo_profiles::answer(state, machine, request))
                 .or_else(|| {
                     let answer = sample::model_servers::answer(state, machine, request)?;
                     sample::model_servers::apply(state, machine, request);
@@ -592,8 +635,10 @@ async fn answer_still(
             if demo.is_some() {
                 let time = match outgoing.request {
                     Request::AgentMcpReconnect(_) => agent_changes::RECONNECT_TIME,
-                    _ => demo_move::answer_time(&outgoing.request)
-                        .unwrap_or_else(|| demo_new_agent::answer_time(&outgoing.request)),
+                    _ => demo_move::answer_time(&outgoing.request).unwrap_or_else(|| {
+                        let profiles = demo_profiles::answer_time(&outgoing.request);
+                        profiles.max(demo_new_agent::answer_time(&outgoing.request))
+                    }),
                 };
                 tokio::time::sleep(time).await;
                 let reports = demo_move::reports(&state.peek(), &outgoing.request);

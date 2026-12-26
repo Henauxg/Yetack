@@ -14,6 +14,8 @@ use crate::state::{AppState, model_servers};
 /// The server the profile "Local models" picks.
 pub const CODER_LARGE: u32 = 1;
 
+pub const CODER_SMALL: u32 = 2;
+
 fn sample(
     id: u32,
     name: &str,
@@ -57,7 +59,7 @@ pub fn servers() -> ServerListing {
         RUNNING,
     );
     let small = sample(
-        2,
+        CODER_SMALL,
         "Coder Small",
         "/home/dev/models/coder-small.sh",
         8081,

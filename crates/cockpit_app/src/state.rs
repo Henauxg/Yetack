@@ -76,6 +76,7 @@ pub mod page_copy;
 pub mod pages;
 pub mod past_sessions;
 pub mod product;
+pub mod profile_cards;
 pub mod profile_copy;
 pub mod profile_usage;
 pub mod profiles;

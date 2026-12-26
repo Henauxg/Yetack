@@ -719,6 +719,25 @@ pub fn reset_time(moment: Timestamp, now: SystemTime) -> Option<String> {
     })
 }
 
+/// The same where room is short: "2 h 10 min" within a day, "Wed 09:00" within a week, "8 Nov"
+/// later. `None` once it passed.
+pub fn reset_short(moment: Timestamp, now: SystemTime) -> Option<String> {
+    let remaining = moment.to_system_time()?.duration_since(now).ok()?;
+    if remaining < Duration::from_secs(60) {
+        return Some(duration(remaining));
+    }
+    if remaining < Duration::from_secs(24 * 3600) {
+        return Some(duration(Duration::from_secs(remaining.as_secs() / 60 * 60)));
+    }
+    let moment = local(moment)?;
+    let days = (moment.date() - local_now(now).date()).get_days();
+    Some(if days <= 6 {
+        moment.strftime("%a %H:%M").to_string()
+    } else {
+        format!("{} {}", moment.day(), moment.strftime(SHORT_MONTH))
+    })
+}
+
 /// "at 16:00" the same day, "Monday at 09:00" within a week, "8 Nov at 09:00" later.
 fn clock_time(moment: DateTime, now: DateTime) -> String {
     let time = moment.strftime(TIME_TO_MINUTE);
@@ -1147,6 +1166,31 @@ mod tests {
 
         assert!(reset_time(passed, now).is_some_and(|text| text.starts_with("Reset ")));
         assert!(reset_time(coming, now).is_some_and(|text| text.starts_with("Resets ")));
+    }
+
+    #[test]
+    fn a_short_reset_counts_down_within_a_day_then_names_the_day() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let within = |seconds: u64| {
+            let moment = Timestamp::from_system_time(now + Duration::from_secs(seconds)).unwrap();
+            reset_short(moment, now)
+        };
+        let far = Timestamp::from_system_time(now + Duration::from_secs(30 * 86_400)).unwrap();
+        let far_day = local(far).unwrap().day();
+        let passed = Timestamp::from_system_time(now - Duration::from_secs(5)).unwrap();
+
+        assert_eq!(
+            within(2 * 3600 + 10 * 60 + 40).as_deref(),
+            Some("2 h 10 min")
+        );
+        assert_eq!(within(40).as_deref(), Some("40 s"));
+        assert!(within(3 * 86_400).unwrap().contains(':'));
+        assert!(
+            within(30 * 86_400)
+                .unwrap()
+                .starts_with(&format!("{far_day} "))
+        );
+        assert_eq!(reset_short(passed, now), None);
     }
 
     #[test]

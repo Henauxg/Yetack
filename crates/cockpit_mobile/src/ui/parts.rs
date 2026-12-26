@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use cockpit_app::state::file_tree::LineCounts;
+use cockpit_app::state::sign_in_card::{Emphasis, TextPart};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
@@ -28,6 +29,8 @@ pub fn AppBar(
     /// The title is a file's name.
     #[props(default)]
     mono: bool,
+    /// What stands before the title.
+    mark: Option<Element>,
     children: Element,
 ) -> Element {
     let phone: Phone = use_context();
@@ -44,6 +47,7 @@ pub fn AppBar(
                 onclick: move |_| phone.back(),
                 Icon { kind: icon, size: 22 }
             }
+            {mark}
             div { class: "appbar-title",
                 h1 { class: if mono { "t mono" } else { "t" }, title: "{title}", "{title}" }
                 if let Some(sub) = sub {
@@ -313,6 +317,29 @@ pub fn Fold(open: bool, #[props(default)] instant: bool, children: Element) -> E
     rsx! {
         div { class, inert: shown.leaving.then_some(true),
             div { class: "fold-clip", {children} }
+        }
+    }
+}
+
+/// A `Fold` that is there at once when its page draws it open.
+#[component]
+pub fn PageFold(open: bool, children: Element) -> Element {
+    let instant = use_hook(|| open);
+    rsx! {
+        Fold { open, instant, {children} }
+    }
+}
+
+/// A sentence whose names stand out.
+#[component]
+pub fn TextParts(parts: Vec<TextPart>) -> Element {
+    rsx! {
+        for (at, part) in parts.into_iter().enumerate() {
+            match part.emphasis {
+                Emphasis::Plain => rsx! { span { key: "{at}", "{part.text}" } },
+                Emphasis::Strong => rsx! { b { key: "{at}", "{part.text}" } },
+                Emphasis::Code => rsx! { code { key: "{at}", class: "card-path", "{part.text}" } },
+            }
         }
     }
 }

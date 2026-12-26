@@ -30,6 +30,7 @@ pub mod acp;
 pub mod agent_changes;
 pub mod files;
 pub mod model_servers;
+pub mod profiles;
 pub mod relocation;
 pub mod terminals;
 

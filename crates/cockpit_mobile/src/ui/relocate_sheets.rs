@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 
 use super::pickers::{ChoiceRow, Mark};
 use super::presence::use_last;
+use super::profiles::profile_mark;
 use crate::phone::Phone;
 
 /// The words beside the machine or the profile the agent has now.
@@ -60,13 +61,19 @@ fn MachineRows(form: RelocateForm) -> Element {
 fn ProfileRows(form: RelocateForm) -> Element {
     let phone: Phone = use_context();
     let agent = form.agent;
-    let choices = relocate::profile_choices(&phone.state.read(), &form);
+    let choices: Vec<_> = {
+        let state = phone.state.read();
+        let choices = relocate::profile_choices(&state, &form).into_iter();
+        choices
+            .map(|choice| (profile_mark(&state, form.machine, choice.label.id), choice))
+            .collect()
+    };
     rsx! {
-        for choice in choices {
+        for (mark , choice) in choices {
             ChoiceRow {
                 key: "{choice.label.id.get()}",
                 name: choice.label.name,
-                mark: Mark::Profile(choice.label.color),
+                mark,
                 aside: choice.blocked.or(choice.own.then_some(OWN)).map(str::to_owned),
                 disabled: choice.blocked.is_some(),
                 chosen: Some(choice.label.id) == form.profile,
