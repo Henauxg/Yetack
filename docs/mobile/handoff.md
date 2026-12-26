@@ -39,26 +39,24 @@ On `main` since the last handoff of 2026-12-22:
 | The chat's "/" list closes once a dictation changes the message | `a9c1252d` |
 | A terminal shown at the size its shell writes for, on both apps | `d7606cc8` |
 | The pages of the profiles and the model servers | `0aaa1b13` |
+| The Letters field in "Add a profile", in both apps, and the width of the port field in "Add a server" | `54cc78da` |
+| The order of the profiles, and their copy to another machine | `d742b8bd` |
 
 ## What is left
 
-The maintainer wants the first two done next, as they said on 2026-12-26. Ask before a design change, with your recommendation, and make a mockup first where the table says so.
+Nothing here is agreed as the next step: ask the maintainer which one comes first. Ask before a design change too, with your recommendation, and make a mockup first for a new screen.
 
 | | What | First |
 |---|---|---|
-| 1 | What the phone's profiles lack: their order, "Copy to another machine", and the Letters field in "Add a profile" | a mockup of the order and of the copy |
-| 2 | The width of the port field in "Add a server" | nothing |
-| 3 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
-| 4 | An app lock | ask whether it is still wanted, and where in the order |
+| 1 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
+| 2 | An app lock | ask whether it is still wanted, and where in the order |
 
-1. **What the phone's profiles lack.** The desktop's page has all three (`ui/profiles.rs` there). It changes the order by a drag, and each app keeps an order of its own. The words and the logic that both apps use are in `cockpit_app`, in `state/profile_cards.rs`.
-2. **The port field in "Add a server"** is as wide as the field beside it. `ui/add_server.rs` gives it the class `narrow`, but the later rule `.field-row > .fl` in the phone's `style.css` overrides the width of `.fl.narrow`.
-3. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
+1. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
    - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
    - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
    - Nobody measured what it costs. The app sends a keepalive to each server every 15 seconds, and each daemon a ping every 30: on mobile data that would keep waking the radio, so the interval has to grow first.
    - The maintainer said on 2026-12-25 that no notification while the phone is locked is fine for now.
-4. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
+2. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
 To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
 
@@ -78,6 +76,8 @@ Do not ask these again.
 - **Notifications.** A banner only when an agent needs the user, not when it finishes. On or off for each agent, in its menu. None in the background for now.
 - **Projects.** A list, then a page for each project (layout A). Delete asks first. The desktop's order by a drag is left out.
 - **Profiles.** A list for each machine, then a page for each profile (layout A), with a line between its parts. A switch, "Use a custom model server", shows the menu of servers. The phone also adds, starts, stops and removes model servers.
+- **The order of the profiles** has a page of its own, where a handle drags each profile (layout A). Each app keeps its own order.
+- **The copy of the profiles** shows the machine they come from, and takes their letters too, in both apps.
 - **CI's APK** is thrown away: that job only checks.
 
 ## To try on a real phone
@@ -91,6 +91,8 @@ The emulator and the demo stood in for all of this. On the maintainer's phone, o
 - Projects, the grouping and open files after Android ended the app.
 - An image from the phone's gallery in a new agent's first message, and the "/" list with the phone's own keyboard.
 - Profiles: add one, sign in with each kind of login, change a field with the phone's own keyboard and go back, and start and stop a model server.
+- The order of the profiles: drag one by its handle. A handle is near the right edge, where Android's back gesture starts. Drag one past the end of a list that scrolls.
+- Copy the profiles from one real server to another.
 - The long press on a project's name. A new rule with the phone's own keyboard up.
 - Dictation: the question before the speech service, Android's own permission, a language to download, words after typed text, Send and Start pressed while it listens, French, and names from a project.
 - The long press on an agent's row and on a file's line. The shortened foot under a diff while a quote waits.
