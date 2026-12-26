@@ -1,6 +1,6 @@
 # The Android app: handoff
 
-Written on 2026-12-25, for an agent on another computer that goes on with the Android app. It says what `main` does not: what was decided, what is left and in which order, what nobody tried, and the traps.
+Written on 2026-12-26, for an agent on another computer that goes on with the Android app. It says what `main` does not: what was decided, what is left and in which order, what nobody tried, and the traps.
 
 This branch, `docs/mobile-handoff`, is not for `main`, which holds no mockups. Work on branches of your own, from `origin/main`. When the state changes, update this page here: merge `main` in, never force-push, and keep private names, hosts and paths out, since the repository is public.
 
@@ -8,9 +8,7 @@ Read first, from `main`: [AGENTS.md](../../AGENTS.md) and [develop.md](../standa
 
 ## Where it stands
 
-Everything built is on `main`, but for one open branch:
-
-- `feat/phone-profiles-page` holds the mockup of the profiles' pages, in `docs/mockups/phone-profiles/`. The maintainer picked its third round. Build it on that branch once `feat/model-server` is on `main`.
+Everything built is on `main`. No branch of the phone's work is open.
 
 The maintainer has never installed the app. They will once the phone's work is done, so no merge waits for a trial on their phone. What to try there is collected [below](#to-try-on-a-real-phone).
 
@@ -40,24 +38,27 @@ On `main` since the last handoff of 2026-12-22:
 | Images and the "/" commands in the new agent form | `39d4d57b` |
 | The chat's "/" list closes once a dictation changes the message | `a9c1252d` |
 | A terminal shown at the size its shell writes for, on both apps | `d7606cc8` |
+| The pages of the profiles and the model servers | `0aaa1b13` |
 
 ## What is left
 
-In the order proposed to the maintainer on 2026-12-25. Ask before a design change, with your recommendation, and make a mockup first where the table says so.
+The maintainer wants the first two done next, as they said on 2026-12-26. Ask before a design change, with your recommendation, and make a mockup first where the table says so.
 
 | | What | First |
 |---|---|---|
-| 1 | A page for the profiles | the merge of `feat/model-server` |
-| 2 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
-| 3 | An app lock | ask whether it is still wanted, and where in the order |
+| 1 | What the phone's profiles lack: their order, "Copy to another machine", and the Letters field in "Add a profile" | a mockup of the order and of the copy |
+| 2 | The width of the port field in "Add a server" | nothing |
+| 3 | Notifications in the background: the maintainer can live without them for now | a measure of the battery |
+| 4 | An app lock | ask whether it is still wanted, and where in the order |
 
-1. **A page for the profiles**, so that the profile menu can offer "Manage profiles" as the desktop's does (`ui/profiles.rs` there). The daemon keeps the profiles, so both apps show the same ones. The maintainer chose layout A: a page for each profile, and the machine as a select menu, as in the agents list. `feat/model-server`, of another session, splits the model servers from the profiles: wait for its merge, then check the mockup against it. The phone manages the model servers too: it adds, starts, stops and removes them. The maintainer wants both apps to have the same features and to share as much code as possible.
-2. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
+1. **What the phone's profiles lack.** The desktop's page has all three (`ui/profiles.rs` there). It changes the order by a drag, and each app keeps an order of its own. The words and the logic that both apps use are in `cockpit_app`, in `state/profile_cards.rs`.
+2. **The port field in "Add a server"** is as wide as the field beside it. `ui/add_server.rs` gives it the class `narrow`, but the later rule `.field-row > .fl` in the phone's `style.css` overrides the width of `.fl.narrow`.
+3. **Notifications in the background.** The banner shows only while the app is open. Android ends the link of an app behind others within minutes.
    - A foreground service could hold the link. Android 14 asks each service for a type. `specialUse` fits a link that stays, and `dataSync` is limited to 6 hours a day once the app targets Android 15. A permanent notification comes with it.
    - Android's pages do not say whether such a service keeps the network while the phone sleeps (Doze). An app exempt from the battery optimization does.
    - Nobody measured what it costs. The app sends a keepalive to each server every 15 seconds, and each daemon a ping every 30: on mobile data that would keep waking the radio, so the interval has to grow first.
    - The maintainer said on 2026-12-25 that no notification while the phone is locked is fine for now.
-3. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
+4. **An app lock**, with the fingerprint or the phone's PIN, when the app opens and after a time away. architecture.md decides it. It is not built, and todos.md does not name it.
 
 To-dos that wait, as the maintainer said: "Find in the chat", and marking the lines a new read of a file changed. Dictation gives Android's recognizer no names from the project: see on a real phone whether it needs them.
 
@@ -76,6 +77,7 @@ Do not ask these again.
 - **APKs** are signed on the maintainer's computer with its debug key. No signing key goes to GitHub.
 - **Notifications.** A banner only when an agent needs the user, not when it finishes. On or off for each agent, in its menu. None in the background for now.
 - **Projects.** A list, then a page for each project (layout A). Delete asks first. The desktop's order by a drag is left out.
+- **Profiles.** A list for each machine, then a page for each profile (layout A), with a line between its parts. A switch, "Use a custom model server", shows the menu of servers. The phone also adds, starts, stops and removes model servers.
 - **CI's APK** is thrown away: that job only checks.
 
 ## To try on a real phone
@@ -88,6 +90,7 @@ The emulator and the demo stood in for all of this. On the maintainer's phone, o
 - The banner: another agent asks while a chat, a file or a form is open. The swipe up, and Open.
 - Projects, the grouping and open files after Android ended the app.
 - An image from the phone's gallery in a new agent's first message, and the "/" list with the phone's own keyboard.
+- Profiles: add one, sign in with each kind of login, change a field with the phone's own keyboard and go back, and start and stop a model server.
 - The long press on a project's name. A new rule with the phone's own keyboard up.
 - Dictation: the question before the speech service, Android's own permission, a language to download, words after typed text, Send and Start pressed while it listens, French, and names from a project.
 - The long press on an agent's row and on a file's line. The shortened foot under a diff while a quote waits.
