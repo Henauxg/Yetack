@@ -138,6 +138,10 @@
     grid-template-columns: minmax(0, 1fr) 74px;
   }
 
+  .form-row > .letters-field + .field-group {
+    grid-column: 1 / -1;
+  }
+
   .page-footer.row {
     flex-direction: column;
     align-items: stretch;
