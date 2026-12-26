@@ -551,7 +551,7 @@ pub struct ProfilePrefs {
 pub const MAX_PROFILE_LETTERS: usize = 3;
 
 /// The letters that stand for a profile on an agent's badge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub struct ProfileLetters(String);
 
@@ -635,11 +635,13 @@ impl ProfilePrefs {
             .unwrap_or_else(|| ProfileColor::for_id(profile))
     }
 
+    pub fn chosen_letters(&self, machine: &str, profile: ProfileId) -> Option<&ProfileLetters> {
+        self.letters.get(machine)?.get(&profile)
+    }
+
     /// The profile's chosen letters, else those its name gives.
     pub fn letters(&self, machine: &str, profile: ProfileId, name: &str) -> ProfileLetters {
-        self.letters
-            .get(machine)
-            .and_then(|letters| letters.get(&profile))
+        self.chosen_letters(machine, profile)
             .cloned()
             .unwrap_or_else(|| ProfileLetters::of_name(name))
     }

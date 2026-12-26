@@ -6099,6 +6099,113 @@ button.map-row:active {
   color: var(--muted);
 }
 
+/* The rows of "Order of the profiles", which a script drags by their handles. */
+.list-hint {
+  padding: 0 2px 12px;
+}
+.order-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 6px 4px 6px 14px;
+  user-select: none;
+  -webkit-user-select: none;
+  /* A row that a drop moves in the page would fade in again. */
+  animation: none;
+  transition:
+    transform var(--motion-in) var(--ease-out),
+    background var(--motion-hover) var(--ease),
+    border-color var(--motion-hover) var(--ease),
+    box-shadow var(--motion-hover) var(--ease);
+}
+.order-row .choice-text,
+.copy-row .choice-text {
+  flex: 1 1 auto;
+}
+.order-row.lifted {
+  position: relative;
+  z-index: 1;
+  border-color: var(--line-strong);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+/* The row follows the finger, then slides to its place. */
+.order-row.lifted:not(.landing) {
+  transition-property: background, border-color, box-shadow;
+}
+.placed .order-row {
+  transition: none;
+}
+.row-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+}
+.lifted .row-handle {
+  color: var(--text);
+  cursor: grabbing;
+}
+
+/* "Copy profiles". */
+.copy-machines {
+  padding-bottom: 14px;
+}
+.copy-from {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  font-size: 14.5px;
+}
+.copy-row {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  text-align: left;
+  transition: background var(--motion-hover) var(--ease);
+}
+.copy-row:active {
+  background: var(--pressed);
+}
+.copy-row:disabled {
+  background: none;
+  opacity: 0.55;
+}
+.copy-row .choice-sub {
+  white-space: normal;
+}
+.copy-box {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 6px;
+  color: transparent;
+  transition:
+    background var(--motion-hover) var(--ease),
+    border-color var(--motion-hover) var(--ease),
+    color var(--motion-hover) var(--ease);
+}
+.copy-row[aria-checked="true"] .copy-box {
+  border-color: var(--teal);
+  background: var(--teal);
+  color: var(--bg);
+}
+
 /* The gap is each card's own, so that it folds away with its card. */
 .profile-cards {
   display: flex;

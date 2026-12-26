@@ -103,6 +103,10 @@ pub enum Scene {
     ProfileProgram,
     AddModelServer,
     RemoveProfile,
+    ProfilesMenu,
+    ProfileOrder,
+    CopyProfiles,
+    CopyTarget,
     Blocks,
     McpServers,
     McpServer,
@@ -380,6 +384,10 @@ pub fn scene(scene: Scene) -> (AppState, PhoneState) {
         }
         Scene::Profiles
         | Scene::ProfilesMachine
+        | Scene::ProfilesMenu
+        | Scene::ProfileOrder
+        | Scene::CopyProfiles
+        | Scene::CopyTarget
         | Scene::Profile
         | Scene::ProfileSignIn
         | Scene::ProfileBilling
@@ -489,6 +497,18 @@ fn open_profiles(state: &mut AppState, phone: &mut PhoneState, scene: Scene) {
     let small = ModelServerId::new(sample::model_servers::CODER_SMALL);
     match scene {
         Scene::ProfilesMachine => phone.picker = Some(Picker::ProfilesMachine),
+        Scene::ProfilesMenu => phone.picker = Some(Picker::Profiles),
+        Scene::ProfileOrder => phone.open(Screen::ProfileOrder),
+        Scene::CopyProfiles | Scene::CopyTarget => {
+            // The other machine has the first profile alone, so that the copy has some to add.
+            if let Some(other) = state.machines.get_mut(MachineId::new(1)) {
+                other.profiles.truncate(1);
+            }
+            phone.open_copy_profiles(state);
+            if scene == Scene::CopyTarget {
+                phone.picker = Some(Picker::CopyTarget);
+            }
+        }
         Scene::Profile => phone.open_profile(state, ProfileId::DEFAULT),
         Scene::ProfileSignIn => phone.open_profile(state, ProfileId::new(WORK_PROFILE)),
         Scene::ProfileBilling => phone.open_profile(state, console),
@@ -1269,6 +1289,10 @@ mod tests {
                 "profile-program",
                 "add-model-server",
                 "remove-profile",
+                "profiles-menu",
+                "profile-order",
+                "copy-profiles",
+                "copy-target",
                 "blocks",
                 "mcp-servers",
                 "mcp-server",

@@ -868,6 +868,7 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
     };
     let several_programs = groups.len() > 1;
     let other_machines = !machines.is_empty();
+    let offers_copy = profile_copy::is_offered(&cockpit.state.read(), machine);
     let menu_open = view.machine_menu;
     let close = move |_| cockpit.update(|state| pages::close(state, PageKey::Profiles));
     let server_menu = view.server_menu;
@@ -940,11 +941,11 @@ pub fn ProfilesListPage(view: ProfilesView) -> Element {
                         "{ADD_LABEL}"
                     }
                 }
-                if !older_daemon && other_machines {
+                if offers_copy {
                     button {
                         class: "button",
                         onclick: move |_| cockpit.update(profile_copy::open),
-                        "Copy to another machine"
+                        "{profile_copy::OPEN_LABEL}"
                     }
                 }
                 span { class: "spacer" }

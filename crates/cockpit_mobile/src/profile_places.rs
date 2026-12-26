@@ -4,7 +4,7 @@
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::pages::{self, PageKey};
 use cockpit_app::state::profiles::{self, ProfilesPage};
-use cockpit_app::state::{AppState, Drafts, Outgoing, model_servers};
+use cockpit_app::state::{AppState, Drafts, Outgoing, model_servers, profile_copy};
 use cockpit_protocol::{ModelServerId, ProfileId};
 
 use crate::phone_state::{PhoneState, Picker, Screen};
@@ -16,6 +16,8 @@ impl Screen {
             Self::Profiles
                 | Self::Profile(..)
                 | Self::AddProfile
+                | Self::ProfileOrder
+                | Self::CopyProfiles
                 | Self::ModelServer(..)
                 | Self::AddModelServer
         )
@@ -50,8 +52,7 @@ fn screens_of(page: Option<&ProfilesPage>) -> Vec<Screen> {
             screens.push(Screen::AddModelServer);
             screens
         }
-        // The phone has no screen that copies profiles to another machine.
-        Some(ProfilesPage::Copy(_)) => vec![Screen::Profiles],
+        Some(ProfilesPage::Copy(_)) => vec![Screen::Profiles, Screen::CopyProfiles],
     }
 }
 
@@ -120,6 +121,24 @@ impl PhoneState {
     pub fn open_add_profile(&mut self, state: &mut AppState, drafts: &mut Drafts) {
         profiles::open_add_profile(state, drafts);
         self.follow_profiles(state);
+    }
+
+    pub fn open_copy_profiles(&mut self, state: &mut AppState) {
+        self.picker = None;
+        profile_copy::open(state);
+        self.follow_profiles(state);
+    }
+
+    pub fn pick_copy_target(&mut self, state: &mut AppState, machine: MachineId) {
+        self.picker = None;
+        profile_copy::pick_target(state, machine);
+    }
+
+    /// Copies the ticked profiles, and shows those of the machine they go to.
+    pub fn copy_profiles(&mut self, state: &mut AppState) -> Vec<Outgoing> {
+        let sent = profile_copy::copy(state);
+        self.follow_profiles(state);
+        sent
     }
 
     /// Opens "Add a model server". A profile whose page or form shows picks it once it is added.
@@ -205,6 +224,10 @@ impl PhoneState {
                 Some(Screen::Profile(..) | Screen::ModelServer(..)) => profiles::close_cards(state),
                 Some(Screen::AddProfile) => profiles::close_add_profile(state),
                 Some(Screen::AddModelServer) => model_servers::close_add(state),
+                Some(Screen::CopyProfiles) => profile_copy::back(state),
+                Some(Screen::ProfileOrder) => {
+                    self.screens.pop();
+                }
                 _ => {}
             }
         }
@@ -215,7 +238,10 @@ impl PhoneState {
     /// profile or a server.
     pub fn profiles_moved(&self, state: &AppState) -> bool {
         let screens = self.screens.iter().copied();
-        let shown: Vec<Screen> = screens.filter(|screen| screen.is_of_profiles()).collect();
+        // The shared page knows nothing of the order's.
+        let shown: Vec<Screen> = screens
+            .filter(|screen| screen.is_of_profiles() && *screen != Screen::ProfileOrder)
+            .collect();
         shown != screens_of(state.ui.pages.profiles())
             || (self.picker == Some(Picker::ModelServer)) != picks_server(state)
     }
@@ -227,8 +253,12 @@ impl PhoneState {
             // The new profile's page signs in to it.
             profiles::close_add_profile(state);
         }
+        let orders = self.screens.contains(&Screen::ProfileOrder);
         self.screens.retain(|screen| !screen.is_of_profiles());
         self.screens.extend(screens_of(state.ui.pages.profiles()));
+        if orders && self.screens.last() == Some(&Screen::Profiles) {
+            self.screens.push(Screen::ProfileOrder);
+        }
         if picks_server(state) {
             self.picker = Some(Picker::ModelServer);
         } else {
@@ -338,6 +368,69 @@ mod tests {
             phone.screens.last(),
             Some(&Screen::ModelServer(ATLAS, large()))
         );
+    }
+
+    /// An event of a daemon makes the phone follow the shared page, which has no page of the order.
+    #[test]
+    fn the_order_stays_open_as_the_list_changes_and_back_leaves_it() {
+        let (mut state, mut phone, _) = listed();
+        phone.open(Screen::ProfileOrder);
+
+        assert!(!phone.profiles_moved(&state));
+        phone.follow_profiles(&mut state);
+        let followed = phone.screens.clone();
+        assert!(phone.leaves_profiles());
+        phone.leave_profiles(&mut state);
+
+        assert_eq!(
+            followed,
+            [Screen::Machines, Screen::Profiles, Screen::ProfileOrder]
+        );
+        assert_eq!(phone.screens, [Screen::Machines, Screen::Profiles]);
+    }
+
+    #[test]
+    fn copied_profiles_show_on_the_machine_they_go_to() {
+        let (mut state, mut phone, mut drafts) = listed();
+        let kestrel = MachineId::new(1);
+        state
+            .machines
+            .get_mut(kestrel)
+            .unwrap()
+            .profiles
+            .truncate(1);
+        phone.picker = Some(Picker::Profiles);
+        phone.open_copy_profiles(&mut state);
+        let opened = (phone.picker, phone.screens.clone());
+
+        let sent = phone.copy_profiles(&mut state);
+        answer(&mut state, &mut phone, &mut drafts, sent);
+
+        let copy = [Screen::Machines, Screen::Profiles, Screen::CopyProfiles];
+        assert_eq!(opened, (None, copy.to_vec()));
+        assert_eq!(phone.screens, [Screen::Machines, Screen::Profiles]);
+        let shown = state.ui.pages.profiles().map(ProfilesPage::machine);
+        assert_eq!(shown, Some(kestrel));
+        let names = |machine| -> Vec<String> {
+            let labels = profiles::labels(&state, machine).into_iter();
+            labels.map(|label| label.name).collect()
+        };
+        assert_eq!(names(kestrel), names(ATLAS));
+    }
+
+    #[test]
+    fn back_leaves_the_copy_for_the_list_it_came_from() {
+        let (mut state, mut phone, _) = listed();
+        phone.open_copy_profiles(&mut state);
+        phone.picker = Some(Picker::CopyTarget);
+
+        assert!(!phone.leaves_profiles());
+        phone.back();
+        phone.leave_profiles(&mut state);
+
+        assert_eq!(phone.screens, [Screen::Machines, Screen::Profiles]);
+        let shown = state.ui.pages.profiles().map(ProfilesPage::machine);
+        assert_eq!(shown, Some(ATLAS));
     }
 
     #[test]

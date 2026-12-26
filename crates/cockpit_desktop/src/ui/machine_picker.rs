@@ -114,7 +114,7 @@ pub fn MachinePicker(
                         span { class: "name-badge-text", "{name.name}" }
                     },
                     None => rsx! {
-                        span { class: "name-badge-text", "Pick a machine" }
+                        span { class: "name-badge-text", "{machine_picker::NO_PICK}" }
                     },
                 }
                 Icon { kind: IconKind::ChevronDown, size: 12 }

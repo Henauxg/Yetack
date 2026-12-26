@@ -58,6 +58,10 @@ pub enum Screen {
     Profiles,
     Profile(MachineId, ProfileId),
     AddProfile,
+    /// The page that changes the order of the profiles.
+    ProfileOrder,
+    /// The page that copies the profiles to another machine.
+    CopyProfiles,
     ModelServer(MachineId, ModelServerId),
     AddModelServer,
     Agent(AgentId),
@@ -132,6 +136,10 @@ pub enum Picker {
     DeleteProject(ProjectId),
     /// The machine whose profiles show.
     ProfilesMachine,
+    /// The menu of the list of profiles: their order and their copy.
+    Profiles,
+    /// The machine that the profiles are copied to.
+    CopyTarget,
     /// The program of the profile to add.
     ProfileProgram,
     /// The model server of the profile whose page or form shows.
@@ -656,7 +664,12 @@ impl PhoneState {
                 projects::kept(state, *project).is_some()
             }
             Picker::Relocate(agent, _) => state.ui.pages.relocate(*agent).is_some(),
-            Picker::ProfilesMachine | Picker::ModelServer => state.ui.pages.profiles().is_some(),
+            Picker::ProfilesMachine | Picker::Profiles | Picker::ModelServer => {
+                state.ui.pages.profiles().is_some()
+            }
+            Picker::CopyTarget => {
+                matches!(state.ui.pages.profiles(), Some(ProfilesPage::Copy(_)))
+            }
             Picker::ProfileProgram => {
                 matches!(state.ui.pages.profiles(), Some(ProfilesPage::Add(_)))
             }
@@ -732,6 +745,8 @@ impl PhoneState {
                 | Screen::Profiles
                 | Screen::Profile(..)
                 | Screen::AddProfile
+                | Screen::ProfileOrder
+                | Screen::CopyProfiles
                 | Screen::ModelServer(..)
                 | Screen::AddModelServer
                 | Screen::Agent(_)

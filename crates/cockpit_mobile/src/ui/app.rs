@@ -8,6 +8,7 @@ use super::agent_page::AgentPage;
 use super::agents::Agents;
 use super::banner::AgentBanner;
 use super::blocks::BlocksPage;
+use super::copy_profiles::CopyProfiles;
 use super::file::FilePage;
 use super::files::FilesPage;
 use super::folder_page::FolderPage;
@@ -19,6 +20,7 @@ use super::new_agent::NewAgent;
 use super::notes::Notes;
 use super::pickers::PickerSheet;
 use super::presence::use_presence;
+use super::profile_order::ProfileOrder;
 use super::profiles::{ProfileList, ProfilePage};
 use super::projects::{ProjectPage, ProjectsPage};
 use super::relocate::RelocatePage;
@@ -130,6 +132,8 @@ fn LayerScreen(screen: Screen, leaving: bool, top: bool) -> Element {
                 Screen::Profiles => rsx! { ProfileList {} },
                 Screen::Profile(machine, profile) => rsx! { ProfilePage { machine, profile } },
                 Screen::AddProfile => rsx! { AddProfile {} },
+                Screen::ProfileOrder => rsx! { ProfileOrder {} },
+                Screen::CopyProfiles => rsx! { CopyProfiles {} },
                 Screen::ModelServer(machine, server) => rsx! { ModelServerPage { machine, server } },
                 Screen::AddModelServer => rsx! { AddModelServer {} },
                 Screen::Agent(agent) => rsx! { AgentPage { agent, leaving } },

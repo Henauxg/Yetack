@@ -316,11 +316,12 @@ pub enum Purpose {
         profile: ProfileId,
     },
     /// `profiles.add` or `profiles.change` from the "Copy profiles" page: the profile `name`
-    /// of the machine `from`, with its color there.
+    /// of the machine `from`, with its color there and the letters chosen for it, if any.
     ProfileCopied {
         from: MachineId,
         name: String,
         color: ProfileColor,
+        letters: ProfileLetters,
     },
     /// `daemon.set_claude_command` from the Machines page. A request that did not reach the
     /// daemon goes again at its next connection.
@@ -1245,9 +1246,14 @@ pub fn apply_response(
             };
             profile_usage::refreshed(state, machine, profile, outcome);
         }
-        Purpose::ProfileCopied { from, name, color } => {
+        Purpose::ProfileCopied {
+            from,
+            name,
+            color,
+            letters,
+        } => {
             let result = result.map_err(|failure| failure.message);
-            profile_copy::copied(state, machine, from, &name, color, result);
+            profile_copy::copied(state, machine, from, &name, color, &letters, result);
         }
         Purpose::ClaudeCommand { command, change } => {
             let answer = match result {

@@ -13,6 +13,7 @@ pub enum IconKind {
     BellOff,
     Bolt,
     Mic,
+    Order,
     Branch,
     Check,
     ChevronDown,
@@ -28,6 +29,7 @@ pub enum IconKind {
     File,
     Flag,
     Folder,
+    Handle,
     Fork,
     Info,
     Key,
@@ -68,6 +70,9 @@ impl IconKind {
             Self::ArrowUp => r#"<path d="M12 19V5"></path><path d="M6 11l6-6 6 6"></path>"#,
             Self::Mic => {
                 r#"<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><path d="M12 19v3"></path>"#
+            }
+            Self::Order => {
+                r#"<path d="M8 19V5"></path><path d="M4 9l4-4 4 4"></path><path d="M16 5v14"></path><path d="M12 15l4 4 4-4"></path>"#
             }
             Self::Bolt => r#"<path d="M13 3L5 14h6l-1 7 8-11h-6z"></path>"#,
             Self::Branch => {
@@ -110,6 +115,7 @@ impl IconKind {
             Self::Folder => {
                 r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>"#
             }
+            Self::Handle => r#"<path d="M5 9h14"></path><path d="M5 15h14"></path>"#,
             Self::Info => {
                 r#"<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path>"#
             }
