@@ -25,6 +25,15 @@ interface Window {
   yetackSpeech?: SpeechRecognizer;
   /** Takes what that recognizer says: the mobile app's `ui/dictation.js`. */
   yetackHeard?: (event: SpeechEvent) => void;
+  /** Android's side of the app lock: the mobile app's `android/AppLock.kt`, or the demo's. */
+  yetackLock?: {
+    ask(title: string): void;
+    guard(on: boolean): void;
+    uncover(number: number): void;
+    openSettings(): void;
+  };
+  /** Takes what that side says, as `app_lock.rs` reads it: the mobile app's `ui/lock.js`. */
+  yetackLockSaid?: (event: { type: string; [field: string]: unknown }) => void;
 }
 
 /** What `speech.rs` reads, and how loud the voice is, from 0 to 1, which stays in the page. */

@@ -48,6 +48,7 @@ pub enum Screen {
     Machines,
     AddServer,
     SshKey,
+    Settings,
     /// What a server waits for the user to settle.
     Stop(MachineId),
     /// The projects, each of which opens its page.
@@ -158,6 +159,8 @@ pub enum Picker {
     DictationDownload,
     /// The question before the voice goes to the phone's speech service.
     DictationService,
+    /// How long the user may be away before the app locks.
+    LockAfter,
 }
 
 /// A command that waits for the terminal it was asked with.
@@ -684,7 +687,8 @@ impl PhoneState {
             | Picker::Grouping
             | Picker::DictationLanguage
             | Picker::DictationDownload
-            | Picker::DictationService => true,
+            | Picker::DictationService
+            | Picker::LockAfter => true,
         })
     }
 
@@ -740,6 +744,7 @@ impl PhoneState {
                 | Screen::RelocateFolder(_)
                 | Screen::AddServer
                 | Screen::SshKey
+                | Screen::Settings
                 | Screen::Projects
                 | Screen::Project
                 | Screen::Profiles

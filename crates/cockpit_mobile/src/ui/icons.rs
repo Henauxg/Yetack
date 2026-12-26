@@ -31,6 +31,7 @@ pub enum IconKind {
     Folder,
     Handle,
     Fork,
+    Gear,
     Info,
     Key,
     List,
@@ -116,6 +117,9 @@ impl IconKind {
                 r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>"#
             }
             Self::Handle => r#"<path d="M5 9h14"></path><path d="M5 15h14"></path>"#,
+            Self::Gear => {
+                r#"<path d="M10.3 3h3.4l.5 2.4 1.7 1 2.3-.8 1.7 3-1.8 1.6v2l1.8 1.6-1.7 3-2.3-.8-1.7 1-.5 2.4h-3.4l-.5-2.4-1.7-1-2.3.8-1.7-3 1.8-1.6v-2L4.1 8.6l1.7-3 2.3.8 1.7-1z"></path><circle cx="12" cy="11.2" r="2.6"></circle>"#
+            }
             Self::Info => {
                 r#"<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path>"#
             }

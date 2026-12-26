@@ -105,6 +105,11 @@ pub fn reopens_page() -> bool {
     false
 }
 
+/// Only a phone asks for its PIN: the window never locks.
+pub fn has_pin() -> bool {
+    false
+}
+
 pub fn launch(startup: Startup) {
     let window = WindowBuilder::new()
         .with_title(APP_NAME)

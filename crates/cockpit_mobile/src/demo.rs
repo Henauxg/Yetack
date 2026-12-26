@@ -33,6 +33,7 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::add_server_form::FormError;
 use crate::agents_view::FilterChoice;
+use crate::app_lock::{AppLock, LockSettings};
 use crate::demo_profiles::{self, ACP_PROFILE, CODEX_PROFILE, CONSOLE_PROFILE, WORK_PROFILE};
 use crate::dictation::{Ask, Dictation, Field, REFUSED};
 use crate::key::{KeyPlace, PhoneKey};
@@ -133,6 +134,18 @@ pub enum Scene {
     DictationRefused,
     Banner,
     Problem,
+    Settings,
+    LockTimes,
+    NoPin,
+    Locked,
+}
+
+/// The lock of a scene. Only `Locked` starts locked, and Unlock opens it.
+pub fn lock(scene: Scene) -> AppLock {
+    if scene == Scene::NoPin {
+        return AppLock::new(LockSettings::default(), /* is_secure */ false);
+    }
+    AppLock::made_up(scene == Scene::Locked)
 }
 
 /// The dictation a scene opens on: one into the first agent's message, or what a menu asks about.
@@ -245,7 +258,13 @@ fn edit_approval() -> TranscriptItem {
 pub fn scene(scene: Scene) -> (AppState, PhoneState) {
     let (mut state, mut phone) = agents();
     match scene {
-        Scene::Agents => {}
+        Scene::Agents | Scene::Locked => {}
+        Scene::Settings | Scene::LockTimes | Scene::NoPin => {
+            phone.open(Screen::Settings);
+            if scene == Scene::LockTimes {
+                phone.picker = Some(Picker::LockAfter);
+            }
+        }
         Scene::Filtered => {
             FilterChoice::Status(AgentStatus::NeedsYou).choose(&mut state);
             phone.project = Some(project_key(LEDGER));
@@ -1319,6 +1338,10 @@ mod tests {
                 "dictation-refused",
                 "banner",
                 "problem",
+                "settings",
+                "lock-times",
+                "no-pin",
+                "locked",
             ]
         );
     }

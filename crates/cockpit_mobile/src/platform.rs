@@ -8,6 +8,6 @@ mod image_requests;
 mod window;
 
 #[cfg(target_os = "android")]
-pub use android::{Android, JavaError, Platform, launch, reopens_page};
+pub use android::{Android, JavaError, Platform, has_pin, launch, reopens_page};
 #[cfg(not(target_os = "android"))]
-pub use window::{Platform, launch, reopens_page};
+pub use window::{Platform, has_pin, launch, reopens_page};

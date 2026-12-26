@@ -40,6 +40,11 @@ pub fn Agents() -> Element {
                 marked,
                 onclick: move |()| phone.open(Screen::Machines),
             }
+            TapButton {
+                icon: IconKind::Gear,
+                label: "Settings",
+                onclick: move |()| phone.open(Screen::Settings),
+            }
         }
         if let Some(problem) = &own.problem {
             div { class: "problem",

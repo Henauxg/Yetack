@@ -18,7 +18,7 @@ delete-project profiles profiles-machine profile profile-sign-in profile-billing
 profile-code profile-server pick-server model-server model-server-failed add-profile \
 profile-program add-model-server remove-profile profiles-menu profile-order copy-profiles \
 copy-target blocks mcp-servers mcp-server mcp-sign-in problem \
-working-folder move move-far move-folder folder-gone}
+working-folder move move-far move-folder folder-gone settings lock-times no-pin locked}
 [ -x "$app" ] || { echo "build $app first: cargo build -p cockpit_mobile --features app" >&2; exit 1; }
 
 # Other sessions may take screenshots on this machine, so use the first free display from 160.

@@ -31,6 +31,7 @@ use super::presence::{use_last, use_presence};
 use super::profiles::{AskRemoveProfile, ProfilesMachines, ProfilesMenu};
 use super::projects::{self, AskDeleteProject, NewRule};
 use super::relocate_sheets::{self, RelocateChoices};
+use super::settings::{self, LockTimes};
 use super::subagent_page::SubagentMenu;
 use super::working_folder::{self, WorkingFolder};
 use super::{attachments, composer, model_servers, profiles};
@@ -81,6 +82,7 @@ pub fn PickerSheet() -> Element {
         Picker::Subagent(..) => "Subagent",
         Picker::DictationLanguage => dictation::LANGUAGE_TITLE,
         Picker::DictationDownload | Picker::DictationService => "Dictation",
+        Picker::LockAfter => settings::TIMES_TITLE,
     };
     rsx! {
         div {
@@ -148,6 +150,7 @@ fn Sheet(picker: Picker, title: &'static str) -> Element {
                             Picker::Model(agent) => rsx! { ModelChoices { agent } },
                             Picker::Mode(agent) => rsx! { ModeChoices { agent } },
                             Picker::DictationLanguage => rsx! { DictationLanguages {} },
+                            Picker::LockAfter => rsx! { LockTimes {} },
                             Picker::Commands(_)
                             | Picker::Agent(_)
                             | Picker::AgentRow(_)

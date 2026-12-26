@@ -22,6 +22,7 @@ use cockpit_protocol::{AgentId, Image, Request, TerminalChange, TerminalUpdate, 
 use dioxus::prelude::*;
 use tokio::sync::mpsc;
 
+use crate::app_lock::{AppLock, LockSettings};
 use crate::dictation::{Dictation, DictationSettings, Phase};
 use crate::key::PhoneKey;
 use crate::needs_user::NeedsUser;
@@ -77,6 +78,9 @@ pub struct Phone {
     pub speech: CopyValue<Option<document::Eval>>,
     /// Whether the app is in front of the others.
     pub is_in_front: Signal<bool>,
+    pub lock: Signal<AppLock>,
+    /// The page's script that reaches Android's side of the lock, once it runs.
+    pub lock_script: Signal<Option<document::Eval>>,
 }
 
 impl Phone {
@@ -291,6 +295,24 @@ impl Phone {
         self.keep_prefs();
     }
 
+    /// Whether the user sees the app's pages: it is in front, and not locked.
+    pub fn is_seen(&self) -> bool {
+        (self.is_in_front)() && !self.lock.read().is_locked()
+    }
+
+    pub fn save_lock(&self, settings: LockSettings) {
+        if let Some(storage) = self.storage.peek().as_ref()
+            && let Err(error) = storage.save_lock(settings)
+        {
+            let error = state::error_chain(&error);
+            self.update(|state, _| {
+                state
+                    .ui
+                    .report(format!("The app lock's settings were not saved: {error}"));
+            });
+        }
+    }
+
     pub fn save_dictation(&self, settings: &DictationSettings) {
         if let Some(storage) = self.storage.peek().as_ref()
             && let Err(error) = storage.save_dictation(settings)
@@ -367,6 +389,7 @@ pub fn use_phone(startup: Startup) -> Phone {
         state: initial,
         phone: initial_phone,
         dictation,
+        lock,
         run,
         images,
     } = startup;
@@ -421,6 +444,8 @@ pub fn use_phone(startup: Startup) -> Phone {
     let dictation = use_signal(move || dictation);
     let speech = use_hook(|| CopyValue::new(None));
     let is_in_front = use_signal(|| true);
+    let lock = use_signal(move || lock);
+    let lock_script = use_signal(|| None);
     let provided = use_context_provider(|| Phone {
         state,
         phone,
@@ -434,6 +459,8 @@ pub fn use_phone(startup: Startup) -> Phone {
         dictation,
         speech,
         is_in_front,
+        lock,
+        lock_script,
     });
     use_unsent_kept(provided);
     use_prefs_kept(provided);
@@ -995,6 +1022,7 @@ pub mod testing {
             phone,
             run: Run::Still,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         VirtualDom::new_with_props(Root, startup).with_root_context(Page(page))
@@ -1035,6 +1063,7 @@ mod tests {
     use dioxus::dioxus_core::NoOpMutations;
 
     use super::*;
+    use crate::app_lock::LockAfter;
     use crate::page_images::PageImages;
 
     #[expect(non_snake_case, reason = "a component")]
@@ -1058,6 +1087,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1101,12 +1131,33 @@ mod tests {
             phone,
             run: Run::Live(storage),
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
         dom.rebuild_in_place();
         let phone = dom.in_scope(ScopeId::APP, consume_context::<Phone>);
         (dom, phone)
+    }
+
+    #[tokio::test]
+    async fn a_choice_for_the_lock_that_is_not_saved_shows_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dom, phone) = live(temp.path());
+        let errors = || phone.state.peek().ui.errors.len();
+        let choose = |after| {
+            dom.in_scope(ScopeId::APP, || {
+                phone.step_lock(|lock| lock.lock_after(after));
+            });
+        };
+
+        choose(LockAfter::Hour);
+        let saved = errors();
+        std::fs::remove_file(temp.path().join("lock.json")).unwrap();
+        std::fs::create_dir(temp.path().join("lock.json")).unwrap();
+        choose(LockAfter::Leaving);
+
+        assert_eq!((saved, errors()), (0, 1));
     }
 
     #[tokio::test]
@@ -1245,6 +1296,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1320,6 +1372,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1360,6 +1413,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1397,6 +1451,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1440,6 +1495,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1478,6 +1534,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);
@@ -1518,6 +1575,7 @@ mod tests {
             state,
             phone,
             dictation: Dictation::default(),
+            lock: AppLock::made_up(/* is_locked */ false),
             images: PageImages::default(),
         };
         let mut dom = VirtualDom::new_with_props(Root, startup);

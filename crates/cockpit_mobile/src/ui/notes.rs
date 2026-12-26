@@ -103,11 +103,11 @@ fn close(phone: Phone, mut leaving: Signal<BTreeSet<u32>>, id: u32) {
 }
 
 /// Closes the notes that go by themselves once their time is over. It counts only while there is
-/// one, and while the app is in front: what an action did behind others waits for the user.
+/// one, and while the user sees the app: a note that comes behind others or under the lock waits.
 fn use_passing(phone: Phone, leaving: Signal<BTreeSet<u32>>) {
     let mut ages = use_hook(|| CopyValue::new(NoteAges::default()));
     let mut counting = use_hook(|| CopyValue::new(None::<Task>));
-    let counts = use_memo(move || (phone.is_in_front)() && !passing(phone).is_empty());
+    let counts = use_memo(move || phone.is_seen() && !passing(phone).is_empty());
     use_effect(move || {
         let counts = counts();
         if let Some(task) = counting.take() {
@@ -143,6 +143,7 @@ mod tests {
     use cockpit_app::state::note_ages::NOTE_LIFE;
 
     use super::*;
+    use crate::app_lock::AppLock;
     use crate::demo;
     use crate::phone::testing;
 
@@ -223,6 +224,29 @@ mod tests {
         testing::run_for(&mut dom, NOTE_LIFE + TICK * 4).await;
 
         assert_eq!(behind, ["Moved to kestrel"]);
+        assert_eq!(texts(phone), [""; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_note_that_comes_under_the_lock_waits_for_the_user() {
+        let (state, own) = demo::agents();
+        let mut dom = testing::dom(state, own, page);
+        dom.rebuild_in_place();
+        let phone = testing::phone(&dom);
+        let mut lock = phone.lock;
+        dom.in_scope(ScopeId::APP, || {
+            lock.set(AppLock::made_up(/* is_locked */ true));
+            phone.update(|state, _| state.ui.inform("Moved to kestrel".to_owned()));
+        });
+
+        testing::run_for(&mut dom, NOTE_LIFE * 10).await;
+        let locked = texts(phone);
+        dom.in_scope(ScopeId::APP, || {
+            lock.set(AppLock::made_up(/* is_locked */ false));
+        });
+        testing::run_for(&mut dom, NOTE_LIFE + TICK * 4).await;
+
+        assert_eq!(locked, ["Moved to kestrel"]);
         assert_eq!(texts(phone), [""; 0]);
     }
 }
