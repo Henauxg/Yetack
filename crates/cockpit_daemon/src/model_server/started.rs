@@ -249,8 +249,11 @@ impl StartedServers {
         stops.join_all().await;
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the servers must still stop, or they outlive the daemon, and any `Servers` is valid after a panicking holder"
+    )]
     fn lock(&self) -> MutexGuard<'_, Servers> {
-        // The servers must still stop: any value of `Servers` is valid after a panicking holder.
         self.servers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

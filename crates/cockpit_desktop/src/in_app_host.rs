@@ -121,7 +121,10 @@ impl InAppHost {
         loop {
             match self.shared.hosted.try_lock() {
                 Ok(hosted) => return self.stop(hosted),
-                // A stop must run: any value of `Hosted` is valid after a panicking holder.
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a stop must run, or the agents' processes outlive the app, and any `Hosted` is valid after a panicking holder"
+                )]
                 Err(TryLockError::Poisoned(poisoned)) => return self.stop(poisoned.into_inner()),
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(PANIC_LOCK_RETRY);
@@ -139,7 +142,10 @@ impl InAppHost {
     fn may_host(&self) -> bool {
         match self.shared.hosted.try_lock() {
             Ok(hosted) => !matches!(*hosted, Hosted::Stopped),
-            // Any value of `Hosted` is valid after a panicking holder.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "it decides whether a panic stops the daemon, whose agents' processes would outlive the app, and any `Hosted` is valid after a panicking holder"
+            )]
             Err(TryLockError::Poisoned(poisoned)) => {
                 !matches!(*poisoned.into_inner(), Hosted::Stopped)
             }
@@ -149,13 +155,16 @@ impl InAppHost {
 
     fn stop(&self, hosted: MutexGuard<'_, Hosted>) {
         let running = {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a stop must run, or the agents' processes outlive the app, and any `Hosted` is valid after a panicking holder"
+            )]
             let (mut hosted, _) = self
                 .shared
                 .start_ended
                 .wait_timeout_while(hosted, START_WAIT, |hosted| {
                     matches!(hosted, Hosted::Starting { .. })
                 })
-                // A stop must run: any value of `Hosted` is valid after a panicking holder.
                 .unwrap_or_else(PoisonError::into_inner);
             match std::mem::take(&mut *hosted) {
                 Hosted::Running(running) => running,
@@ -190,8 +199,11 @@ impl InAppHost {
 }
 
 impl Shared {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "starts and stops must run, or the agents' processes outlive the app, and any `Hosted` is valid after a panicking holder"
+    )]
     fn lock(&self) -> MutexGuard<'_, Hosted> {
-        // Starts and stops must run: any value of `Hosted` is valid after a panicking holder.
         self.hosted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

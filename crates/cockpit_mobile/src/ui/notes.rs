@@ -173,7 +173,7 @@ mod tests {
             phone.update(|state, own| drop(own.close_agent(state, &mut drafts.write(), agent)));
         });
 
-        testing::run_for(&mut dom, NOTE_LIFE - TICK * 2).await;
+        testing::run_for(&mut dom, NOTE_LIFE.checked_sub(TICK * 2).unwrap()).await;
         let early = notes::listed(&phone.state.peek().ui);
         testing::run_for(&mut dom, TICK * 4).await;
 
@@ -198,7 +198,7 @@ mod tests {
             });
         });
 
-        testing::run_for(&mut dom, NOTE_LIFE - TICK * 2).await;
+        testing::run_for(&mut dom, NOTE_LIFE.checked_sub(TICK * 2).unwrap()).await;
         let early = texts(phone);
         testing::run_for(&mut dom, TICK * 4).await;
 

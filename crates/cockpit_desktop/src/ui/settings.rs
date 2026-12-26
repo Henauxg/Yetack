@@ -10,7 +10,9 @@ use std::sync::LazyLock;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cockpit_app::format;
-use cockpit_app::keymap::{self, Chord, Command, FixedShortcut, Group, Keymap, Refusal};
+use cockpit_app::keymap::{
+    self, Chord, Command, FixedShortcut, Group, HeldModifiers, Keymap, Refusal,
+};
 use cockpit_app::prefs::{
     BadgeContent, CommentPlacement, EscStop, FirstMark, GroupBy, NotificationLevel, PaneState,
     ProjectSplit, Scrollback, SteerHold, ToolCallDetail,
@@ -614,13 +616,16 @@ pub fn CommandRow(
         event.prevent_default();
         let modifiers = event.modifiers();
         let key = event.key().to_string();
-        let ctrl = modifiers.ctrl() || modifiers.meta();
-        let (alt, shift) = (modifiers.alt(), modifiers.shift());
-        if key == keymap::ESCAPE && !ctrl && !alt && !shift {
+        let held = HeldModifiers {
+            ctrl: modifiers.ctrl() || modifiers.meta(),
+            alt: modifiers.alt(),
+            shift: modifiers.shift(),
+        };
+        if key == keymap::ESCAPE && held == HeldModifiers::default() {
             cockpit.update(settings::stop_recording);
             return;
         }
-        if let Some(chord) = Chord::of(&key, ctrl, alt, shift) {
+        if let Some(chord) = Chord::of(&key, held) {
             cockpit.update(|state| settings::press_chord(state, chord));
         }
     };

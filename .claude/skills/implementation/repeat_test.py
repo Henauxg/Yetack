@@ -14,23 +14,30 @@ It ends with 0 when every run passed, with 1 when one failed, and with 2 when it
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "shared"))
 
-from commands import Stop, main_branch, need  # noqa: E402
+from commands import (  # ruff: ignore[module-import-not-at-top-of-file] the path is set above
+    Stop,
+    ask,
+    main_branch,
+    need,
+)
 
 ROUND_SECONDS = 60
 RUN_SECONDS = 600
 
 
-@dataclass
+@dataclass(frozen=True)
 class Round:
     title: str
     passed: int
@@ -42,19 +49,19 @@ class Round:
         return f"{self.title}: {self.passed} of {self.passed + self.failed} passed"
 
 
-def cargo_test(folder: Path, arguments: list[str], filters: list[str]) -> str:
+def cargo_test(folder: Path, arguments: Sequence[str], filters: list[str]) -> str:
     """What `cargo test` printed, whether the tests passed or not."""
     try:
-        done = subprocess.run(
+        return subprocess.run(
             ["cargo", "test", *arguments, "--", *filters],
+            check=False,
             cwd=folder,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             encoding="utf-8",
             errors="replace",
             timeout=RUN_SECONDS,
-        )
-        return done.stdout
+        ).stdout
     except FileNotFoundError as error:
         raise Stop("cargo is not installed") from error
     except subprocess.TimeoutExpired as error:
@@ -63,8 +70,10 @@ def cargo_test(folder: Path, arguments: list[str], filters: list[str]) -> str:
 
 def binaries(folder: Path, build: list[str]) -> list[list[str]]:
     """Builds the crate's tests, and gives the arguments that choose each of their binaries."""
+    # No time limit: a first build may take very long.
     done = subprocess.run(
         ["cargo", "test", "-q", *build, "--no-run", "--message-format", "json"],
+        check=False,
         cwd=folder,
         stdout=subprocess.PIPE,
         encoding="utf-8",
@@ -74,12 +83,17 @@ def binaries(folder: Path, build: list[str]) -> list[list[str]]:
         raise Stop("the tests do not build: see cargo's errors above")
     found = []
     for line in done.stdout.splitlines():
-        about = json.loads(line) if line.startswith("{") else {}
-        if about.get("reason") != "compiler-artifact" or not about.get("executable"):
-            continue
-        kind, name = about["target"]["kind"][0], about["target"]["name"]
-        if about["profile"]["test"]:
-            found.append([f"--{kind}", name] if kind in ("bin", "test", "example") else ["--lib"])
+        match json.loads(line) if line.startswith("{") else None:
+            case {
+                "reason": "compiler-artifact",
+                "executable": str(),
+                "target": {"kind": [str(kind), *_], "name": str(name)},
+                "profile": {"test": True},
+            }:
+                named = kind in ("bin", "test", "example")
+                found.append([f"--{kind}", name] if named else ["--lib"])
+            case _:
+                pass
     return found
 
 
@@ -98,32 +112,39 @@ def binary_with(test: str, folder: Path, build: list[str]) -> list[str]:
     return holding[0]
 
 
-def repeat(
-    title: str, test: str, folder: Path, arguments: list[str], filters: list[str], times: int
-) -> Round:
-    result = Round(title, 0, 0, "")
+@dataclass(frozen=True)
+class Trial:
+    test: str
+    folder: Path
+    # Those of cargo, which choose the test's binary.
+    arguments: tuple[str, ...]
+    times: int
+
+
+def repeat(title: str, trial: Trial, filters: list[str]) -> Round:
+    passed, failures = 0, []
     started = time.monotonic()
-    while result.passed + result.failed < times:
-        output = cargo_test(folder, arguments, filters)
+    while passed + len(failures) < trial.times:
+        output = cargo_test(trial.folder, trial.arguments, filters)
         # Only this test counts: another one may fail beside it.
-        if f"test {test} ... ok" in output:
-            result.passed += 1
+        if f"test {trial.test} ... ok" in output:
+            passed += 1
         else:
-            result.failed += 1
-            result.output = result.output or output
+            failures.append(output)
         if time.monotonic() - started > ROUND_SECONDS:
             break
+    result = Round(title, passed, len(failures), failures[0] if failures else "")
     print(result, flush=True)
     return result
 
 
 def rounds(test: str, folder: Path, build: list[str], times: int) -> list[Round]:
-    arguments = binary_with(test, folder, build)
+    trial = Trial(test, folder, tuple(binary_with(test, folder, build)), times)
     module = test.rpartition("::")[0]
-    found = [repeat("Alone", test, folder, arguments, [test, "--exact"], times)]
+    found = [repeat("Alone", trial, [test, "--exact"])]
     if module:
-        found.append(repeat(f"With {module}", test, folder, arguments, [f"{module}::"], times))
-    found.append(repeat("With its whole binary", test, folder, arguments, [], times))
+        found.append(repeat(f"With {module}", trial, [f"{module}::"]))
+    found.append(repeat("With its whole binary", trial, []))
     return found
 
 
@@ -134,9 +155,21 @@ def rounds_on_main(test: str, build: list[str], times: int) -> list[Round]:
     print(f"\nOn {main}, in {folder}:", flush=True)
     try:
         need("git", "worktree", "add", "-q", "--detach", str(folder), main, seconds=RUN_SECONDS)
+    except Stop:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    try:
         return rounds(test, folder, build, times)
     finally:
-        need("git", "worktree", "remove", "--force", str(folder), seconds=RUN_SECONDS)
+        # Its failure must not hide the one of a run.
+        if ask("git", "worktree", "remove", "--force", str(folder), seconds=RUN_SECONDS) is None:
+            print(f"{folder} is left: remove it with git worktree remove", file=sys.stderr)
+
+
+def show_failure(found: list[Round]) -> None:
+    first = next((one for one in found if one.failed), None)
+    if first is not None:
+        print(f"\nThe first failure, {first.title.lower()}:\n{first.output.strip()}")
 
 
 def main() -> int:
@@ -153,9 +186,7 @@ def main() -> int:
     build = ["-p", args.crate, *extra]
     try:
         found = rounds(args.test, Path.cwd(), build, args.times)
-        first = next((one for one in found if one.failed), None)
-        if first is not None:
-            print(f"\nThe first failure, {first.title.lower()}:\n{first.output.strip()}")
+        show_failure(found)
         if args.main:
             found += rounds_on_main(args.test, build, args.times)
     except Stop as reason:

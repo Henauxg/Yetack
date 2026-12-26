@@ -1,11 +1,6 @@
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
-
 //! What an agent writes, read from the fixtures.
+
+#![cfg(test)]
 
 use std::path::{Path, PathBuf};
 

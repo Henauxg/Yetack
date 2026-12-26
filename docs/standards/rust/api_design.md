@@ -47,10 +47,8 @@ around it.
 
 Exception: non-linear character data, such as a rope.
 
-The Clippy lints [`borrowed_box`](https://rust-lang.github.io/rust-clippy/master/index.html#borrowed_box)
-and [`ptr_arg`](https://rust-lang.github.io/rust-clippy/master/index.html#ptr_arg)
-check this. Callers can then pass data held in many ways without copying it
-first.
+Clippy checks all four. Callers can then pass data held in many ways without
+copying it first.
 
 ### Return iterators rather than owned collections
 
@@ -99,8 +97,9 @@ type inference.
 ### Prefer an `enum` to a `bool` in APIs
 
 Use an `enum` parameter instead of a `bool` when the parameter's purpose is not
-obvious. Where a `bool` stays, consider a short inline comment at the call site
-naming it.
+obvious. Clippy refuses two `bool` parameters: at the call, `true, false` does
+not say which is which. Where a `bool` stays, consider a short inline comment at
+the call site naming it.
 
 ## Errors
 

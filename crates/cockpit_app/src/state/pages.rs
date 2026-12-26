@@ -108,7 +108,7 @@ impl PageKey {
     }
 
     /// The key the page's drag script hands back, as `TabKey::to_page` writes a file's.
-    pub fn to_page(&self) -> String {
+    pub fn to_page(self) -> String {
         let word = match self {
             Self::Settings => KindWord::Settings.to_string(),
             Self::Profiles => KindWord::Profiles.to_string(),

@@ -2,13 +2,7 @@
 //! `systemctl` and `loginctl` stand in for systemd, and a fake `crontab` for cron.
 
 #![cfg(unix)]
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;

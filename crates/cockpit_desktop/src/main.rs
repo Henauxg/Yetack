@@ -48,8 +48,13 @@ mod voice_hints;
 #[cfg(feature = "voice")]
 mod voice_models;
 mod voice_prefs;
-// A build without the `voice` feature never records, and shows no mic.
-#[cfg_attr(not(feature = "voice"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "voice"),
+    expect(
+        dead_code,
+        reason = "a build without the `voice` feature never records, and shows no mic"
+    )
+)]
 mod voice_state;
 #[cfg(target_os = "linux")]
 mod webview_settings;

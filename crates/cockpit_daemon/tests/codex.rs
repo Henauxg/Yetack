@@ -1,12 +1,6 @@
 //! Codex agents in a daemon, against the fake `codex`, on Windows as on Unix.
 
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

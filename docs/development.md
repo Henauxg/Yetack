@@ -4,22 +4,23 @@ Read [AGENTS.md](../AGENTS.md) first: it says how to develop, and points to the 
 
 ## Build and run
 
-Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno and the WebKitGTK libraries:
+Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno, Python and the WebKitGTK libraries:
 
 ```sh
 nix develop
 just             # lists the recipes
 just run         # builds the Linux daemons it carries, then builds and runs the app
-just check       # the tests, clippy and Deno's checks as CI runs them, the format, the docs' build, and shellcheck on the shell scripts
+just check       # the tests, clippy and Deno's checks as CI runs them, the format, the docs' build, shellcheck on the shell scripts, and ruff and ty on the Python scripts
 just check-fast  # the same without the docs' build and dictation's crate, which builds C++: the usual check, unless the change touches dictation
-just fmt         # formats the code: the Rust, the page scripts and the style sheets
+just fmt         # formats the code: the Rust, the page scripts, the style sheets and the Python scripts
 ```
 
 With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the dev shell then loads whenever you enter the folder, with no `nix develop`. [nix-direnv](https://github.com/nix-community/nix-direnv) caches it, so that it loads at once after the first time. Put your own additions in `.envrc.local`, which git ignores.
 
 The recipes run cargo with quiet flags, so the output stays short. [standards/just/](./standards/just/README.md) holds those that all projects share, and the rules for the others.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
-The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one.
+The coding standard's settings apply on their own: the workspace lints and `.cargo/config.toml` set clippy, and the root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one. The recipes give clippy the rest of the standard's lints, so run `just clippy` or `just clippy-fast` rather than a plain `cargo clippy`.
+The Python scripts in `experiments/voice-bench/scripts/` follow [the Python standard](./standards/python/README.md). `just check-python` checks them, on the computer and in CI, and needs Python 3.11 or later. Its first run in a checkout downloads ruff and ty into `.python-tools`, which git ignores. Outside the dev shell, `just check`, `just check-fast`, `just check-merge` and `just fmt` need Python too.
 
 The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them and the style sheets, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
 
@@ -55,31 +56,31 @@ Releases are built as [releasing.md](./releasing.md) says.
 `cockpit_mobile` builds only with its `app` feature, so `cargo check --workspace` passes over it. Name both:
 
 ```sh
-cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
+cargo check -p cockpit_mobile --features app --all-targets
 cargo test -p cockpit_mobile --features app
 cargo test -p cockpit_mobile --features app -- --ignored   # needs sshd and ssh-keygen
 ```
 
-`just check` runs the first two. The [architecture](./architecture.md#mobile-app) says how the crate is split.
+`just check` runs clippy on this crate, and its tests except the ignored ones. The [architecture](./architecture.md#mobile-app) says how the crate is split.
 
 - `just mobile` opens the app in a window of a phone's size, with the libraries the desktop app needs. `just mobile --demo` shows made-up servers and agents, and `just mobile --demo machines` opens another scene: `src/demo.rs` lists them. `just mobile --data <folder>` keeps the app's files in that folder.
 - `just mobile-screenshots` takes a picture of each scene under Xvfb, in `target/mobile-screenshots/`.
 - `just mobile-apk` builds the debug APK, `target/android/yetack-mobile-debug.apk`. [contrib/android/build-apk.sh](../contrib/android/build-apk.sh) says what it needs.
 - `just mobile-apk-github` builds that APK on GitHub instead, from the current branch as it is pushed, and signs it here with this computer's debug key, which never leaves it. The phone can then install it over an app this computer signed before: `adb install -r <the APK it names>`. Uninstalling the app first would delete its SSH key and its servers. [contrib/android/github-apk.sh](../contrib/android/github-apk.sh) says what it needs.
 
-To check the Android code without an APK, give `ring`'s build the NDK's compiler, `<llvm>` being `toolchains/llvm/prebuilt/linux-x86_64/bin` in the NDK:
+To check the Android code without an APK, use a Rust that rustup installed, since the dev shell has no Android target. Add the target once with `rustup target add aarch64-linux-android`. Then give `ring`'s build the NDK's compiler, `<llvm>` being `toolchains/llvm/prebuilt/linux-x86_64/bin` in the NDK:
 
 ```sh
 CC_aarch64_linux_android=<llvm>/aarch64-linux-android28-clang \
 AR_aarch64_linux_android=<llvm>/llvm-ar \
-  cargo clippy -p cockpit_mobile --features app --target aarch64-linux-android -- -D warnings
+  just clippy-android
 ```
 
 ## CI
 
 CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request, and a newer push to the same branch cancels the older one's run.
-It runs plain cargo, without Nix, on Linux and on Windows: it lints and tests the workspace and the mobile app's window.
-Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
+It runs without Nix, on Linux and on Windows: it lints with `just clippy`, as `just check` does, and tests the workspace and the mobile app's window with plain cargo.
+Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android` with `just clippy-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
 Its Windows job is the only real Windows test.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
 The Release check (`.github/workflows/release-check.yml`) builds what only a release needs, and runs only when started by hand, before each release ([releasing.md](./releasing.md)): it puts the Linux app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there, and it builds the Windows zip and app with the Release Windows workflow, as the release does.
@@ -91,6 +92,8 @@ The Release Windows workflow (`.github/workflows/release-windows.yml`), started 
 On the first of each month, Dependabot opens pull requests that update the actions, the crates and `flake.lock`, as its settings in `.github/dependabot.yml` say. CI tests the first two. It does not use Nix, so before merging an update of `flake.lock`, run `just check` in its dev shell.
 
 `flake.lock` also decides the version of Deno. When `deno --version` changes in the dev shell, put the new version in `ci.yml` in the same pull request.
+
+`ci.yml` also names the version of just that it installs. Dependabot updates the action that installs it, but not that version: change it by hand, in the three jobs that install it.
 
 Dependabot leaves Dioxus alone, since it comes from a fork whose hash `flake.nix` also names. CI takes the latest stable Rust by itself.
 
@@ -132,7 +135,7 @@ The window shows on the screen meanwhile.
 
 - `nix develop` fails there, because it cannot download its Rust overlay. Install the desktop's libraries with apt instead: `libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev`.
 - Keep the Rust toolchain as new as CI's (`rustup update stable`): a newer clippy in CI can fail a build that passes there.
-- To check Windows code, run `rustup target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu`. `cargo clippy --target x86_64-pc-windows-msvc` checks the `cfg(windows)` code, and the tests for the GNU target run under Wine (`apt-get install wine mingw-w64`).
+- To check Windows code, run `rustup target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu`. `cargo clippy --target x86_64-pc-windows-msvc` checks the `cfg(windows)` code, but without the lints that only the recipes add. CI's Windows job applies all of the standard's lints. The tests for the GNU target run under Wine (`apt-get install wine mingw-w64`).
   Wine has no git, cannot open the app's window, show toasts or read symbolic links back. The desktop's GNU test binary needs `WebView2Loader.dll` next to it.
 - The disk allowance is small. Use `CARGO_INCREMENTAL=0`, delete `target/*/incremental` and old targets, and never copy the app's binary around.
 - To check the screen, run the demo (`yetack-desktop --demo`) under Xvfb with openbox, wmctrl and xdotool, and take screenshots with `import -window root`. Close the window with wmctrl, because xdotool's close aborts GTK.

@@ -31,6 +31,7 @@ The steps are those of the `implementation` skill, with these of the project's o
 - The desktop app's interface follows [crates/cockpit_desktop/AGENTS.md](crates/cockpit_desktop/AGENTS.md): feedback on every control, and animated changes of size, place and presence.
 - Rust code follows [docs/standards/rust/](docs/standards/rust/README.md).
   Every crate is application code.
+- Python code follows [docs/standards/python/](docs/standards/python/README.md).
 - The trust model that the reviews check against is in docs/architecture.md, "Security".
 - `just check-docs` checks that the files the docs name exist.
 - A prompt never goes to `claude` as a command-line argument: other users of the machine can read arguments.

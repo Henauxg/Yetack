@@ -18,11 +18,11 @@ pub trait KeyStore: Send + 'static {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(target_os = "android"),
-    allow(dead_code, reason = "Android's places, which the demo shows one of")
+    expect(dead_code, reason = "Android's places, which the demo shows one of")
 )]
 pub enum KeyPlace {
     /// A file of the app's own folder.
-    #[cfg_attr(target_os = "android", allow(dead_code, reason = "the window's key"))]
+    #[cfg_attr(target_os = "android", expect(dead_code, reason = "the window's key"))]
     File,
     /// A chip of its own in the phone.
     StrongBox,

@@ -501,12 +501,20 @@ fn edit_call(tool: &str, path: &str, old_text: &str, new_text: &str) -> ItemBody
     })
 }
 
-fn tool(name: &str, description: &str, read_only: bool, destructive: bool, calls: u32) -> McpTool {
+/// What a tool says it does with what it reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolEffect {
+    Reads,
+    Changes,
+    Destroys,
+}
+
+fn tool(name: &str, description: &str, effect: ToolEffect, calls: u32) -> McpTool {
     McpTool {
         name: name.to_owned(),
         description: Some(description.to_owned()),
-        read_only,
-        destructive,
+        read_only: effect == ToolEffect::Reads,
+        destructive: effect == ToolEffect::Destroys,
         open_world: false,
         calls,
     }
@@ -527,12 +535,21 @@ fn mcp_servers() -> Vec<McpServer> {
                 tool(
                     "search_docs",
                     "Finds pages in the docs index",
-                    true,
-                    false,
+                    ToolEffect::Reads,
                     2,
                 ),
-                tool("fetch_page", "Reads one page of the docs", true, false, 0),
-                tool("reindex", "Rebuilds the docs index", false, true, 0),
+                tool(
+                    "fetch_page",
+                    "Reads one page of the docs",
+                    ToolEffect::Reads,
+                    0,
+                ),
+                tool(
+                    "reindex",
+                    "Rebuilds the docs index",
+                    ToolEffect::Destroys,
+                    0,
+                ),
             ],
         },
         McpServer {
@@ -545,37 +562,43 @@ fn mcp_servers() -> Vec<McpServer> {
             }),
             scope: Some(McpScope::Project),
             tools: vec![
-                tool("list_tickets", "Lists the open tickets", true, false, 1),
+                tool(
+                    "list_tickets",
+                    "Lists the open tickets",
+                    ToolEffect::Reads,
+                    1,
+                ),
                 tool(
                     "read_ticket",
                     "Reads one ticket and its comments",
-                    true,
-                    false,
+                    ToolEffect::Reads,
                     0,
                 ),
                 tool(
                     "search_tickets",
                     "Finds tickets by their text",
-                    true,
-                    false,
+                    ToolEffect::Reads,
                     0,
                 ),
-                tool("comment", "Adds a comment to a ticket", false, false, 0),
+                tool(
+                    "comment",
+                    "Adds a comment to a ticket",
+                    ToolEffect::Changes,
+                    0,
+                ),
                 tool(
                     "assign_ticket",
                     "Gives a ticket to someone",
-                    false,
-                    false,
+                    ToolEffect::Changes,
                     0,
                 ),
                 tool(
                     "label_ticket",
                     "Sets the labels of a ticket",
-                    false,
-                    false,
+                    ToolEffect::Changes,
                     0,
                 ),
-                tool("close_ticket", "Closes a ticket", false, true, 0),
+                tool("close_ticket", "Closes a ticket", ToolEffect::Destroys, 0),
             ],
         },
         // The daemon's own server, which it gives every agent on `claude`'s command line.
@@ -594,15 +617,13 @@ fn mcp_servers() -> Vec<McpServer> {
                 tool(
                     "list_terminals",
                     "Lists the terminals the user shares with you",
-                    true,
-                    false,
+                    ToolEffect::Reads,
                     1,
                 ),
                 tool(
                     "read_terminal",
                     "Reads a terminal the user shares with you",
-                    true,
-                    false,
+                    ToolEffect::Reads,
                     2,
                 ),
             ],
@@ -956,8 +977,13 @@ fn codex_details(tokens: u32, changed_files: Vec<ChangedFile>) -> AgentDetails {
                 }),
                 scope: None,
                 tools: vec![
-                    tool("list_tickets", "Lists the open tickets", true, false, 0),
-                    tool("close_ticket", "Closes a ticket", false, true, 0),
+                    tool(
+                        "list_tickets",
+                        "Lists the open tickets",
+                        ToolEffect::Reads,
+                        0,
+                    ),
+                    tool("close_ticket", "Closes a ticket", ToolEffect::Destroys, 0),
                 ],
             },
             McpServer {

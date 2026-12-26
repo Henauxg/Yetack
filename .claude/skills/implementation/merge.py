@@ -14,19 +14,23 @@ The message is the branch's own when it has a single commit. With several, give 
 import argparse
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 for sibling in ("shared", "implementation-status"):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / sibling))
 
-import implementation_status as status  # noqa: E402
-from commands import (  # noqa: E402
+import implementation_status as status  # ruff: ignore[module-import-not-at-top-of-file] the path is set above
+from commands import (  # ruff: ignore[module-import-not-at-top-of-file] the path is set above
+    Branch,
+    Commit,
     Stop,
     ask,
     commit_of,
     first_worktree,
     holds,
+    local,
     main_branch,
     need,
     uncommitted,
@@ -36,9 +40,9 @@ from commands import (  # noqa: E402
 PUSH_SECONDS = 600
 
 
-def ready(branch: str, main: str, unfinished: bool) -> None:
+def ready(branch: Branch, main: str, *, unfinished: bool) -> None:
     """Stops with the first reason why the branch cannot be merged now."""
-    name = main.removeprefix("origin/")
+    name = local(main)
     tip = commit_of(f"refs/heads/{branch}")
     if tip is None or branch == name:
         raise Stop(f"there is no branch {branch} to merge into {name}")
@@ -46,7 +50,7 @@ def ready(branch: str, main: str, unfinished: bool) -> None:
     for one in (branch, name):
         if one in folders and (files := uncommitted(folders[one])):
             raise Stop(f"{folders[one]} has uncommitted files:\n" + "\n".join(files))
-    if commit_of(f"refs/heads/{name}") and not holds(main, f"refs/heads/{name}"):
+    if commit_of(f"refs/heads/{name}") is not None and not holds(main, f"refs/heads/{name}"):
         raise Stop(f"the local {name} has commits that are not pushed")
     if behind := int(need("git", "rev-list", "--count", f"{tip}..{main}")):
         raise Stop(
@@ -55,15 +59,16 @@ def ready(branch: str, main: str, unfinished: bool) -> None:
         )
     if ask("git", "diff", "--quiet", main, tip) is not None:
         raise Stop(f"{branch} changes nothing")
-    plan = status.read(status.record_path(branch))
+    plan = status.recorded(branch)
     if plan is not None and not unfinished and (left := status.unfinished(plan)):
         raise Stop("not every step is done:\n" + "\n".join(left))
 
 
-def message(branch: str, main: str, file: str | None) -> str:
+def message(branch: Branch, main: str, file: str | None) -> str:
     if file is not None:
         try:
-            text = (sys.stdin.buffer.read() if file == "-" else Path(file).read_bytes()).decode()
+            read = sys.stdin.buffer.read() if file == "-" else Path(file).read_bytes()
+            text = str(read, encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise Stop(f"the message cannot be read: {error}") from error
     else:
@@ -76,7 +81,7 @@ def message(branch: str, main: str, file: str | None) -> str:
     return text.strip() + "\n"
 
 
-def push_squashed(branch: str, main: str, text: str) -> str:
+def push_squashed(branch: Branch, main: str, text: str) -> Commit:
     """The branch as one commit on top of the default branch, pushed.
 
     The branch holds all of the default branch, so its files are the merge's: the commit is made
@@ -84,19 +89,19 @@ def push_squashed(branch: str, main: str, text: str) -> str:
     signed = ask("git", "config", "--type=bool", "commit.gpgsign") == "true"
     sign = ["-S"] if signed else []
     commit = need("git", "commit-tree", f"{branch}^{{tree}}", "-p", main, *sign, stdin=text)
-    target = f"{commit}:refs/heads/{main.removeprefix('origin/')}"
+    target = f"{commit}:refs/heads/{local(main)}"
     need("git", "push", "-q", "origin", target, seconds=PUSH_SECONDS)
-    return commit
+    return Commit(commit)
 
 
 def clean_up(
-    branch: str, name: str, commit: str, first: Path, folders: dict[str, Path]
+    branch: Branch, name: Branch, commit: Commit, first: Path, folders: Mapping[Branch, Path]
 ) -> list[str]:
     """Moves the local default branch on, and removes the branch and its worktree. Returns what
     could not be done: the merge is pushed by then, so nothing here stops it.
 
     `first` is the repository's own folder, which git never removes."""
-    left = []
+    left: list[str] = []
 
     def attempt(*command: str, cwd: Path | None = None) -> bool:
         try:
@@ -122,19 +127,19 @@ def clean_up(
     return left
 
 
-def merge(branch: str, file: str | None, unfinished: bool, text: str | None = None) -> str:
+def merge(branch: Branch, file: str | None, text: str | None = None, *, unfinished: bool) -> str:
     """`text` is the message, for a caller that read it already."""
     need("git", "fetch", "-q", "origin")
     main = main_branch()
     if not main.startswith("origin/"):
         raise Stop("origin has no default branch")
-    name = main.removeprefix("origin/")
-    ready(branch, main, unfinished)
+    name = local(main)
+    ready(branch, main, unfinished=unfinished)
     on_remote = commit_of(f"refs/remotes/origin/{branch}") is not None
     first, folders = first_worktree(), worktrees()
     commit = push_squashed(branch, main, text or message(branch, main, file))
-    if status.read(status.record_path(branch)) is not None:
-        status.set_step(branch, "merge", "done", "", commit)
+    if status.recorded(branch) is not None:
+        status.set_step(branch, "merge", status.State.DONE, "", commit)
     left = clean_up(branch, name, commit, first, folders)
     if on_remote:
         left.append(f"origin still has the branch {branch}")
@@ -154,7 +159,7 @@ def main() -> int:
     args = parser.parse_args()
     here = Path.cwd()
     try:
-        print(merge(args.branch, args.file, args.unfinished))
+        print(merge(Branch(args.branch), args.file, unfinished=args.unfinished))
     except Stop as reason:
         print(f"merge: {reason}", file=sys.stderr)
         return 1

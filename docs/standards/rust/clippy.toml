@@ -1,5 +1,33 @@
-# The standard's Clippy settings (implementation.md, Panics): the panic lints do not apply to tests.
+# The standard's Clippy settings, beside the lints of lints.txt.
+
+# Clippy has no such setting for the other panic lints.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+# Public functions are checked too. A published library that cannot change one says so with an `expect`.
+avoid-breaking-exported-api = false
+
+# Two `bool` parameters are too many.
+max-fn-params-bools = 1
+
+# `allow-invalid` is for a crate that not every project has.
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "it hides the bug that panicked" },
+    { path = "futures_util::FutureExt::catch_unwind", reason = "it hides the bug that panicked", allow-invalid = true },
+    { path = "std::sync::PoisonError::into_inner", reason = "never read through a poisoned lock" },
+    { path = "std::sync::PoisonError::get_ref", reason = "never read through a poisoned lock" },
+    { path = "std::sync::PoisonError::get_mut", reason = "never read through a poisoned lock" },
+    { path = "std::sync::Mutex::clear_poison", reason = "never read through a poisoned lock" },
+    { path = "std::sync::RwLock::clear_poison", reason = "never read through a poisoned lock" },
+    { path = "std::env::set_current_dir", reason = "every thread and test of the process shares it" },
+    { path = "sqlx::query", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::query_with", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::query_as", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::query_as_with", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::query_scalar", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::query_scalar_with", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::QueryBuilder::with_arguments", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+    { path = "sqlx::QueryBuilder::new", reason = "use a macro that checks the query as the code compiles, such as `query!`", allow-invalid = true },
+]

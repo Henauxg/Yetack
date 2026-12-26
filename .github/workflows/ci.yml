@@ -1,7 +1,8 @@
 # Lints and tests the workspace on Linux and Windows, and lints and packages the phone app for
 # Android. What only a release needs is in release-check.yml.
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
-# The dev shell is Nix; CI installs the same libraries with apt and runs plain cargo.
+# The dev shell is Nix. CI installs the same libraries with apt. It runs clippy through the justfile,
+# and the builds and tests with plain cargo.
 # It runs on each push to main and on each pull request. For another branch, start it by hand:
 # `gh workflow run ci.yml --ref <branch>`, or from the Actions tab.
 
@@ -44,14 +45,13 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+      # Each version of the action holds the SHA-256 of the just it downloads, and checks it.
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: just@1.55.1
+          fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The app without dictation, which builds without its C++.
-      - run: cargo clippy -p cockpit_desktop --no-default-features --all-targets -- -D warnings
-      # The SSH client in the process, which only the mobile app's build turns on.
-      - run: cargo clippy -p cockpit_client --features russh --all-targets -- -D warnings
-      # The mobile app, which no other build includes.
-      - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
+      - run: just clippy
       # The scripts the apps run in their pages, as `just check-js` and `just test-js` check them, with
       # the dev shell's Deno.
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
@@ -61,6 +61,8 @@ jobs:
       - run: deno check crates
       - run: deno fmt --check
       - run: deno test --allow-read=crates
+      # The Python scripts, with the versions of ruff and ty that the standard pins.
+      - run: just check-python
       - run: cargo test --workspace
       - run: cargo test -p cockpit_client --features russh
       - run: cargo test -p cockpit_mobile --features app
@@ -89,11 +91,13 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: just@1.55.1
+          fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --workspace --all-targets
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The mobile app, in its window.
-      - run: cargo clippy -p cockpit_mobile --features app --all-targets -- -D warnings
+      - run: just clippy
       - run: cargo test --workspace
       - run: cargo test -p cockpit_mobile --features app
 
@@ -107,6 +111,10 @@ jobs:
           toolchain: stable
           components: clippy
           targets: aarch64-linux-android
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: just@1.55.1
+          fallback: none
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install the NDK if the runner lacks it
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
@@ -116,7 +124,7 @@ jobs:
           llvm="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$llvm/aarch64-linux-android28-clang"
           export AR_aarch64_linux_android="$llvm/llvm-ar"
-          cargo clippy -p cockpit_mobile --features app --target aarch64-linux-android -- -D warnings
+          just clippy-android
 
   # The Kotlin code, the manifest and the build script.
   android-apk:

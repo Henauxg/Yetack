@@ -2,13 +2,7 @@
 //! socket.
 
 #![cfg(unix)]
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::collections::BTreeSet;
 use std::fs::File;

@@ -343,6 +343,14 @@ pub const FIXED: [FixedShortcut; 11] = [
     },
 ];
 
+/// The modifiers held with a key. Ctrl stands for Cmd on macOS too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeldModifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
 /// A key with the modifiers held with it. Ctrl stands for Cmd on macOS too.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Chord {
@@ -355,10 +363,11 @@ pub struct Chord {
 
 impl Chord {
     /// The chord of a key press, as the page reports it. `None` for a modifier pressed alone.
-    pub fn of(key: &str, ctrl: bool, alt: bool, shift: bool) -> Option<Self> {
+    pub fn of(key: &str, held: HeldModifiers) -> Option<Self> {
         if key.is_empty() || NO_CHORD_KEYS.contains(&key) {
             return None;
         }
+        let HeldModifiers { ctrl, alt, shift } = held;
         Some(Self {
             ctrl,
             alt,
@@ -477,19 +486,19 @@ impl FromStr for Chord {
     type Err = BadChord;
 
     fn from_str(text: &str) -> Result<Self, BadChord> {
-        let mut chord = Self::plain("");
+        let mut held = HeldModifiers::default();
         let mut rest = text;
         while let Some((part, after)) = rest.split_once(JOIN).filter(|(part, _)| !part.is_empty()) {
             match part {
-                CTRL => chord.ctrl = true,
-                ALT => chord.alt = true,
-                SHIFT => chord.shift = true,
+                CTRL => held.ctrl = true,
+                ALT => held.alt = true,
+                SHIFT => held.shift = true,
                 _ => break,
             }
             rest = after;
         }
         let key = if rest == SPACE_NAME { SPACE } else { rest };
-        Self::of(key, chord.ctrl, chord.alt, chord.shift).ok_or(BadChord)
+        Self::of(key, held).ok_or(BadChord)
     }
 }
 
@@ -832,8 +841,12 @@ mod tests {
         for text in held {
             assert!(refused(text), "{text} is taken");
         }
-        assert_eq!(Chord::of("Dead", true, false, false), None);
-        assert_eq!(Chord::of("Unidentified", true, false, false), None);
+        let ctrl = HeldModifiers {
+            ctrl: true,
+            ..HeldModifiers::default()
+        };
+        assert_eq!(Chord::of("Dead", ctrl), None);
+        assert_eq!(Chord::of("Unidentified", ctrl), None);
         assert_eq!(
             keymap.check(Command::Switcher, &chord("Ctrl+Alt+F3")),
             Ok(())
@@ -909,15 +922,22 @@ mod tests {
 
     #[test]
     fn a_press_reads_as_its_chord_and_a_modifier_alone_as_none() {
-        assert_eq!(
-            Chord::of("K", true, false, true),
-            Some(chord("Ctrl+Shift+k"))
-        );
-        assert_eq!(Chord::of("Control", true, false, false), None);
-        assert_eq!(
-            Chord::of("ArrowUp", false, true, false),
-            Some(chord("Alt+ArrowUp"))
-        );
+        let ctrl = HeldModifiers {
+            ctrl: true,
+            ..HeldModifiers::default()
+        };
+        let ctrl_shift = HeldModifiers {
+            shift: true,
+            ..ctrl
+        };
+        let alt = HeldModifiers {
+            alt: true,
+            ..HeldModifiers::default()
+        };
+
+        assert_eq!(Chord::of("K", ctrl_shift), Some(chord("Ctrl+Shift+k")));
+        assert_eq!(Chord::of("Control", ctrl), None);
+        assert_eq!(Chord::of("ArrowUp", alt), Some(chord("Alt+ArrowUp")));
     }
 
     #[test]

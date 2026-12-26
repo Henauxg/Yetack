@@ -1,78 +1,90 @@
 ---
 name: review-standard
-description: Review Rust code against the Rust coding standard (the project's copy, or the one beside this skill), for a pull request, a branch, the working tree or a path. With the `fix` argument, fix what does not comply, in passes, until the code complies. Use when asked to review Rust changes against the standard, check compliance, or make code compliant.
+description: Review Rust and Python code against their coding standards (the project's copies, or those that come with this skill), for a pull request, a branch, the working tree or a path. With the `fix` argument, fix what does not comply, in passes, until the code complies. Use when asked to review Rust or Python changes against the standard, check compliance, or make code compliant.
 license: MIT, in LICENSE.txt
 ---
 
-# Review Rust code against the coding standard
+# Review code against the coding standard
 
-This skill checks that Rust code follows the coding standard, and with `fix`
-makes the code follow it. Whether the code works is out of scope: `/review`
-checks it.
+This skill checks that Rust and Python code follows its coding standard. With `fix`,
+it also corrects the code. It does not check whether the code works. Use `/review`
+for that.
 
-## Where the standard is
+## Where to find the standard
 
-The standard is a folder that holds `README.md`, `organization.md`,
-`api_design.md`, `implementation.md`, `documentation.md`, `clippy.toml` and
-`rustfmt.toml`. Use the project's copy when it has one: its `AGENTS.md` or
-`CLAUDE.md` names it, or search the repository for `api_design.md`. Otherwise
-use the `standards/rust/` folder that comes with this skill, at
-`../../standards/rust/` from the skill's own folder. Below, `<standard>` is the folder's path.
+The Rust standard is a folder that contains `README.md`, `organization.md`,
+`api_design.md`, `implementation.md`, `documentation.md`, `clippy.toml`, `lints.txt`
+and `rustfmt.toml`. Use the project's copy if it has one. To find it, look in the
+project's `AGENTS.md` or `CLAUDE.md`, or search the repository for `api_design.md`.
+Otherwise, use the `standards/rust/` folder that comes with this skill, at
+`../../standards/rust/` relative to the skill's folder. Below, `<standard>` is the path
+of this folder.
+
+The Python standard is the `python/` folder next to the Rust one. It contains
+`README.md`, `ruff.toml`, `ty.toml` and `requirements.txt`. Read and apply only the
+standards for the languages under review. The "Python code" section below describes the
+differences for Python.
 
 ## Arguments
 
 `/review-standard [fix] [target]`
 
-- `fix`: fix what does not comply, in passes (below). Without it, only report.
-- `target`, what to review:
-  - nothing: the current branch's changes, both committed since it left the
-    default branch and uncommitted, untracked `.rs` files included;
-  - a pull request number or URL: its changes against its base;
+- `fix`: fix what does not comply, in several passes (see below). Without it, only
+  report.
+- `target`: what to review:
+  - nothing: the changes of the current branch. This includes the commits since it
+    left the default branch, uncommitted changes and untracked files;
+  - a pull request number or URL: its changes compared to its base;
   - a branch or a commit range: `main..feature`;
-  - a path (a file, a directory, a crate): all of its code, not only changes.
+  - a path (a file, a directory, a crate): all of its code, including unchanged code.
 
-## What is judged
+## What to review
 
-- Rust code: `.rs` files, and the `[lints]` of the `Cargo.toml` of a touched
+- Rust code: `.rs` files, and the `[lints]` section in the `Cargo.toml` of each changed
   crate.
-- For changes, only the changed lines and the items they touch. The code
-  around them is context. A violation elsewhere in the same file is not
-  reported. For a path, everything in it is judged.
-- A deviation the code already justifies is respected: an
-  `#[expect(lint, reason = "...")]`, or a comment giving the decision. Check
-  that the reason holds.
+- Python code: `.py` files, except the files copied from dev-standards, which the
+  Python standard's `ruff.toml` excludes by name.
+- When you review changes, judge only the changed lines and the items they belong to.
+  Use the surrounding code as context, but do not report violations in it. When you
+  review a path, judge all of its code.
+- Accept a deviation that the code already justifies, with
+  `#[expect(lint, reason = "...")]`, `# ruff: ignore[rule] reason` or a comment that
+  explains the decision. Check that the reason is valid.
 
 ## 1. Read the standard
 
 Read every Markdown file in `<standard>`: `README.md`, `organization.md`,
-`api_design.md`, `implementation.md` and `documentation.md`. Every finding
-cites the rule by its file and heading.
+`api_design.md`, `implementation.md` and `documentation.md`. For each finding, cite the
+file and heading of the rule.
 
-For each crate touched, decide whether it is library code or application code
-(`README.md`, "Library code and application code"). Library code has callers
-outside this repository, such as the users of a published crate. When
-unsure, ask the user. The API design rules are binding for library code, and
-recommendations for application code. Report them as such.
+Decide whether each changed crate is library code or application code (`README.md`,
+"Library code and application code"). Library code has callers outside this repository,
+such as the users of a published crate. If you are not sure, ask the user. The API
+design rules are mandatory for library code. For application code they are
+recommendations, so report them as such.
 
-## 2. Collect what to review
+## 2. Collect the code to review
 
-`scope.py`, in the `review` skill's folder beside this one, lists the files under
-review, the command that shows their changes, and the crates they are in. Run it
-with `python3` (`python` where that is the name) and the target, without one for
-the current branch. Only the `.rs` files and the `Cargo.toml` files count here.
+`scope.py`, in the folder of the `review` skill next to this one, lists the files to
+review, the command that shows their changes, and the crates that contain them. Run it
+with `python3` (or `python`, depending on your system) and the target. Omit the target
+to review the current branch. This skill only needs the `.rs`, `.py` and `Cargo.toml`
+files.
 
-For a fuzz crate (`<crate>/fuzz/`), which sits outside the workspace, check that
-its `[lints.clippy]` table matches the workspace's `[workspace.lints.clippy]`.
+A fuzz crate (`<crate>/fuzz/`) is outside the workspace, so check that one of the
+project's recipes lints it.
 
 ## 3. Run the tools
 
-A project that applies the standard has its lints in `Cargo.toml`, its
-`rustfmt.toml` at the workspace root, and `CLIPPY_CONF_DIR` set. Its own checks
-then cover this step: run them, or take their result when they passed on this
-very code. Check that they do run Clippy and the formatter on the touched crates,
-and run below only what they leave out.
+A project that uses the standard has the recipes of `rust.just`, the standard's
+`rustfmt.toml` at the workspace root, and `CLIPPY_CONF_DIR` set. In that case, run the
+project's own checks for this step. If they already passed on exactly this code, use
+that result. Check that they run Clippy and the formatter on the changed crates, and
+that each Clippy command includes the standard's lints, for example with
+`{{ clippy_lints }}` in a recipe. Use the commands below only for what the project's
+checks do not cover.
 
-Use quiet flags, so the output stays short. For each touched crate:
+Use quiet flags to keep the output short. For each changed crate:
 
 1. **Formatting:**
 
@@ -80,33 +92,54 @@ Use quiet flags, so the output stays short. For each touched crate:
    cargo +nightly fmt -p <crate> -- --check --config-path <standard>/rustfmt.toml
    ```
 
-   When the project's docs give another way to run nightly rustfmt, such as
-   `cargo fmt` in a dev shell, use it. If nightly rustfmt is missing, install
-   it with `rustup component add --toolchain nightly rustfmt`. If that fails,
-   say that formatting was not checked.
+   If the project's docs describe another way to run nightly rustfmt, such as
+   `cargo fmt` in a dev shell, use that. If nightly rustfmt is missing, install it with
+   `rustup component add --toolchain nightly rustfmt`. If the installation fails, say
+   in the report that you did not check the formatting.
 
 2. **Lints:**
 
    ```sh
    CLIPPY_CONF_DIR=<standard> cargo clippy -q -p <crate> --all-targets -- \
-     -D clippy::unwrap_used -D clippy::expect_used -D clippy::panic -D clippy::todo \
-     -D clippy::unimplemented -D clippy::unreachable -W clippy::indexing_slicing \
-     -D clippy::mod_module_files
+     $(tr -d '\r' < <standard>/lints.txt | sed 's/^/-D clippy::/')
    ```
 
-   Add `-D missing_docs` for a library crate. `CLIPPY_CONF_DIR` points Clippy
-   at the standard's `clippy.toml`, which exempts tests from the panic lints.
+   Add `-D missing_docs` for a library crate. `CLIPPY_CONF_DIR` tells Clippy to use the
+   standard's `clippy.toml`.
 
-For changes, keep only the diagnostics on changed lines.
+When you review changes, keep only the diagnostics on changed lines.
 
-## 4. Read the code against the other rules
+## 4. Check the other rules
 
-Tools check little of the standard. Go through the rules that step 1 read, one
-by one, each `###` heading being one rule, and read the code against each.
+The tools check only a small part of the standard. Go through the rules that you read
+in step 1, one at a time, and check the code against each of them. Each `###` heading is
+one rule.
+
+## Python code
+
+Follow the same steps, with these differences:
+
+- **The standard** is a single page, where each numbered section is one rule. Cite a
+  rule as `python/README.md, "3. Use dataclasses for structured data"`. The rules are
+  the same for library and application code.
+- **The tools:** run `just check-python` if the project has it. Otherwise, run
+  `python3 <python standard>/tools.py` from the project's root. It installs the tools in
+  `.python-tools`, under `bin/`, or `Scripts/` on Windows. Then run
+  `ruff format --check` and `ruff check`, each with
+  `--config <python standard>/ruff.toml`. Also run
+  `ty check --config-file <python standard>/ty.toml` three times, with
+  `--python-platform` set to `linux`, `darwin` and `win32`.
+- **When you read the code**, start with what the tools cannot detect: dicts and tuples
+  that should be a dataclass, strings that should be an `Enum`, long `try` blocks,
+  mutable state, commands without a timeout, and ignores without a valid reason.
+- **After a fix**, format with `just fmt-python`, or `ruff format` with the same
+  settings, and run the project's Python tests.
+- **Ask for a decision** before you change the format of a file that the code saves, or
+  the output or arguments of a script.
 
 ## 5. Report
 
-One entry per finding, grouped by file:
+Write one entry per finding, grouped by file:
 
 ```
 crates/core/src/rules.rs:42  api_design.md, "Do not panic"
@@ -114,53 +147,51 @@ crates/core/src/rules.rs:42  api_design.md, "Do not panic"
   Fix: return `Option<&Rule>`, and let the caller decide.
 ```
 
-Mark a finding that is a recommendation (an API design rule on application
-code). End with the number of findings per file of the standard, and list the
-findings that need a decision (below) on their own.
+Say when a finding is only a recommendation (an API design rule on application code). At
+the end, give the number of findings for each file of the standard, and list separately
+the findings that need a decision (see below).
 
-When nothing is found, say so, and say what was checked: the tools run, and
-the files read.
+If you find nothing, say so, and still list the tools you ran and the files you read.
 
-## Fix mode: passes
+## Fix mode
 
-With `fix`, repeat:
+With `fix`, repeat these steps:
 
 1. **Review** the current state of the target (steps 3 and 4).
-2. **Stop** if the pass finds nothing: the code complies.
-3. **Fix** every finding that does not need a decision, with the smallest
-   change that applies the rule. Change nothing the standard does not ask
-   for. A fix may reach beyond the target only where it must, such as the
-   callers of a changed signature inside this repository. Run the formatter
-   last:
+2. **Stop** if this pass finds nothing.
+3. **Fix** every finding that does not need a decision, with the smallest change that
+   applies the rule. Do not change anything that the standard does not ask for. Change
+   code outside the target only if necessary, for example the callers of a function
+   whose signature changed. Run the formatter last:
 
    ```sh
    cargo +nightly fmt -p <crate> -- --config-path <standard>/rustfmt.toml
    ```
 
-4. **Verify** that the code still works: `cargo check -q` and `cargo test -q`
-   on each touched crate. If something broke, fix it before the next pass.
-5. **Go on** to the next pass, which also judges the fixes themselves.
+4. **Verify** that the code still works: run `cargo check -q` and `cargo test -q` on
+   each changed crate. If something broke, fix it before the next pass.
+5. **Continue** with the next pass, which also reviews the fixes.
 
-Stop after five passes, or when a finding comes back after a fix, and report
-what is left and why. Do not commit: the caller decides.
+Stop after five passes, or if a finding comes back after a fix. Report what remains and
+why. Do not commit, because the caller decides when to do that.
 
 ## Findings that need a decision
 
-Report these, and do not fix them:
+Report these without fixing them:
 
-- a panic that may be the allowed exception, where no other way exists:
-  propose the `#[expect(..., reason = "...")]` form or the alternative;
-- a change to a library crate's public API, which breaks callers outside the
+- a panic that may be the exception that the standard allows, because there is no other
+  way: propose the `#[expect(..., reason = "...")]` form or the alternative;
+- a change to the public API of a library crate, which breaks callers outside the
   repository;
-- a rule broken on purpose without a stated reason, where a reason may exist;
-- two rules in conflict, or a case the standard does not settle: propose a
-  rule when one would help.
+- a rule that seems to be broken on purpose, without a stated reason;
+- two rules that conflict, or a case that the standard does not cover: propose a new
+  rule if it would help.
 
-At the end, ask the user about each of them, with a recommendation.
+At the end, ask the user about each one, and give your recommendation.
 
 ## Final report in fix mode
 
-- the passes run, and in each the fixes made (file and line, rule);
-- what is left, and why;
-- the commands run and their results: formatting, Clippy, `cargo check`,
-  `cargo test`.
+- the passes you ran and the fixes made in each one (file and line, rule);
+- what remains, and why;
+- the commands you ran and their results: formatting, Clippy, `cargo check`,
+  `cargo test`, and for Python `ruff`, `ty` and the tests.

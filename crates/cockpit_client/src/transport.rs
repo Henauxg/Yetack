@@ -323,9 +323,11 @@ fn host_environment(host: &str) -> BTreeMap<String, String> {
     host_environments().get(host).cloned().unwrap_or_default()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "any map is valid after a panicking holder, and an ssh without its variables may start a stopped machine"
+)]
 fn host_environments() -> MutexGuard<'static, BTreeMap<String, BTreeMap<String, String>>> {
-    // An ssh without its variables may start a stopped machine, and any map is valid after a
-    // panicking holder.
     HOST_ENVIRONMENTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

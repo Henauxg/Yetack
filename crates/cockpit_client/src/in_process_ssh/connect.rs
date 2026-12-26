@@ -752,7 +752,7 @@ mod tests {
     #[tokio::test]
     async fn a_signature_may_take_longer_than_the_setup() {
         let host = TestHost::new().await;
-        let delay = SIGN_TIMEOUT - Duration::from_secs(1);
+        let delay = SIGN_TIMEOUT.checked_sub(Duration::from_secs(1)).unwrap();
         let (target, _asked) = slow_target(&host, Some(delay));
 
         let started = Instant::now();
@@ -825,7 +825,7 @@ mod tests {
         let waited = started.elapsed();
         let limit = SETUP_TIMEOUT + delay;
         assert!(
-            waited > limit - Duration::from_secs(5) && waited < limit + Duration::from_secs(5),
+            waited.abs_diff(limit) < Duration::from_secs(5),
             "{waited:?}"
         );
     }

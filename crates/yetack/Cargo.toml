@@ -15,7 +15,6 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive"] }
 cockpit_client.workspace = true
 cockpit_daemon.workspace = true
-cockpit_mcp.workspace = true
 cockpit_protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +22,9 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+cockpit_mcp.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

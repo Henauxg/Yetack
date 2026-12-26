@@ -1,12 +1,7 @@
 //! The wire format: every message round trips, a few are pinned as exact JSON, and every word the
 //! protocol writes is pinned.
 
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
+#![cfg(test)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;

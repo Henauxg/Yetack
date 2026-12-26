@@ -97,18 +97,17 @@ This makes things easier to find, and keeps structure apart from content.
 
 ### Do not use glob imports
 
-Do not use glob imports, except in these cases, where they are allowed:
+Do not use glob imports. They make it harder to see where a name comes from when
+reading code without editor navigation, and harder for tools to refactor.
 
-- `use super::*` in an inline module, such as `mod tests`;
-- `use MyEnum::*` inside the methods of that enum, and in functions mainly
-  about it;
-- `pub use submodule::*` in a non-leaf module.
+Clippy allows these:
 
-A third-party crate's prelude may be imported with a glob, such as
-`use bevy::prelude::*`. Do not define preludes of our own.
-
-Glob imports make it harder to see where a name comes from when reading code
-without editor navigation, and harder for tools to refactor.
+- `use super::*` in a test module. Another inline module names what it takes;
+- `use MyEnum::*`, which is only for the methods of that enum, and functions
+  mainly about it;
+- `pub use submodule::*`, which is only for a non-leaf module;
+- a third-party crate's prelude, such as `use bevy::prelude::*`. Do not define
+  preludes of our own.
 
 ### Import one module per `use` statement
 

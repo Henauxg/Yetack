@@ -228,7 +228,7 @@ mod tests {
         let (mut dom, phone) = opened();
         dom.in_scope(ScopeId::APP, || raise(phone));
 
-        testing::run_for(&mut dom, LIFE - MOMENT).await;
+        testing::run_for(&mut dom, LIFE.checked_sub(MOMENT).unwrap()).await;
         let early = is_up(phone);
         testing::run_for(&mut dom, MOMENT * 2).await;
 

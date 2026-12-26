@@ -1,11 +1,6 @@
-#![allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
-    reason = "test code: a failure is a failed test"
-)]
-
 //! The words an agent writes, which the types take from their variants' names.
+
+#![cfg(test)]
 
 use acp_protocol::{
     ChildStatus, CompactionStatus, OptionCategory, OptionKind, PlanStatus, StopReason,

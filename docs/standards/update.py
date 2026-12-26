@@ -1,44 +1,76 @@
 """Copies the standards and the skills of dev-standards into the project it runs in.
 
     python update.py [ref]      copies a tag, a branch or a full commit hash (main without one)
-    python update.py --check    says in one line when main has a newer version
+    python update.py --check    says when main has a newer version, and changes nothing
 
 `standards/` goes to `docs/standards/` and `skills/` to `.claude/skills/`. A project that keeps
 skills in `.agents/skills/` too, for other agents, gets a link there to each one. A `rustfmt.toml`
 at the project's root that is the standard's, a link or a copy, becomes a copy that follows it. The
-copy is staged, for the user to commit. `docs/standards/dev-standards.json` keeps what was copied, so that
-the next update finds what the project changed since, and removes what dev-standards dropped.
+copy is staged, for the user to commit. `docs/standards/dev-standards.json` keeps what was copied,
+so that the next update finds what the project changed since, and removes what dev-standards
+dropped.
 
 It needs git, Python 3.11 or later, and no package. SPDX-License-Identifier: MIT
 """
 
 import argparse
+import io
 import json
 import os
+import re
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import NewType
 
 SOURCE = "https://github.com/Henauxg/dev-standards"
 MANIFEST = "docs/standards/dev-standards.json"
-FOLDERS = {"standards": "docs/standards", "skills": ".claude/skills"}
+FOLDERS: Mapping[str, str] = {"standards": "docs/standards", "skills": ".claude/skills"}
 LINKS = ".agents/skills"
 LINK_MODE = "120000"
 # rustfmt reads the root's settings. They are no link: Git on Windows makes none by default.
 SETTINGS = "docs/standards/rust/rustfmt.toml"
 ROOT_SETTINGS = "rustfmt.toml"
 RULES = "docs/standards/develop.md"
+PYTHON_RECIPES = "docs/standards/just/python.just"
+RUST_RECIPES = "docs/standards/just/rust.just"
+CLIPPY_LINTS = "docs/standards/rust/lints.txt"
+SECONDS = 60
+FETCH_SECONDS = 600
 CHECK_SECONDS = 10
+
+Commit = NewType("Commit", str)
 
 
 class UpdateError(Exception):
     """A reason to stop, for the user."""
 
 
-def git(*args: str, stdin: str | None = None, timeout: float | None = None) -> str:
+@dataclass(frozen=True)
+class Entry:
+    """A file as git's index has it."""
+
+    mode: str
+    blob: str
+
+
+# Each file by its path, as git writes it.
+Files = Mapping[str, Entry]
+
+
+@dataclass(frozen=True)
+class Manifest:
+    commit: Commit
+    files: Files
+
+
+def git(*args: str, stdin: str | None = None, timeout: float = SECONDS) -> str:
     try:
         done = subprocess.run(
             ["git", *args],
+            check=False,
             # As bytes: in text mode, Windows ends the lines with \r\n, and git takes the \r as part
             # of each path.
             input=None if stdin is None else stdin.encode(),
@@ -55,59 +87,59 @@ def git(*args: str, stdin: str | None = None, timeout: float | None = None) -> s
     return done.stdout.decode()
 
 
-def files_of(commit: str, copied: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Each file the project gets, as its path there, with its mode and its blob."""
-    files = {}
+def files_of(commit: Commit, copied: Files) -> Files:
+    """Each file the project gets, by its path there."""
+    files: dict[str, Entry] = {}
     for entry in git("ls-tree", "-r", "-z", commit, "--", *FOLDERS).split("\0"):
         if entry:
             about, path = entry.split("\t", 1)
             mode, _, blob = about.split()
             folder, rest = path.split("/", 1)
-            files[f"{FOLDERS[folder]}/{rest}"] = [mode, blob]
+            files[f"{FOLDERS[folder]}/{rest}"] = Entry(mode, blob)
     if not files:
         raise UpdateError(f"{commit} has no standards or skills")
     if git("ls-files", "--", LINKS):
         files.update(links_to(files))
-    if SETTINGS in files and root_settings(copied):
+    if SETTINGS in files and root_settings(copied) is not None:
         files[ROOT_SETTINGS] = files[SETTINGS]
     return files
 
 
-def root_settings(copied: dict[str, list[str]]) -> list[str] | None:
+def root_settings(copied: Files) -> Entry | None:
     """The rustfmt settings at the project's root, unless they are its own."""
     found = staged_files([ROOT_SETTINGS]).get(ROOT_SETTINGS)
-    link = [LINK_MODE, git("hash-object", "--stdin", stdin=SETTINGS).strip()]
+    link = Entry(LINK_MODE, git("hash-object", "--stdin", stdin=SETTINGS).strip())
     if ROOT_SETTINGS in copied or found in (link, copied.get(SETTINGS)):
         return found
     return None
 
 
-def links_to(files: dict[str, list[str]]) -> dict[str, list[str]]:
+def links_to(files: Files) -> Files:
     links = {}
     for path in files:
         if path.startswith(f"{FOLDERS['skills']}/") and path.endswith("/SKILL.md"):
             skill = path.split("/")[-2]
             # `-w` keeps the link's text in the repository, where the index looks for it.
             blob = git("hash-object", "-w", "--stdin", stdin=f"../../{FOLDERS['skills']}/{skill}")
-            links[f"{LINKS}/{skill}"] = [LINK_MODE, blob.strip()]
+            links[f"{LINKS}/{skill}"] = Entry(LINK_MODE, blob.strip())
     return links
 
 
-def staged_files(places: list[str]) -> dict[str, list[str]]:
+def staged_files(places: list[str]) -> Files:
     files = {}
     for entry in git("ls-files", "-s", "-z", "--", *places).split("\0"):
         if entry:
             about, path = entry.split("\t", 1)
             mode, blob, _ = about.split()
-            files[path] = [mode, blob]
+            files[path] = Entry(mode, blob)
     return files
 
 
-def places_of(files: dict[str, list[str]]) -> list[str]:
+def places_of(paths: Iterable[str]) -> list[str]:
     """What the copy replaces whole: a skill's or a standard's folder, or a file beside them."""
     folders = tuple(f"{folder}/" for folder in (*FOLDERS.values(), LINKS))
     places = set()
-    for path in files:
+    for path in paths:
         if path == ROOT_SETTINGS:
             places.add(path)
             continue
@@ -118,20 +150,38 @@ def places_of(files: dict[str, list[str]]) -> list[str]:
     return sorted(places)
 
 
-def read_manifest() -> dict | None:
+def manifest_from(about: object) -> Manifest:
+    match about:
+        case {"commit": str(commit), "files": dict(files)}:
+            return Manifest(
+                Commit(commit), {str(path): entry_from(file) for path, file in files.items()}
+            )
+        case _:
+            raise ValueError("it names no commit or no files")
+
+
+def entry_from(about: object) -> Entry:
+    match about:
+        case [str(mode), str(blob)]:
+            return Entry(mode, blob)
+        case _:
+            raise ValueError(f"{about} is no mode and blob")
+
+
+def read_manifest() -> Manifest | None:
     try:
-        return json.loads(Path(MANIFEST).read_text(encoding="utf-8"))
+        return manifest_from(json.loads(Path(MANIFEST).read_text(encoding="utf-8")))
     except FileNotFoundError:
         return None
-    except json.JSONDecodeError as error:
+    except ValueError as error:
         raise UpdateError(f"{MANIFEST} cannot be read: {error}") from error
 
 
-def update(source: str, ref: str, force: bool) -> str:
-    git("fetch", "-q", "--no-tags", source, ref)
-    commit = git("rev-parse", "FETCH_HEAD^{commit}").strip()
+def update(source: str, ref: str, *, force: bool) -> str:
+    git("fetch", "-q", "--no-tags", source, ref, timeout=FETCH_SECONDS)
+    commit = Commit(git("rev-parse", "FETCH_HEAD^{commit}").strip())
     manifest = read_manifest()
-    copied = manifest["files"] if manifest else {}
+    copied = manifest.files if manifest is not None else {}
     files = files_of(commit, copied)
     places = places_of({**copied, **files})
     if not force:
@@ -142,13 +192,14 @@ def update(source: str, ref: str, force: bool) -> str:
         staged = staged_files(places)
         # A file the project added itself is no edit when it is what the copy would put there. The
         # root's settings are in `files` only when they are the standard's.
-        expected = copied | {
+        added = {
             path: staged[path]
             for path in (files.keys() - copied.keys()) & staged.keys()
             if path == ROOT_SETTINGS or staged[path] == files[path]
         }
+        expected = {**copied, **added}
         if copied and staged != expected:
-            edited = {path for path, _ in _items(staged) ^ _items(expected)}
+            edited = {path for path, _ in set(staged.items()) ^ set(expected.items())}
             raise UpdateError(
                 "The project changed these copies, and an update would undo that. Make the change "
                 "in dev-standards, or pass --force to drop it:\n" + "\n".join(sorted(edited))
@@ -158,20 +209,23 @@ def update(source: str, ref: str, force: bool) -> str:
         return f"Already the same as dev-standards {shown}."
 
     git("rm", "-r", "-q", "-f", "--ignore-unmatch", "--", *places)
-    entries = "".join(f"{mode} {blob}\t{path}\n" for path, (mode, blob) in files.items())
+    entries = "".join(f"{file.mode} {file.blob}\t{path}\n" for path, file in files.items())
     git("update-index", "--add", "--index-info", stdin=entries)
     git("checkout-index", "-f", "-z", "--stdin", stdin="\0".join(files))
-    text = json.dumps({"commit": commit, "files": files}, indent=2)
-    # A blob a line, for a short file with a readable diff.
-    for mode, blob in files.values():
-        text = text.replace(f'[\n      "{mode}",\n      "{blob}"\n    ]', f'["{mode}", "{blob}"]')
-    Path(MANIFEST).write_text(text + "\n", encoding="utf-8", newline="\n")
+    Path(MANIFEST).write_text(
+        manifest_text(Manifest(commit, files)), encoding="utf-8", newline="\n"
+    )
     git("add", "--", MANIFEST)
     return f"Copied dev-standards {shown}. Commit it."
 
 
-def _items(files: dict[str, list[str]]) -> set[tuple[str, tuple[str, ...]]]:
-    return {(path, tuple(about)) for path, about in files.items()}
+def manifest_text(manifest: Manifest) -> str:
+    files = {path: [file.mode, file.blob] for path, file in manifest.files.items()}
+    text = json.dumps({"commit": manifest.commit, "files": files}, indent=2) + "\n"
+    # A blob a line, for a short file with a readable diff.
+    for mode, blob in files.values():
+        text = text.replace(f'[\n      "{mode}",\n      "{blob}"\n    ]', f'["{mode}", "{blob}"]')
+    return text
 
 
 def check(source: str) -> str:
@@ -182,26 +236,75 @@ def check(source: str) -> str:
     found = git("ls-remote", source, "refs/heads/main", timeout=CHECK_SECONDS).split()
     if not found:
         raise UpdateError(f"{source} has no main branch")
-    copied = manifest["files"]
+    copied = manifest.files
     root = root_settings(copied)
     # A script that did not know the root's settings leaves the link after it copied this one.
-    linked = root is not None and root[0] == LINK_MODE and ROOT_SETTINGS not in copied
-    if found[0] == manifest["commit"] and not linked:
+    linked = root is not None and root.mode == LINK_MODE and ROOT_SETTINGS not in copied
+    if found[0] == manifest.commit and not linked:
         return ""
     if root is not None:
-        copied = {ROOT_SETTINGS: root} | copied
+        copied = {ROOT_SETTINGS: root, **copied}
     # Other files of the repository change too: only the copied ones count.
     fetch = ("fetch", "-q", "--no-tags", "--no-write-fetch-head")
     git(*fetch, source, found[0], timeout=CHECK_SECONDS)
-    files = files_of(found[0], copied)
-    changed = {path for path, _ in _items(files) ^ _items(copied)}
+    files = files_of(Commit(found[0]), copied)
+    changed = {path for path, _ in set(files.items()) ^ set(copied.items())}
     if not changed:
         return ""
-    names = ", ".join(place.rsplit("/", 1)[-1] for place in places_of(dict.fromkeys(changed, [])))
+    names = ", ".join(place.rsplit("/", 1)[-1] for place in places_of(changed))
     return f"dev-standards has a newer version ({names}). Update: python docs/standards/update.py"
 
 
-def reminder() -> str:
+def python_reminder(copied: Files) -> str:
+    """What to add for the project's own Python code to be checked, when its recipes are not."""
+    if not Path(PYTHON_RECIPES).exists():
+        return ""
+    own = [path for path in git("ls-files", "-z", "--", "*.py").split("\0") if path not in copied]
+    code = [path for path in own if path]
+    # Loaded with `mod`, the recipes run in their own folder, and find no code.
+    if not code or re.search(r"^import\b.*python\.just", own_recipes(copied), re.MULTILINE):
+        return ""
+    return (
+        f"No recipe checks this project's Python code yet, such as {code[0]}. Add the recipes of "
+        f"{PYTHON_RECIPES} to the justfile, as the README.md beside it shows."
+    )
+
+
+def clippy_reminder(copied: Files) -> str:
+    """What to add for the project's own Clippy commands to have the standard's lints."""
+    recipes = own_recipes(copied)
+    if not Path(CLIPPY_LINTS).exists():
+        return ""
+    # A variable may hold the lints, with what else its commands share.
+    named = re.findall(r"^([\w-]+)\s*:=.*\bclippy_lints\b", recipes, re.MULTILINE)
+    has_lints = re.compile(rf"{{{{.*\b({'|'.join(['clippy_lints', *named])})\b")
+    lines = [line.strip() for line in recipes.splitlines() if "cargo clippy" in line]
+    lacking = [line for line in lines if not line.startswith("#") and not has_lints.search(line)]
+    if not lacking:
+        return ""
+    imported = re.search(r"^import\b.*rust\.just", recipes, re.MULTILINE) is not None
+    first = "" if imported else f" Import {RUST_RECIPES} first, which defines them."
+    return (
+        "These commands of the project's recipes run without the standard's lints. Add "
+        f"`{{{{ clippy_lints }}}}` after the `-- -D warnings` of each.{first}\n"
+        + "\n".join(f"  {line}" for line in lacking)
+    )
+
+
+def own_recipes(copied: Files) -> str:
+    """The text of the project's own justfiles."""
+    texts = []
+    for name in git("ls-files", "-z").split("\0"):
+        path = Path(name)
+        # Just takes the first two names in any case.
+        is_just = path.name.lower() in {"justfile", ".justfile"} or path.suffix == ".just"
+        if is_just and name not in copied and path.exists():
+            # Windows may start the file with a mark.
+            texts.append(path.read_text(encoding="utf-8-sig", errors="replace"))
+    return "\n".join(texts)
+
+
+def rules_reminder() -> str:
     """What to add for agents to read the rules, when neither file they start from names them."""
     if not Path(RULES).exists():
         return ""
@@ -212,29 +315,38 @@ def reminder() -> str:
         except FileNotFoundError:
             pass
     return (
-        "\nAgents do not read the shared rules yet. Add this line at the top of AGENTS.md:\n"
+        "Agents do not read the shared rules yet. Add this line at the top of AGENTS.md:\n"
         f"Before anything else, read @{RULES} and follow it."
     )
 
 
 def main() -> int:
+    # A Windows console's own encoding may lack what a justfile holds.
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Copies dev-standards into this project, staged.")
     parser.add_argument("ref", nargs="?", default="main", help="tag, branch or full commit hash")
-    parser.add_argument("--check", action="store_true", help="only say when main is newer")
+    parser.add_argument(
+        "--check", action="store_true", help="change nothing, and say when main is newer"
+    )
     parser.add_argument("--force", action="store_true", help="drop the project's own changes")
     parser.add_argument("--source", default=SOURCE, help="another repository to copy from")
     args = parser.parse_args()
     try:
         os.chdir(git("rev-parse", "--show-toplevel").strip())
         if args.check:
-            said = check(args.source)
+            said = [check(args.source)]
         else:
-            said = update(args.source, args.ref, args.force) + reminder()
+            said = [update(args.source, args.ref, force=args.force), rules_reminder()]
+        # An older copy of this script, which does not say it, may have made the last update.
+        manifest = read_manifest()
+        copied = manifest.files if manifest is not None else {}
+        said += [python_reminder(copied), clippy_reminder(copied)]
     except UpdateError as error:
         print(f"dev-standards: {error}", file=sys.stderr)
         return 1
-    if said:
-        print(said)
+    if lines := [one for one in said if one]:
+        print("\n".join(lines))
     return 0
 
 
