@@ -17,7 +17,8 @@ use crate::wire;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ResultMessage {
     pub subtype: OpenWord<ResultSubtype>,
-    /// Can be true with the `success` subtype, when the turn ended on an API error.
+    /// Can be true with the `success` subtype: when the turn ended on an API error, or when auto
+    /// mode could not check some calls of a turn that ended well.
     #[serde(default, deserialize_with = "wire::default_on_error")]
     pub is_error: bool,
     /// Why the turn ended; an interrupt gives `aborted_streaming` or `aborted_tools`.
@@ -83,6 +84,10 @@ pub enum TerminalReason {
     MaxTurns,
     AbortedStreaming,
     AbortedTools,
+    /// A hook of the user's ended the turn after a tool call.
+    HookStopped,
+    /// A `Stop` hook of the user's ended the turn.
+    StopHookPrevented,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

@@ -159,6 +159,7 @@ The daemon numbers items in transcript order, so the app can merge a history pag
   The text takes the `timestamp` of Claude Code's line, live or in a session file. A live line without one takes the daemon's clock as the line arrives, and a session file's line without one gets no time.
   A turn's end takes the daemon's clock, since Claude Code's `result` line has no time.
   Both are left out when unknown, so an older daemon's items and event logs still load, without a time.
+- Claude Code reports an error for a turn in which auto mode could not check some calls, even when Claude finished its work. The daemon ends such a turn as done, and adds a notice above its end with Claude Code's sentence about these calls. If the turn also failed for another reason, it ends as failed, with that reason.
 - A user message that the daemon sent in the user's place names what sent it: a run of a scheduled task, with the task's id and its name as the run went, so a deleted or renamed task still reads, or Send later, with when the user set it and its trigger. A task id belongs to its daemon, and no origin crosses to another machine: a conversation that moves or forks there reads from its session file, whose messages name no origin, and its agent there is no run of a task.
   The origin is left out for a message the user sent. An older app ignores it, and an older daemon's items and event logs read as the user's.
 

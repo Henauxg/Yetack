@@ -72,6 +72,9 @@ const REFUSED_STATUS: &str = "API Error: 403";
 /// The notice of a refused request, with Claude Code's text as its detail.
 const REFUSED_NOTICE: &str =
     "The API refused the request (HTTP 403). No sign-in fixes it: send the message again.";
+/// Ends the error of a turn in which auto mode could not check some calls, so they did not run.
+/// Claude Code reports that error even when Claude went on and finished its turn.
+const UNCHECKED_CALLS_TAG: &str = "[auto_mode_unchecked]";
 /// Titles context Claude Code adds that no line before it explains.
 const CONTEXT_TITLE: &str = "Context added by Claude Code";
 /// A new conversation for a reason this daemon does not know.
@@ -926,12 +929,13 @@ impl Reader {
                 TerminalReason::AbortedStreaming | TerminalReason::AbortedTools
             ))
         );
-        if result.is_error || interrupted {
+        let failure = turn_error(result, interrupted);
+        if failure.is_some() || interrupted {
             view.fail_running_calls();
         }
         let subagents = if interrupted {
             SubagentStatus::Stopped
-        } else if result.is_error {
+        } else if failure.is_some() {
             SubagentStatus::Failed
         } else {
             SubagentStatus::Done
@@ -940,8 +944,18 @@ impl Reader {
         let error = if not_signed_in {
             Some(NOT_SIGNED_IN_ERROR.to_owned())
         } else {
-            turn_error(result, interrupted)
+            failure
         };
+        // The apps take a notice just before a `NotSignedIn` end for the one about the sign-in.
+        if !interrupted && !not_signed_in {
+            let unchecked_notices = result
+                .errors
+                .iter()
+                .filter_map(|error| unchecked_calls(error));
+            for notice in unchecked_notices {
+                view.add_notice(notice.to_owned());
+            }
+        }
         let outcome = if interrupted {
             TurnOutcome::Stopped
         } else if not_signed_in {
@@ -1266,18 +1280,45 @@ fn auth_failure(message: &AssistantMessage) -> Option<AuthFailure> {
     })
 }
 
-/// Why the turn failed; `None` when it succeeded or the user stopped it.
+/// Why the turn failed. Returns `None` when it succeeded or the user stopped it. Calls that auto
+/// mode could not check do not fail a turn that ended well.
 fn turn_error(result: &ResultMessage, interrupted: bool) -> Option<String> {
     if interrupted || !result.is_error {
         return None;
     }
-    if !result.errors.is_empty() {
-        return Some(result.errors.join("; "));
+    let errors: Vec<&str> = result
+        .errors
+        .iter()
+        .map(String::as_str)
+        .filter(|error| unchecked_calls(error).is_none())
+        .collect();
+    if !errors.is_empty() {
+        return Some(errors.join("; "));
+    }
+    let ended_well = matches!(
+        result.terminal_reason,
+        Some(OpenWord::Known(
+            TerminalReason::Completed
+                | TerminalReason::HookStopped
+                | TerminalReason::StopHookPrevented
+        ))
+    );
+    if ended_well && !result.errors.is_empty() {
+        return None;
     }
     if let Some(text) = result.result.as_ref().filter(|text| !text.is_empty()) {
         return Some(text.clone());
     }
     Some(result.subtype.as_str().to_owned())
+}
+
+/// Claude Code's sentence about the calls auto mode could not check, without its tag. Returns
+/// `None` for any other error.
+fn unchecked_calls(error: &str) -> Option<&str> {
+    error
+        .trim_end()
+        .strip_suffix(UNCHECKED_CALLS_TAG)
+        .map(str::trim_end)
 }
 
 fn add(time: Timestamp, duration: Duration) -> Timestamp {
@@ -2452,6 +2493,136 @@ mod tests {
         assert_eq!(end.outcome, TurnOutcome::Failed);
         assert_eq!(
             end.error.as_deref(),
+            Some("Reached the maximum number of turns")
+        );
+    }
+
+    const UNCHECKED_ERROR: &str = "Auto mode could not check some actions Claude tried, so they did not run: Bash (2 calls). To run them, try again or use another permission mode. [auto_mode_unchecked]";
+    const UNCHECKED_NOTICE: &str = "Auto mode could not check some actions Claude tried, so they did not run: Bash (2 calls). To run them, try again or use another permission mode.";
+
+    /// The notices and the last turn's end.
+    fn notices_and_end(view: &AgentView) -> (Vec<&str>, &TurnEnd) {
+        let notices = view
+            .items()
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::Notice { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let Some(ItemBody::TurnEnd(end)) = view.items().last().map(|item| &item.body) else {
+            panic!("expected a turn end");
+        };
+        (notices, end)
+    }
+
+    #[test]
+    fn a_turn_with_calls_auto_mode_could_not_check_is_done_with_a_notice() {
+        for (reason, text) in [
+            ("completed", "The branches are tidy."),
+            ("stop_hook_prevented", "The branches are tidy."),
+            ("hook_stopped", ""),
+        ] {
+            let mut view = view();
+            view.add_prompt(&prompt("Tidy the branches"), now());
+            apply(
+                &mut view,
+                tool_use("toolu_1", "Bash", json!({"command": "sleep 60"})),
+            );
+            apply(&mut view, agent_call("toolu_2", "Look around", false));
+
+            apply(
+                &mut view,
+                json!({
+                    "type": "result", "subtype": "success", "is_error": true, "num_turns": 4,
+                    "terminal_reason": reason, "result": text, "errors": [UNCHECKED_ERROR]
+                }),
+            );
+
+            let (notices, end) = notices_and_end(&view);
+            assert_eq!(notices, [UNCHECKED_NOTICE], "{reason}");
+            assert_eq!(end.outcome, TurnOutcome::Completed, "{reason}");
+            assert_eq!(end.error, None, "{reason}");
+            assert_eq!(subagent_statuses(&view), [SubagentStatus::Done], "{reason}");
+            let call = view.items().iter().find_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => Some(call.status),
+                _ => None,
+            });
+            assert_eq!(
+                call,
+                Some(ToolCallStatus::Running),
+                "{reason}: a call that outlives the turn, such as a background subagent's, did not fail"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stopped_or_signed_out_turn_shows_no_notice_of_unchecked_calls() {
+        let mut stopped = view();
+        stopped.add_prompt(&prompt("Tidy the branches"), now());
+        let mut signed_out = view();
+        signed_out.add_prompt(&prompt("Tidy the branches"), now());
+        apply(
+            &mut signed_out,
+            json!({
+                "type": "assistant", "error": "authentication_failed",
+                "message": {"model": "<synthetic>", "content": [
+                    {"type": "text", "text": "Not logged in · Please run /login"}
+                ]}
+            }),
+        );
+
+        apply(
+            &mut stopped,
+            json!({
+                "type": "result", "subtype": "error_during_execution", "is_error": true,
+                "terminal_reason": "aborted_tools", "errors": [UNCHECKED_ERROR]
+            }),
+        );
+        apply(
+            &mut signed_out,
+            json!({
+                "type": "result", "subtype": "success", "is_error": true, "num_turns": 1,
+                "terminal_reason": "api_error", "errors": [UNCHECKED_ERROR]
+            }),
+        );
+
+        for (view, outcome) in [
+            (&stopped, TurnOutcome::Stopped),
+            (&signed_out, TurnOutcome::NotSignedIn),
+        ] {
+            let (notices, end) = notices_and_end(view);
+            assert!(notices.is_empty(), "{outcome:?}: {notices:?}");
+            assert_eq!(end.outcome, outcome);
+        }
+    }
+
+    #[test]
+    fn a_turn_that_failed_for_another_reason_keeps_that_reason_beside_the_unchecked_calls() {
+        let ended = |result: Value| {
+            let mut view = view();
+            view.add_prompt(&prompt("Tidy the branches"), now());
+            apply(&mut view, result);
+            let (notices, end) = notices_and_end(&view);
+            assert_eq!(notices, [UNCHECKED_NOTICE]);
+            assert_eq!(end.outcome, TurnOutcome::Failed);
+            end.error.clone()
+        };
+
+        let api_error = ended(json!({
+            "type": "result", "subtype": "success", "is_error": true, "num_turns": 4,
+            "terminal_reason": "api_error", "api_error_status": 529, "result": "Overloaded",
+            "errors": [UNCHECKED_ERROR]
+        }));
+        let max_turns = ended(json!({
+            "type": "result", "subtype": "error_max_turns", "is_error": true, "num_turns": 30,
+            "terminal_reason": "max_turns",
+            "errors": ["Reached the maximum number of turns", UNCHECKED_ERROR]
+        }));
+
+        assert_eq!(api_error.as_deref(), Some("Overloaded"));
+        assert_eq!(
+            max_turns.as_deref(),
             Some("Reached the maximum number of turns")
         );
     }

@@ -145,7 +145,9 @@ fn result_words_are_pinned() {
             "completed",
             "max_turns",
             "aborted_streaming",
-            "aborted_tools"
+            "aborted_tools",
+            "hook_stopped",
+            "stop_hook_prevented",
         ]
     );
 }
