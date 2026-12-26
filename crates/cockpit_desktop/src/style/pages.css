@@ -134,7 +134,7 @@
   }
 
   /* The colors go under the name and the letters. */
-  .add-profile .form-row {
+  .form-row:has(> .letters-field) {
     grid-template-columns: minmax(0, 1fr) 74px;
   }
 
