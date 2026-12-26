@@ -1,5 +1,5 @@
 /// <reference lib="deno.ns" />
-import { assertEquals, loadPageScript } from "./page_script_testing.js";
+import { assertEquals, loadPageScript } from "../../../cockpit_app/page_scripts/testing.js";
 
 // The script puts its listeners on a page that has none yet: this one has them.
 Object.assign(globalThis, { window: { yetackTooltips: true } });

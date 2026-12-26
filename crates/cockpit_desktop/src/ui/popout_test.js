@@ -1,5 +1,5 @@
 /// <reference lib="deno.ns" />
-import { assertEquals } from "./page_script_testing.js";
+import { assertEquals } from "../../../cockpit_app/page_scripts/testing.js";
 
 const source = await Deno.readTextFile(new URL("./popout.js", import.meta.url));
 

@@ -1,8 +1,5 @@
 /// <reference lib="deno.ns" />
-import {
-  assertEquals,
-  loadPageScript,
-} from "../../../../cockpit_desktop/src/ui/page_script_testing.js";
+import { assertEquals, loadPageScript } from "../../../page_scripts/testing.js";
 
 const { selectedWords } = await loadPageScript(
   new URL("./selected_words.js", import.meta.url),

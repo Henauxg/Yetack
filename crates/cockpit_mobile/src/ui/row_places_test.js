@@ -1,8 +1,5 @@
 /// <reference lib="deno.ns" />
-import {
-  assertEquals,
-  loadPageScript,
-} from "../../../cockpit_desktop/src/ui/page_script_testing.js";
+import { assertEquals, loadPageScript } from "../../../cockpit_app/page_scripts/testing.js";
 
 const { edgeScroll, dragWithin, placeAfter, rowAfter, movesFor } = await loadPageScript(
   new URL("./row_places.js", import.meta.url),
