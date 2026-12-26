@@ -1,5 +1,9 @@
 # Shell scripts run on Linux, even the ones a Windows build carries, and a checkout on Windows
 # must not turn their line ends to CRLF.
 *.sh text eol=lf
+# Deno's format check refuses CRLF line ends.
+*.js text eol=lf
+*.ts text eol=lf
+*.css text eol=lf
 # A hand-written PDF counts its bytes, so a checkout on Windows must not change its line ends.
 crates/cockpit_desktop/assets/*.pdf binary
