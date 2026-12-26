@@ -1,5 +1,5 @@
 {
-  "commit": "f3917335718404863a4122e32d17ae409f8c4857",
+  "commit": "0b7d937472e57258c7fd53a016cf6e8571567ffc",
   "files": {
     ".claude/skills/implementation-status/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     ".claude/skills/implementation-status/SKILL.md": ["100644", "b4036eb9df6b9e9e306a6aea0959f592808f2a07"],
@@ -20,8 +20,8 @@
     ".claude/skills/review/scope.py": ["100644", "0ba303df2bdbcca3ea294edee5a9657f60728095"],
     ".claude/skills/shared/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     ".claude/skills/shared/commands.py": ["100644", "e6c0ded5cc2651b1d92b8152306449efd6ef764a"],
-    "docs/standards/android.md": ["100644", "25b6e4dcf81d04a65fc0c5ab268499fd6dfb3082"],
-    "docs/standards/develop.md": ["100644", "16adc99ef9f6779d9328acb6f2aab3760953f90c"],
+    "docs/standards/android.md": ["100644", "d18e5cde472df1b2a3dfe7f39a33798022a86c01"],
+    "docs/standards/develop.md": ["100644", "1ac80d95f95baaf8e54019469a9429c0784595e7"],
     "docs/standards/just/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
     "docs/standards/just/README.md": ["100644", "0875fe107fb34e02e18d421aa9b9fa7d7f78a7df"],
     "docs/standards/just/python.just": ["100644", "90ce00bb6fea941638523bcf1e3b783a7e7a0d14"],
@@ -42,6 +42,9 @@
     "docs/standards/rust/organization.md": ["100644", "ad669940f891cf6c60c17ca8ddc889aff6adedfd"],
     "docs/standards/rust/rustfmt.toml": ["100644", "05eeaf2581970da953c20323d5cae07ab870b7ce"],
     "docs/standards/update.py": ["100644", "c527a0e8d840f94ec44f0232ab01fa7dd33b360e"],
+    "docs/standards/window_tests/LICENSE.txt": ["100644", "c759a0ff9104502efa5398a01fce3697bfadb123"],
+    "docs/standards/window_tests/README.md": ["100644", "ddd7059b661502cb50cf77dc786f785a27225d5a"],
+    "docs/standards/window_tests/run_hidden_window.py": ["100644", "10a529eaace2898b7b8e9600c2a51fb2e51dec2d"],
     "docs/standards/writing.md": ["100644", "f8ea225448ecc70bcc70ad43999efae55f092744"],
     "rustfmt.toml": ["100644", "05eeaf2581970da953c20323d5cae07ab870b7ce"]
   }

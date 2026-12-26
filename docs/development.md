@@ -122,14 +122,14 @@ Run a failing test again on its own.
 
 A script can see and act on the demo's real page:
 
-1. Build, then start the demo with its own WebView2 data folder and a debugging port: `WEBVIEW2_USER_DATA_FOLDER=<a scratch folder> WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 target/debug/yetack-desktop.exe --demo`.
+1. Build, then start the demo with its own WebView2 data folder and a debugging port, without showing its window: `WEBVIEW2_USER_DATA_FOLDER=<a scratch folder> WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333 python docs/standards/window_tests/run_hidden_window.py target/debug/yetack-desktop.exe --demo`.
    The data folder matters when your own app runs: WebView2 keeps one browser per data folder, and that browser keeps the arguments it started with, so the port would not open.
 2. Drive it over the Chrome DevTools Protocol from Node 22, which has `fetch` and `WebSocket` built in.
    `http://127.0.0.1:9333/json` lists the page. Then use `Runtime.evaluate`, `Input.dispatchMouseEvent`, `Input.dispatchKeyEvent`, `Input.insertText` and `Page.captureScreenshot`.
    To select text, use `document.createRange` and `getSelection().addRange`.
-3. Stop the demo before the next build, because Windows locks a running program's file.
+3. Stop the demo before the next build, because Windows locks a running program's file. To stop it, stop the script.
 
-The window shows on the screen meanwhile.
+[standards/window_tests/](./standards/window_tests/README.md) says how to show the window, and lists the limits of a hidden one.
 
 ## Claude Code cloud sessions
 
