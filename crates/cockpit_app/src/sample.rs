@@ -317,7 +317,7 @@ pub fn summary(parts: SummaryParts<'_>, now: SystemTime) -> AgentSummary {
         status: parts.status,
         activity: parts.activity.map(str::to_owned),
         pending_count: parts.pending,
-        model: Some("claude-opus-5-5".to_owned()),
+        model: Some("claude-opus-5-6".to_owned()),
         effort: Some(Effort::High),
         effort_source: EffortSource::Chosen,
         mode: PermissionMode::Default,

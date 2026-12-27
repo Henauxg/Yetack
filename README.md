@@ -2,7 +2,7 @@
 
 Orchestrator to control multiple agents over multiple machines and accounts.
 
-![The app with the agents grouped by project, then by machine in each project. The middle shows one agent's conversation with a reply under way that quotes three passages, each with its comment beside the text. The right column shows the agent's tasks and subagents, and a terminal under the chat shows the agent's tests passing](docs/images/main.png)
+![The app with the agents grouped by project, then by machine in each project. The agents run Claude Code, Codex and opencode, each with its logo. The middle shows one agent's conversation with a reply under way that quotes three passages, each with its comment beside the text. The right column shows the agent's tasks and subagents, and a terminal under the chat shows the agent's tests passing](docs/images/main.png)
 
 Features:
 

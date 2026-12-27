@@ -150,6 +150,8 @@ fn main() -> anyhow::Result<ExitCode> {
     if let Some(scene) = demo::showcase_scene(&arguments) {
         demo::showcase(&mut state, &mut drafts, scene);
         demo::calm_load();
+        // The made-up new release would show in the pictures.
+        desktop.prefs.updates.check = false;
     }
     if let Some(scene) = demo::machines_scene(&arguments) {
         demo::show_machines(&mut state, &mut desktop, scene);

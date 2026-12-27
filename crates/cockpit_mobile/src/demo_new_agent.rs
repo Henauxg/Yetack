@@ -32,7 +32,7 @@ const FOLDERS: [&str; 9] = [
 ];
 
 /// The model a new agent runs with unless the form names one.
-const DEFAULT_MODEL: &str = "claude-opus-5-5";
+const DEFAULT_MODEL: &str = "claude-opus-5-6";
 
 struct DemoSession {
     id: &'static str,

@@ -186,9 +186,12 @@ const SHOWCASE_SIDEBAR_WIDTH: u16 = 430;
 const SHOWCASE_PROJECTS: [(&str, &[&str]); 3] = [
     (
         "Calc parser",
-        &["calc-parser", "calc-service", "calc-stream"],
+        &["calc-parser", "calc-service", "calc-stream", "calc-report"],
     ),
-    ("Billing", &["invoices", "legacy-db", "docs-site"]),
+    (
+        "Billing",
+        &["invoices", "legacy-db", "docs-site", "exchange-rates"],
+    ),
     ("Ranking", &["ranking"]),
 ];
 
@@ -199,16 +202,12 @@ const GPU_FOLDER: &str = "/home/dev/ml/ranking";
 /// The folder of the agent on a machine of `MachinesScene::Cloud`.
 const CLOUD_FOLDER: &str = "/home/coder/billing";
 
-/// The agents of this computer the showcase leaves out: the sign-in, the map, the plan,
-/// Codex's and opencode's.
-const SHOWCASE_LEFT_OUT: [u32; 6] = [
-    SIGN_IN_AGENT,
-    MAP_AGENT,
-    PLAN_AGENT,
-    CODEX_AGENT,
-    CODEX_IDLE_AGENT,
-    ACP_AGENT,
-];
+/// The agents of this computer the showcase leaves out: the sign-in, the map and the plan.
+const SHOWCASE_LEFT_OUT: [u32; 3] = [SIGN_IN_AGENT, MAP_AGENT, PLAN_AGENT];
+
+/// The profiles the showcase keeps beside the default one: another of Claude Code, one of Codex and
+/// one of opencode.
+const SHOWCASE_PROFILES: [u32; 3] = [WORK_PROFILE, CODEX_PROFILE, ACP_PROFILE];
 
 const UPDATE_MACHINE: &str = "build-box";
 /// A made-up commit.
@@ -1756,16 +1755,30 @@ pub fn showcase_scene(arguments: &[String]) -> Option<Scene> {
     }
 }
 
-/// Trims the demo for one of the README's pictures: two profiles, one agent waiting on this
+/// Trims the demo for one of the README's pictures: four profiles, one agent waiting on this
 /// computer, no emoji in titles, an approval on the server, and a third machine. `scene` then
 /// arranges the window.
 pub fn showcase(state: &mut AppState, drafts: &mut Drafts, scene: Scene) {
     for agent in SHOWCASE_LEFT_OUT {
         state.agents.remove(&AgentId::new(agent));
     }
-    let shown_profile =
-        |profile: &Profile| profile.id.is_default() || profile.id == ProfileId::new(WORK_PROFILE);
-    local::this_mut(state).profiles.retain(shown_profile);
+    local::this_mut(state)
+        .profiles
+        .retain(|profile| profile.id.is_default() || SHOWCASE_PROFILES.contains(&profile.id.get()));
+    if let Some(entry) = state.agents.get_mut(&AgentId::new(QUESTION_AGENT)) {
+        entry.summary.profile = ProfileId::DEFAULT;
+    }
+    for (agent, activity) in [
+        (CODEX_AGENT, "Running git push"),
+        (ACP_AGENT, "Running bun test rates"),
+    ] {
+        if let Some(entry) = state.agents.get_mut(&AgentId::new(agent)) {
+            entry.summary.status = AgentStatus::Working;
+            entry.summary.pending_count = 0;
+            entry.summary.activity = Some(activity.to_owned());
+            quiet_chat(entry);
+        }
+    }
     for entry in state.agents.values_mut() {
         let title = entry
             .summary
@@ -1830,6 +1843,12 @@ pub fn showcase(state: &mut AppState, drafts: &mut Drafts, scene: Scene) {
         ),
     ];
     insert_server(state, SystemTime::now(), GPU_SERVER, GPU_HOST, agents);
+    let profiles = local::this(state).profiles.clone();
+    if let Some(server) = state.machines.get_mut(GPU_SERVER) {
+        server.profiles = profiles;
+    }
+    run_in_codex(state, SERVER.app_agent(AgentId::new(2)));
+    run_in_codex(state, GPU_SERVER.app_agent(AgentId::new(2)));
     // Finished and unread, with nothing left running in the background.
     if let Some(entry) = state.agents.get_mut(&AgentId::new(BENCHMARK_AGENT)) {
         entry.summary.background_running = 0;
@@ -1867,8 +1886,25 @@ fn show_projects_and_terminal(state: &mut AppState) {
     }
 }
 
-/// Leaves out the answered requests (an agent in auto mode makes none), the queued messages but
-/// one, and the messages to send later.
+/// Makes `agent` one of Codex, set as this computer's Codex agent is.
+fn run_in_codex(state: &mut AppState, agent: AgentId) {
+    let codex = state
+        .agents
+        .get(&AgentId::new(CODEX_AGENT))
+        .map(|entry| entry.summary.clone());
+    if let (Some(codex), Some(entry)) = (codex, state.agents.get_mut(&agent)) {
+        entry.summary.harness = codex.harness;
+        entry.summary.harness_version = codex.harness_version;
+        entry.summary.profile = codex.profile;
+        entry.summary.model = codex.model;
+        entry.summary.mode = codex.mode;
+        entry.summary.cache_expires_at = codex.cache_expires_at;
+        entry.summary.cost = codex.cost;
+        entry.commands = sample::commands_of(codex.harness);
+    }
+}
+
+/// Leaves out the requests, the queued messages but one, and the messages to send later.
 fn quiet_chat(entry: &mut AgentEntry) {
     let items: Vec<TranscriptItem> = entry
         .transcript
@@ -2643,12 +2679,12 @@ pub fn answer(state: &AppState, request: &Request) -> Result<ResponseBody, Reque
 fn claude_defaults(model: Option<&str>) -> ClaudeDefaults {
     let model = match model.unwrap_or(format::OPUS.alias) {
         "fable" => "claude-fable-5-2",
-        "opus" => "claude-opus-5-5",
+        "opus" => "claude-opus-5-6",
         "sonnet" => "claude-sonnet-5-5",
         "haiku" => "claude-haiku-4-5",
         other => other,
     };
-    let effort = if model == "claude-opus-5-5" {
+    let effort = if model == "claude-opus-5-6" {
         Effort::High
     } else {
         Effort::Medium
@@ -2921,11 +2957,11 @@ static CALM_LOAD: AtomicBool = AtomicBool::new(false);
 pub fn calm_load() {
     CALM_LOAD.store(true, Ordering::Relaxed);
 }
-/// The building agent, the testing one, and the waiting and idle ones, which a daemon measures:
+/// The building agent, the testing one, and the quiet ones, which a daemon measures:
 /// the exited agent has no process.
 const BUILDING_AGENT: u32 = 1;
 const TESTING_AGENT: u32 = LIVE_AGENT;
-const QUIET_AGENTS: [u32; 4] = [2, 3, 4, 5];
+const QUIET_AGENTS: [u32; 7] = [2, 3, 4, 5, CODEX_AGENT, CODEX_IDLE_AGENT, ACP_AGENT];
 
 /// What one agent uses at sample `step`, in cores: a release build that ramps up and holds, a
 /// test loop that spikes, and quiet agents.
@@ -2937,11 +2973,13 @@ fn demo_cores(agent: u32, step: u64) -> f64 {
         3 => 0.1,
         // Idle, yet its `claude` keeps cores busy.
         BENCHMARK_AGENT => 2.4 + 0.2 * (phase * 0.4).sin(),
+        CODEX_AGENT => 0.2,
+        ACP_AGENT => 0.8,
         _ => 0.0,
     }
 }
 
-/// The server's CPU at sample `step`: its agents', and 7 to 17 cores of other processes.
+/// The server's CPU at sample `step`: its agents', and 6 to 16 cores of other processes.
 fn demo_server_cores(step: u64) -> f64 {
     let phase = f64::from(u32::try_from(step % 10_000).unwrap_or(0));
     let agents: f64 = [BUILDING_AGENT, TESTING_AGENT]
@@ -2949,7 +2987,7 @@ fn demo_server_cores(step: u64) -> f64 {
         .chain(QUIET_AGENTS.iter())
         .map(|&agent| demo_cores(agent, step))
         .sum();
-    agents + 12.0 + 5.0 * (phase * 0.05).sin()
+    agents + 11.0 + 5.0 * (phase * 0.05).sin()
 }
 
 fn demo_memory(agent: u32) -> u64 {
@@ -2957,6 +2995,8 @@ fn demo_memory(agent: u32) -> u64 {
         BUILDING_AGENT => 22 * GIGABYTE + GIGABYTE / 10,
         TESTING_AGENT => 8 * GIGABYTE + 4 * GIGABYTE / 10,
         3 => 4 * GIGABYTE / 10,
+        CODEX_AGENT | CODEX_IDLE_AGENT => GIGABYTE / 10,
+        ACP_AGENT => 6 * GIGABYTE / 10,
         _ => 3 * GIGABYTE / 10,
     }
 }
@@ -3011,7 +3051,7 @@ fn demo_heaviest(agent: u32, cores: f64) -> Vec<CommandLoad> {
     }
 }
 
-/// The agent's `claude` and all it runs: the build has more processes than the card lists.
+/// The agent's program and all it runs: the build has more processes than the card lists.
 fn demo_processes(agent: u32, heaviest: &[CommandLoad]) -> u32 {
     if agent == BUILDING_AGENT {
         return 12;
@@ -3019,8 +3059,8 @@ fn demo_processes(agent: u32, heaviest: &[CommandLoad]) -> u32 {
     u32::try_from(heaviest.len()).unwrap_or(0) + 1
 }
 
-/// The agent's `claude`: what its commands leave of the agent's figures.
-fn demo_claude(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> HarnessLoad {
+/// The agent's program: what its commands leave of the agent's figures.
+fn demo_program(agent: u32, cores: f64, heaviest: &[CommandLoad]) -> HarnessLoad {
     let commands_cores: f64 = heaviest.iter().map(|command| command.cpu.get()).sum();
     let commands_memory: u64 = heaviest.iter().map(|command| command.memory_bytes).sum();
     let running_seconds = 3600 + u64::from(agent) * 1700;
@@ -3056,7 +3096,7 @@ fn machine_load(now: SystemTime) -> MachineLoad {
                 cpu: rounded_cores(cores),
                 memory_bytes: demo_memory(agent),
                 processes: demo_processes(agent, &heaviest),
-                harness: Some(demo_claude(agent, cores, &heaviest)),
+                harness: Some(demo_program(agent, cores, &heaviest)),
                 heaviest,
             }
         })
@@ -3717,7 +3757,7 @@ mod tests {
 
         assert_eq!(
             ask(None),
-            (Some("claude-opus-5-5".to_owned()), Some(Effort::High))
+            (Some("claude-opus-5-6".to_owned()), Some(Effort::High))
         );
         assert_eq!(ask(Some("opus")), ask(None));
         assert_eq!(
@@ -4785,8 +4825,8 @@ pub struct ParseError {
         assert_eq!(
             shown,
             [
-                ("Calc parser".to_owned(), 4),
-                ("Billing".to_owned(), 6),
+                ("Calc parser".to_owned(), 6),
+                ("Billing".to_owned(), 7),
                 ("Ranking".to_owned(), 2)
             ]
         );
@@ -4877,7 +4917,7 @@ pub struct ParseError {
     }
 
     #[test]
-    fn the_showcase_waits_on_one_agent_per_machine_with_two_profiles() {
+    fn the_showcase_waits_on_one_agent_per_machine_and_runs_three_programs() {
         let mut state = state(&label());
 
         showcase(&mut state, &mut Drafts::default(), Scene::Machines);
@@ -4904,7 +4944,52 @@ pub struct ParseError {
         assert_eq!(waiting_on(local::THIS), 1);
         assert_eq!(waiting_on(SERVER), 1);
         assert_eq!(state.machines.len(), 3);
-        assert_eq!(local::this(&state).profiles.len(), 2);
+        let programs: BTreeSet<HarnessKind> = state
+            .agents
+            .values()
+            .map(|entry| entry.summary.harness)
+            .collect();
+        assert_eq!(programs.len(), 3);
+        assert_eq!(local::this(&state).profiles.len(), 4);
+        for entry in state.agents.values() {
+            let machine = state.machines.get(MachineId::of(entry.id())).unwrap();
+            let profile = machine
+                .profiles
+                .iter()
+                .find(|profile| profile.id == entry.summary.profile);
+            let title = &entry.summary.title;
+            assert_eq!(
+                profile.map(|profile| profile.harness),
+                Some(entry.summary.harness),
+                "the profile of {title}"
+            );
+            let asks = entry.transcript.items().any(|item| {
+                let ItemBody::Approval(approval) = &item.body else {
+                    return false;
+                };
+                approval.answer == AnswerState::Waiting
+            });
+            assert!(
+                !asks || entry.summary.status == AgentStatus::NeedsYou,
+                "{title} works, and still waits for an approval"
+            );
+        }
+        let measured: BTreeSet<AgentId> = machine_load(SystemTime::now())
+            .agents
+            .iter()
+            .map(|agent| agent.agent)
+            .collect();
+        let running: BTreeSet<AgentId> = state
+            .agents
+            .values()
+            .filter(|entry| MachineId::of(entry.id()) == local::THIS)
+            .filter(|entry| entry.summary.status != AgentStatus::Exited)
+            .map(AgentEntry::id)
+            .collect();
+        assert!(
+            measured.is_superset(&running),
+            "the load card lacks one of {running:?}"
+        );
         assert!(titles_start_with_a_letter);
         assert_eq!(no_two_sessions.len(), state.agents.len());
         assert!(
