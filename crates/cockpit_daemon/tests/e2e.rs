@@ -2456,7 +2456,9 @@ async fn each_profiles_claude_gets_its_folder_and_only_the_login_it_may_use() {
         let summary = client.summary_with(agent, |_| true).await;
         assert_eq!(summary.profile, profile);
     }
-    let envs = setup.wait_for_envs(3);
+    let mut envs = setup.wait_for_envs(3);
+    // The three start at the same time, so any of them can write its line first.
+    envs.sort_by_key(|env| env["CLAUDE_CONFIG_DIR"].to_string());
 
     assert_eq!(
         envs,
