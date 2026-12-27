@@ -1185,8 +1185,16 @@ impl Fake {
         {
             self.resolved(out, Some(*request))?;
         }
+        // A client can fork the thread as soon as it hears of the end.
+        self.keep_turn(status, error)?;
         self.turn_event(out, "turn/completed", status, error)?;
-        let Some(turn) = self.turn.take() else {
+        self.turn = None;
+        Ok(())
+    }
+
+    /// Adds the turn to the thread that `CODEX_HOME` keeps.
+    fn keep_turn(&self, status: &str, error: &Value) -> io::Result<()> {
+        let Some(turn) = &self.turn else {
             return Ok(());
         };
         // No list of Codex's has the thread of a subagent.

@@ -9,12 +9,12 @@ use std::time::Duration;
 use claude_protocol::{
     AssistantMessage, CanUseTool, ContentBlock, ContextUsage as ClaudeContextUsage,
     ControlRequestId, ConversationReset, ImageBlock, ImageSource, IncomingControlRequest,
-    IncomingRequest, InitializeResponse, InputLine, InterruptNotice, McpStatus, OpenWord,
-    OriginKind, OutputLine, ReloadPluginsResponse, ReloadSkillsResponse, ResetTrigger,
+    IncomingRequest, InitializeResponse, InputLine, InterruptNotice, McpStatus, MessageOrigin,
+    OpenWord, OriginKind, OutputLine, ReloadPluginsResponse, ReloadSkillsResponse, ResetTrigger,
     ResultMessage, SessionState, SlashCommand as ClaudeSlashCommand, SystemEvent, SystemInit,
-    TaskNotification, TaskNotificationText, TaskProgress, TaskStarted, TaskUsage, TerminalReason,
-    ToolInput, ToolName, ToolResultBlock, ToolUseBlock, ToolUseId, TypedCommand, Usage,
-    UserMessage as ClaudeUserMessage,
+    TaskId, TaskNotification, TaskNotificationText, TaskProgress, TaskStarted, TaskUsage,
+    TerminalReason, ToolInput, ToolName, ToolResultBlock, ToolUseBlock, ToolUseId, TypedCommand,
+    Usage, UserMessage as ClaudeUserMessage,
 };
 use cockpit_protocol::{
     AllowOnce, Answer, AnswerState, Approval, BackgroundTaskId, BackgroundTaskStatus, Base64,
@@ -128,6 +128,9 @@ pub(crate) struct Reader {
     /// The subagents that handed back a report. From then on, the result Claude Code gives for
     /// each of their runs only says that the report was delivered, even without a new report.
     reported: BTreeSet<ItemId>,
+    /// The subagent of each task, from Claude Code's records of the calls. A session file holds no
+    /// other line that ties a subagent's report to its call.
+    subagent_tasks: HashMap<TaskId, ItemId>,
     /// The input of each `can_use_tool` request that waits, which an answer that allows the call
     /// sends back.
     inputs: HashMap<PendingId, Map<String, Value>>,
@@ -167,6 +170,7 @@ impl Reader {
         Self {
             tool_calls: HashMap::new(),
             reported: BTreeSet::new(),
+            subagent_tasks: HashMap::new(),
             inputs: HashMap::new(),
             process_cost: 0.0,
             cost_before_process: 0.0,
@@ -218,6 +222,7 @@ impl Reader {
 
     /// Reads one line of a session file. Its lines read as on stdout, except a prompt the user
     /// typed, which has no `isReplay` there. A line without a `timestamp` gives its text no time.
+    /// A subagent's report comes from the origin of the message that brought it to Claude.
     pub(crate) fn apply_session_line(&mut self, view: &mut AgentView, line: OutputLine) {
         match line {
             OutputLine::System(SystemEvent::Other(value))
@@ -229,6 +234,11 @@ impl Reader {
                     .and_then(claude_protocol::local_command_output);
                 if let Some(output) = output.filter(|output| !output.is_empty()) {
                     view.add_notice(output.to_owned());
+                }
+            }
+            OutputLine::Unknown(line) => {
+                if let Some(origin) = MessageOrigin::from_queued_message(&line) {
+                    self.report_delivered(view, &origin);
                 }
             }
             line => {
@@ -804,6 +814,11 @@ impl Reader {
         if task_notification {
             self.subagent_tasks_notified(view, &text, now);
         }
+        if source == LineSource::SessionFile
+            && let Some(origin) = &origin
+        {
+            self.report_delivered(view, origin);
+        }
         if let Some(notices) = notices::notices(origin.as_ref(), &text) {
             // A message another source wrote whole, such as a subagent's report, unfolds to it.
             let detail = match notices.as_slice() {
@@ -925,6 +940,15 @@ impl Reader {
             view.subagent_runs_in_background(item_id);
         }
         view.subagent_call_finished(item_id, result.is_error, &output, now);
+        if view.has_subagent(item_id) {
+            if let Some(task) = tools::subagent_task(tool_use_result) {
+                self.subagent_tasks.insert(task, item_id);
+            }
+            if let Some(report) = tools::handed_back_report(tool_use_result) {
+                view.set_subagent_result(item_id, report);
+                self.reported.insert(item_id);
+            }
+        }
         let mut changed_file = None;
         if let Some(item) = view.item_mut(item_id)
             && let ItemBody::ToolCall(call) | ItemBody::Subagent(call) = &mut item.body
@@ -1171,6 +1195,18 @@ impl Reader {
             {
                 view.set_subagent_result(item, result);
             }
+        }
+    }
+
+    /// Reads the report in a message of a session file, whose transcript leaves out the subagents'
+    /// own lines.
+    fn report_delivered(&mut self, view: &mut AgentView, origin: &MessageOrigin) {
+        if let Some(report) = &origin.handback_report_text
+            && let Some(task) = &origin.sender_task_id
+            && let Some(&item) = self.subagent_tasks.get(task)
+        {
+            view.set_subagent_result(item, report.clone());
+            self.reported.insert(item);
         }
     }
 
@@ -3327,6 +3363,32 @@ mod tests {
         apply(&mut view, handback("t1", "Second report"));
 
         apply(&mut view, task_notified_with(Some("t1"), "First result"));
+
+        assert_eq!(first_calls_output(&view), Some("Second report"));
+    }
+
+    /// The message that brings Claude an earlier report can come once the subagent handed back
+    /// another.
+    #[test]
+    fn a_late_message_with_an_earlier_report_leaves_the_latest_report() {
+        let (mut view, _) = view_with_background_subagent();
+        let mut launched = tool_result("t1", "Launched", false);
+        launched["tool_use_result"] = json!({"status": "async_launched", "agentId": "task-1"});
+        apply(&mut view, launched);
+        apply(&mut view, handback("t1", "First report"));
+        apply(&mut view, task_ended("task-1", "t1"));
+        resume_subagent(&mut view);
+        apply(&mut view, handback("t1", "Second report"));
+
+        apply(
+            &mut view,
+            json!({
+                "type": "user", "isSynthetic": true,
+                "origin": {"kind": "peer", "senderTaskId": "task-1",
+                           "handbackReportText": "First report"},
+                "message": {"role": "user", "content": "First report"}
+            }),
+        );
 
         assert_eq!(first_calls_output(&view), Some("Second report"));
     }

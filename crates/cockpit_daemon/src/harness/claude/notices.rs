@@ -143,7 +143,11 @@ mod tests {
     use super::*;
 
     fn origin(kind: OpenWord<OriginKind>) -> MessageOrigin {
-        MessageOrigin { kind }
+        MessageOrigin {
+            kind,
+            sender_task_id: None,
+            handback_report_text: None,
+        }
     }
 
     #[test]

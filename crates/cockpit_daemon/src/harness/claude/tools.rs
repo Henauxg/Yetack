@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use claude_protocol::{ContentBlock, ToolInput};
+use claude_protocol::{ContentBlock, TaskId, ToolInput};
 use cockpit_protocol::{EditTexts, FileEdit, McpServer, McpToolId, ToolKind};
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -80,6 +80,15 @@ const LAUNCH_STATUS_FIELD: &str = "status";
 /// What [`LAUNCH_STATUS_FIELD`] holds when the call started the subagent in the background and
 /// returned at once.
 const ASYNC_LAUNCHED: &str = "async_launched";
+
+/// The field of Claude Code's record of an `Agent` call that names the subagent's task.
+const AGENT_ID_FIELD: &str = "agentId";
+
+/// The field of Claude Code's record of an `Agent` call that holds the report the subagent handed
+/// back, in [`REPORT_TEXT_FIELD`]. The call's result only says that the report was delivered.
+const REPORT_FIELD: &str = "handbackReport";
+const REPORT_TEXT_FIELD: &str = "text";
+
 /// How Claude Code starts the output of a command that failed.
 const EXIT_CODE_PREFIX: &str = "Exit code ";
 const IMAGE_PLACEHOLDER: &str = "[image]";
@@ -214,6 +223,24 @@ pub(crate) fn launched_in_background(tool_use_result: Option<&Value>) -> bool {
         .and_then(|record| record.get(LAUNCH_STATUS_FIELD))
         .and_then(Value::as_str)
         == Some(ASYNC_LAUNCHED)
+}
+
+/// The task of the subagent that an `Agent` call started, from Claude Code's record of the call.
+pub(crate) fn subagent_task(tool_use_result: Option<&Value>) -> Option<TaskId> {
+    tool_use_result?
+        .get(AGENT_ID_FIELD)?
+        .as_str()
+        .map(|id| TaskId::new(id.to_owned()))
+}
+
+/// The report that the subagent of an `Agent` call handed back, from Claude Code's record of the
+/// call.
+pub(crate) fn handed_back_report(tool_use_result: Option<&Value>) -> Option<String> {
+    tool_use_result?
+        .get(REPORT_FIELD)?
+        .get(REPORT_TEXT_FIELD)?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The text of a tool result, cut at [`MAX_OUTPUT_BYTES`].

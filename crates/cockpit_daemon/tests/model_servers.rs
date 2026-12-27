@@ -3,7 +3,7 @@
 
 #![cfg(test)]
 
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -29,15 +29,50 @@ const OTHER_PROFILE: u32 = 2;
 
 struct Daemon {
     temp: TempDir,
-    port: u16,
     /// `None` while it is stopped.
     running: Option<(InAppDaemon, Connection)>,
+    /// Dropped after the daemon, which can still start a server on it until then.
+    port: ReservedPort,
 }
 
-/// A port nothing listens on.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+/// Below the ports that Windows, Linux and macOS give to programs that ask for any port.
+const FIRST_PORT: u16 = 20_000;
+const LAST_PORT: u16 = 32_000;
+
+/// A port that nothing listens on, and that no other test gets while this lives. The system can
+/// give a port it chose to two tests at once, so a test holds the port after its own.
+struct ReservedPort {
+    number: u16,
+    _next: TcpListener,
+}
+
+impl ReservedPort {
+    /// Takes the first free port, starting at `first`.
+    fn find(first: u16) -> Self {
+        (first..LAST_PORT)
+            .step_by(2)
+            .find_map(|number| {
+                let next = TcpListener::bind((Ipv4Addr::LOCALHOST, number + 1)).ok()?;
+                let address = SocketAddr::from((Ipv4Addr::LOCALHOST, number));
+                TcpListener::bind(address).ok()?;
+                // Windows allows that bind beside a program that listens on every address.
+                let limit = Duration::from_millis(100);
+                let taken = TcpStream::connect_timeout(&address, limit).is_ok();
+                (!taken).then_some(Self {
+                    number,
+                    _next: next,
+                })
+            })
+            .expect("a free port")
+    }
+}
+
+#[test]
+fn two_tests_never_get_the_same_port() {
+    let first = ReservedPort::find(FIRST_PORT);
+    let second = ReservedPort::find(first.number);
+
+    assert_ne!(first.number, second.number);
 }
 
 fn program(path: &str) -> String {
@@ -65,7 +100,7 @@ impl Daemon {
         std::fs::write(file, settings.to_string()).unwrap();
         let mut daemon = Self {
             temp,
-            port: free_port(),
+            port: ReservedPort::find(FIRST_PORT),
             running: None,
         };
         daemon.run().await;
@@ -119,7 +154,7 @@ impl Daemon {
     fn command(&self, word: &str) -> ClaudeCommandLine {
         let program = program(env!("CARGO_BIN_EXE_fake-model"));
         let folder = self::program(&self.temp.path().display().to_string());
-        let line = format!("'{program}' {word} {} '{folder}'", self.port);
+        let line = format!("'{program}' {word} {} '{folder}'", self.port.number);
         ClaudeCommandLine::parse(&line).unwrap().unwrap()
     }
 
@@ -127,8 +162,11 @@ impl Daemon {
         ModelServerSettings {
             name: "Coder".to_owned(),
             start: self.command(start),
-            ready_address: ReadyAddress::parse(&format!("http://127.0.0.1:{}/health", self.port))
-                .unwrap(),
+            ready_address: ReadyAddress::parse(&format!(
+                "http://127.0.0.1:{}/health",
+                self.port.number
+            ))
+            .unwrap(),
             stop: stop.map(|word| self.command(word)),
             idle_minutes: None,
         }
@@ -307,7 +345,7 @@ impl Daemon {
     }
 
     fn answers(&self) -> bool {
-        TcpStream::connect(("127.0.0.1", self.port)).is_ok()
+        TcpStream::connect(("127.0.0.1", self.port.number)).is_ok()
     }
 
     /// Until the server answers and is on record.
@@ -337,7 +375,7 @@ impl Drop for Daemon {
         if self.answers() {
             let folder = self.temp.path().display().to_string();
             let _ = Command::new(env!("CARGO_BIN_EXE_fake-model"))
-                .args(["stop", &self.port.to_string(), &folder])
+                .args(["stop", &self.port.number.to_string(), &folder])
                 .status();
         }
     }
@@ -537,7 +575,7 @@ async fn a_message_taken_back_leaves_no_wait_when_the_agent_got_a_name_meanwhile
 async fn a_server_that_already_runs_stays_the_users() {
     let (mut daemon, server) = Daemon::with_server("fail", None).await;
     let folder = daemon.temp.path().display().to_string();
-    let port = daemon.port.to_string();
+    let port = daemon.port.number.to_string();
     let mut own = Command::new(env!("CARGO_BIN_EXE_fake-model"))
         .args(["serve", &port, &folder])
         .spawn()
@@ -574,7 +612,7 @@ async fn a_server_the_user_started_can_be_changed_and_removed() {
     let (daemon, server) = Daemon::with_server("fail", None).await;
     let folder = daemon.temp.path().display().to_string();
     let mut own = Command::new(env!("CARGO_BIN_EXE_fake-model"))
-        .args(["serve", &daemon.port.to_string(), &folder])
+        .args(["serve", &daemon.port.number.to_string(), &folder])
         .spawn()
         .unwrap();
     let started = Instant::now();
@@ -612,7 +650,7 @@ async fn a_server_that_died_starts_again_for_the_next_message() {
 
     let folder = daemon.temp.path().display().to_string();
     Command::new(env!("CARGO_BIN_EXE_fake-model"))
-        .args(["stop", &daemon.port.to_string(), &folder])
+        .args(["stop", &daemon.port.number.to_string(), &folder])
         .status()
         .unwrap();
     daemon.until_quiet().await;
@@ -732,7 +770,10 @@ async fn a_server_that_survives_its_stop_says_so() {
     let daemon = Daemon::start().await;
     let program = env!("CARGO_BIN_EXE_fake-model");
     let folder = daemon.temp.path().display();
-    let line = format!("setsid -f '{program}' serve {} '{folder}'", daemon.port);
+    let line = format!(
+        "setsid -f '{program}' serve {} '{folder}'",
+        daemon.port.number
+    );
     let settings = ModelServerSettings {
         start: ClaudeCommandLine::parse(&line).unwrap().unwrap(),
         ..daemon.settings("serve", None)

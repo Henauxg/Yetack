@@ -460,6 +460,55 @@ fn user_line(origin: &str) -> UserMessage {
 }
 
 #[test]
+fn the_origin_of_a_subagents_report_names_its_task_and_holds_the_report() {
+    let user = user_line(
+        r#"{"kind":"peer","from":"a1b2c3","senderTaskId":"a1b2c3","handback":true,"handbackReportText":"The total misses the tax."}"#,
+    );
+    let odd = user_line(r#"{"kind":"peer","senderTaskId":3,"handbackReportText":{}}"#);
+
+    assert_eq!(
+        user.origin,
+        Some(MessageOrigin {
+            kind: OpenWord::Known(OriginKind::Peer),
+            sender_task_id: Some(TaskId::new("a1b2c3".to_owned())),
+            handback_report_text: Some("The total misses the tax.".to_owned()),
+        })
+    );
+    assert_eq!(
+        odd.origin,
+        Some(MessageOrigin {
+            kind: OpenWord::Known(OriginKind::Peer),
+            sender_task_id: None,
+            handback_report_text: None,
+        })
+    );
+}
+
+#[test]
+fn only_a_queued_command_gives_the_origin_of_a_queued_message() {
+    let attachment = |kind: &str| {
+        json!({"type": "attachment", "attachment": {
+            "type": kind, "prompt": "Hello", "origin": {"kind": "peer"},
+        }})
+    };
+
+    let queued = MessageOrigin::from_queued_message(&attachment("queued_command"));
+
+    assert_eq!(
+        queued.map(|origin| origin.kind),
+        Some(OpenWord::Known(OriginKind::Peer))
+    );
+    assert_eq!(
+        MessageOrigin::from_queued_message(&attachment("prompt_snapshot")),
+        None
+    );
+    assert_eq!(
+        MessageOrigin::from_queued_message(&json!({"type": "summary"})),
+        None
+    );
+}
+
+#[test]
 fn an_origin_that_does_not_read_reads_as_none() {
     let human = user_line(r#"{"kind":"human"}"#);
     let new_kind = user_line(r#"{"kind":"scheduler","producer":"cron"}"#);

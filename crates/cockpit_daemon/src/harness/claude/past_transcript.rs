@@ -163,6 +163,128 @@ mod tests {
         );
     }
 
+    /// What Claude Code gives as the result of a run that handed back its report.
+    const DELIVERED: &str = "This agent's report was delivered to you as a message.";
+
+    fn agent_call() -> OutputLine {
+        line(json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Agent",
+             "input": {"description": "Review the cart", "prompt": "Look"}}
+        ]}}))
+    }
+
+    fn agent_result(text: &str, record: Value) -> OutputLine {
+        line(
+            json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": text}
+        ]}, "toolUseResult": record}),
+        )
+    }
+
+    /// A session whose subagent works in the background.
+    fn past_with_background_subagent() -> PastTranscript {
+        let mut past = PastTranscript::new(PathBuf::from("/srv/work/shop"));
+        past.add(agent_call());
+        past.add(agent_result(
+            "Async agent launched successfully.",
+            json!({"status": "async_launched", "agentId": "task-1"}),
+        ));
+        past
+    }
+
+    fn report_origin(report: &str) -> Value {
+        json!({"kind": "peer", "senderTaskId": "task-1", "handbackReportText": report})
+    }
+
+    fn report_line(report: &str) -> OutputLine {
+        let text = format!("<agent-message from=\"task-1\">\n  {report}\n</agent-message>");
+        line(json!({
+            "type": "user", "isSynthetic": true, "origin": report_origin(report),
+            "message": {"role": "user", "content": text},
+        }))
+    }
+
+    fn end_line() -> OutputLine {
+        let text = format!(
+            "<task-notification>\n<task-id>task-1</task-id>\n<tool-use-id>t1</tool-use-id>\n\
+             <status>completed</status>\n<result>{DELIVERED}</result>\n</task-notification>"
+        );
+        line(json!({
+            "type": "user", "origin": {"kind": "task-notification"},
+            "message": {"role": "user", "content": text},
+        }))
+    }
+
+    fn subagent_output(past: PastTranscript) -> Option<String> {
+        past.into_items()
+            .into_iter()
+            .find_map(|item| match item.body {
+                ItemBody::Subagent(call) => Some(call.output),
+                _ => None,
+            })
+            .expect("the subagent's call")
+    }
+
+    #[test]
+    fn a_background_subagents_result_is_its_latest_report() {
+        let mut past = past_with_background_subagent();
+
+        past.add(report_line("The total misses the tax."));
+        past.add(end_line());
+        past.add(report_line("The total is right now."));
+        past.add(end_line());
+
+        assert_eq!(
+            subagent_output(past).as_deref(),
+            Some("The total is right now.")
+        );
+    }
+
+    #[test]
+    fn a_report_that_came_in_the_middle_of_a_turn_is_the_subagents_result() {
+        let mut past = past_with_background_subagent();
+
+        past.add(line(json!({"type": "attachment", "attachment": {
+            "type": "queued_command", "prompt": "<agent-message>…</agent-message>",
+            "origin": report_origin("The total misses the tax."),
+        }})));
+        past.add(end_line());
+
+        assert_eq!(
+            subagent_output(past).as_deref(),
+            Some("The total misses the tax.")
+        );
+    }
+
+    #[test]
+    fn a_foreground_subagents_result_is_its_report_also_after_a_later_run() {
+        let mut past = PastTranscript::new(PathBuf::from("/srv/work/shop"));
+        past.add(agent_call());
+
+        past.add(agent_result(
+            DELIVERED,
+            json!({"status": "completed", "agentId": "task-1",
+                   "handbackReport": {"text": "The total misses the tax."}}),
+        ));
+        let mut resumed = PastTranscript::new(PathBuf::from("/srv/work/shop"));
+        resumed.add(agent_call());
+        resumed.add(agent_result(
+            DELIVERED,
+            json!({"status": "completed", "agentId": "task-1",
+                   "handbackReport": {"text": "The total misses the tax."}}),
+        ));
+        resumed.add(report_line("The total is right now."));
+
+        assert_eq!(
+            subagent_output(past).as_deref(),
+            Some("The total misses the tax.")
+        );
+        assert_eq!(
+            subagent_output(resumed).as_deref(),
+            Some("The total is right now.")
+        );
+    }
+
     #[test]
     fn an_answer_takes_its_lines_time_and_none_without_one() {
         let mut past = PastTranscript::new(PathBuf::from("/srv/work/shop"));

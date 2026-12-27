@@ -3,9 +3,13 @@ use serde_json::Value;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::content_block::ContentBlock;
-use crate::ids::{MessageUuid, SessionId, ToolUseId};
+use crate::ids::{MessageUuid, SessionId, TaskId, ToolUseId};
 use crate::open_word::OpenWord;
 use crate::{content_block, wire};
+
+const ATTACHMENT: &str = "attachment";
+const QUEUED_COMMAND: &str = "queued_command";
+const ORIGIN: &str = "origin";
 
 /// An `assistant` line: one step of Claude's answer, often one content block.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -70,8 +74,15 @@ pub struct UserMessage {
 
 /// The `origin` of a `user` line.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageOrigin {
     pub kind: OpenWord<OriginKind>,
+    /// The task of the subagent that sent the message.
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    pub sender_task_id: Option<TaskId>,
+    /// The report a subagent handed back, without what Claude Code wraps it in for Claude.
+    #[serde(default, deserialize_with = "wire::default_on_error")]
+    pub handback_report_text: Option<String>,
 }
 
 impl MessageOrigin {
@@ -79,6 +90,17 @@ impl MessageOrigin {
     #[must_use]
     pub fn is_human(&self) -> bool {
         self.kind == OpenWord::Known(OriginKind::Human)
+    }
+
+    /// The origin of a message that Claude got in the middle of a turn. A session file holds such
+    /// a message as an `attachment` line instead of a `user` line.
+    #[must_use]
+    pub fn from_queued_message(line: &Value) -> Option<Self> {
+        let attachment = line.get(ATTACHMENT)?;
+        if attachment.get(wire::TYPE)?.as_str()? != QUEUED_COMMAND {
+            return None;
+        }
+        Self::deserialize(attachment.get(ORIGIN)?).ok()
     }
 }
 
