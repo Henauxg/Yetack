@@ -1,19 +1,11 @@
-# Builds a release's Windows files, as step 2 of docs/releasing.md says: the zip, with the app, its
-# speech DLLs in speech\ and the static Linux daemons, and the app alone, for the update of the
-# apps of 0.5.0 and before. They are kept as an artifact. The Release check runs it on main before
-# the tag, so that the build the release ships is tested before the version is out. Started by
-# hand on the tag, `gh workflow run release-windows.yml -f ref=v0.1.0` or the Actions tab's "Run
-# workflow", it builds the files that go into dist/ before `just release` writes SHA256SUMS.
+# Builds a release's Windows files: the zip, with the app, its speech DLLs in speech\ and the static
+# Linux daemons, and the app alone, for the update of the apps of 0.5.0 and before. They are kept as
+# an artifact. The Release workflow (release.yml) runs it.
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
 
 name: Release Windows
 
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: The release's tag, such as v0.1.0, or another branch, tag or commit
-        required: true
   workflow_call:
     inputs:
       ref:
@@ -46,14 +38,11 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl
-      # A release tag names the workspace's version, which names the files.
+      # It names the files.
       - name: Read the workspace's version
         run: |
           $version = (cargo pkgid --locked -p yetack) -replace '.*[#@]', ''
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($env:REF -match '^v\d+\.\d+\.\d+$' -and "v$version" -ne $env:REF) {
-            throw "The workspace's version is $version, not $env:REF's"
-          }
           "VERSION=$version" >> $env:GITHUB_ENV
       # The headers, glslc and SPIRV-Headers build ggml's Vulkan module, for the gpu feature.
       - name: Install the Vulkan SDK

@@ -164,7 +164,7 @@ test-js:
 # Checks the shell scripts in contrib/, and the ones the app runs on a server.
 [unix]
 shellcheck:
-    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/mockup-stylesheet.sh contrib/android/build-apk.sh contrib/android/github-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
+    shellcheck -s sh contrib/update-daemon.sh contrib/install-daemon.sh contrib/release/build.sh contrib/release/linux.sh contrib/release/install.sh contrib/release/speech-libs.sh contrib/readme-screenshot.sh contrib/mobile-screenshots.sh contrib/mockup-stylesheet.sh contrib/android/build-apk.sh contrib/android/github-apk.sh crates/cockpit_desktop/src/server_daemon_receive.sh crates/cockpit_desktop/src/server_daemon_probe.sh
 
 # Checks the shell scripts, on Linux only.
 [windows]
@@ -245,12 +245,6 @@ update-server host binary="":
 release:
     #!/usr/bin/env sh
     set -eu
-    dist="$PWD/dist"
-    # Docker Desktop takes a Windows path, and Git Bash would rewrite the container's paths.
-    if command -v cygpath >/dev/null; then
-        export MSYS_NO_PATHCONV=1
-        dist=$(cygpath -m "$dist")
-    fi
     if [ -n "$(git status --porcelain)" ]; then
         echo "commit or stash your changes first: the release builds HEAD" >&2
         exit 1
@@ -275,20 +269,11 @@ release:
     # A release without them leaves the Windows apps with no update.
     for file in "yetack-desktop-$version-windows-x64.zip" "yetack-desktop-$version-windows-x64.exe"; do
         if [ ! -e "dist/$file" ]; then
-            echo "dist/ lacks $file: download it from the Release Windows workflow first (docs/releasing.md, step 2)" >&2
+            echo "dist/ lacks $file: download it from the Release workflow first (docs/releasing.md)" >&2
             exit 1
         fi
     done
-    docker build -q -t yetack-release contrib/release >/dev/null
-    # Git for Windows writes CRLF line ends into an archive, as it does on checkout. The packages
-    # need LF. tar -m dates every file now: with the commit's dates, cargo would reuse the cached
-    # builds of a later commit.
-    git -c core.autocrlf=false -c core.eol=lf archive --format=tar HEAD | docker run --rm -i \
-        -e YETACK_SOURCE_COMMIT="$(git rev-parse HEAD)" -e OWNER="$(id -u):$(id -g)" \
-        -v "$dist:/out" \
-        -v yetack-release-registry:/opt/cargo/registry \
-        -v yetack-release-target-24.04:/src/target \
-        yetack-release sh -c 'tar -xm && exec sh contrib/release/build.sh'
+    sh contrib/release/linux.sh
     ls -l dist
 
 # Needs Xvfb, openbox, wmctrl, xdotool and ImageMagick: see the script.

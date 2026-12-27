@@ -88,7 +88,7 @@ gpu = ["voice", "cockpit_voice/gpu"]
 [lints]
 workspace = true
 
-# The Linux release's .deb, built by `just release` (docs/releasing.md).
+# The Linux release's .deb, built by contrib/release/build.sh (docs/releasing.md).
 [package.metadata.deb]
 name = "yetack"
 maintainer = "Henauxg <Henauxg@users.noreply.github.com>"

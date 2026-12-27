@@ -1,0 +1,129 @@
+# Builds the files of a release, on Linux and on Windows at once, and keeps them as artifacts. For a
+# version's tag, it also puts them in a draft release, which only the maintainer sees until they
+# publish it. For main, it is the check before the tag: it builds the same files, and drafts nothing.
+# It runs only when started by hand: `gh workflow run release.yml -f ref=main`, or the Actions tab's
+# "Run workflow" (docs/releasing.md).
+# Each action is pinned to a commit, since a tag can move: the comment names its version.
+
+name: Release
+run-name: Release ${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: main for the check before a release, or the release's tag, such as v0.1.0
+        required: true
+
+permissions:
+  contents: read
+
+# Two runs at once on a tag would each draft a release.
+concurrency:
+  group: release-${{ inputs.ref }}
+
+env:
+  REF: ${{ inputs.ref }}
+
+jobs:
+  # Both builds take the commit from here: main can move between their starts, and a branch can have
+  # a tag's name.
+  commit:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      version: ${{ steps.commit.outputs.version }}
+    steps:
+      - name: Find the commit, and check that a tag names its version
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ref=$REF
+          if [[ $REF =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            ref=refs/tags/$REF
+            echo "version=${REF#v}" >> "$GITHUB_OUTPUT"
+          fi
+          sha=$(gh api "repos/$GH_REPO/commits/$ref" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          version=$(gh api "repos/$GH_REPO/contents/Cargo.toml?ref=$sha" -H "Accept: application/vnd.github.raw" \
+              | sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p')
+          echo "$REF is $sha, version $version"
+          if [[ $ref == refs/tags/* && $REF != "v$version" ]]; then
+            echo "The ref must be v$version, for the workspace's version, not $REF" >&2
+            exit 1
+          fi
+
+  windows:
+    needs: commit
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      ref: ${{ needs.commit.outputs.sha }}
+
+  linux:
+    needs: commit
+    runs-on: ubuntu-24.04
+    # No cache: a release builds from nothing, with no object another run left.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
+      - name: Build the Linux files in the release container
+        run: sh contrib/release/linux.sh
+      # The runner has the .deb's Ubuntu. ldd exits 0 when a library is missing, so its output is
+      # searched. ggml-vulkan runs dictation on the GPU, and the app works without it.
+      - name: Check the daemon, and the libraries of the .deb and the tarball
+        run: |
+          for daemon in dist/yetack-*-x86_64-linux; do "$daemon" --version; done
+          sudo apt-get update
+          sudo apt-get install -y ./dist/yetack_*_amd64.deb
+          mkdir "$RUNNER_TEMP/tarball"
+          tar -xzf dist/yetack-desktop-*-x86_64-linux.tar.gz -C "$RUNNER_TEMP/tarball" --strip-components=1
+          ldd /usr/bin/yetack-desktop /usr/lib/yetack/*.so* "$RUNNER_TEMP/tarball/yetack-desktop" "$RUNNER_TEMP"/tarball/lib/*.so* > "$RUNNER_TEMP/ldd.txt"
+          if grep 'not found' "$RUNNER_TEMP/ldd.txt"; then exit 1; fi
+          test -e /usr/lib/yetack/libggml-vulkan.so
+          test -e "$RUNNER_TEMP/tarball/lib/libggml-vulkan.so"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yetack-linux
+          path: |
+            dist/*
+            !dist/SHA256SUMS
+          if-no-files-found: error
+
+  # The only job that may write to the repository. It runs no code of the repository.
+  draft:
+    if: needs.commit.outputs.version
+    needs: [commit, windows, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.commit.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      # An app of an earlier version finds each file by its name.
+      - name: Check the files, and write their checksums
+        run: |
+          cd dist
+          printf '%s\n' "yetack-$VERSION-x86_64-linux" "yetack-$VERSION-aarch64-linux" \
+              "yetack_${VERSION}_amd64.deb" "yetack-$VERSION-1.x86_64.rpm" \
+              "yetack-desktop-$VERSION-x86_64-linux.tar.gz" "yetack-desktop-$VERSION-windows-x64.zip" \
+              "yetack-desktop-$VERSION-windows-x64.exe" yetack.service | sort > "$RUNNER_TEMP/expected"
+          printf '%s\n' * | sort | diff "$RUNNER_TEMP/expected" -
+          sha256sum yetack* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$REF" > /dev/null 2>&1; then
+            echo "$REF already has a draft or a release. If it is a draft, delete it and run this job again." >&2
+            exit 1
+          fi
+          gh release create "$REF" --draft --verify-tag --title "Yetack $VERSION" --notes "" dist/*

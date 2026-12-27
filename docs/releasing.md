@@ -15,7 +15,7 @@ A release has nine files:
 | `yetack.service` | The systemd user service that runs the daemon on a server |
 | `SHA256SUMS` | The checksum of each file |
 
-The Windows zip and app are built on GitHub's Windows runner, by the Release Windows workflow ([.github/workflows/release-windows.yml](../.github/workflows/release-windows.yml)). The other files are built in Docker, on Linux or on Windows. `just release` refuses to run without them: a release without them leaves the Windows apps with no update, and the README sends Windows users to its zip.
+The Release workflow ([.github/workflows/release.yml](../.github/workflows/release.yml)) builds them all on GitHub, and puts them in a draft release.
 
 Each app comes with its speech library, transcribe.cpp, as shared libraries: the DLLs in the zip's `speech\` folder, and the `.so` files in `/usr/lib/yetack` in the `.deb` and the `.rpm`, and in `lib/` in the tarball.
 Releases build the app with the `gpu` feature, which adds ggml's Vulkan module (`ggml-vulkan.dll`, `libggml-vulkan.so`) to the library's files, so that dictation runs on a dedicated GPU where there is one.
@@ -29,7 +29,13 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 3. If the protocol's messages changed since the last release, check that the protocol version in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
 4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set the tested version in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
 5. Run `just check`, then commit: `git commit -am "Release 0.1.0"`.
-6. Push `main`, start the Release check workflow on it (`gh workflow run release-check.yml`, or the Actions tab's "Run workflow"), and wait for it to pass. It checks that the Linux app finds its speech library in the tarball's layout, and builds the Windows zip and app from this commit as step 2 builds them from the tag, so that a Windows build that fails shows before the tag. It takes about half an hour.
+6. Push `main`, start the Release workflow on it, and wait for it to pass:
+
+   ```sh
+   gh workflow run release.yml -f ref=main
+   ```
+
+   It builds every file from this commit as step 2 builds them from the tag, so that a build that fails shows before the tag. It drafts no release. It takes about half an hour.
 7. Tag and push:
 
    ```sh
@@ -37,19 +43,30 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
    git push origin main v0.1.0
    ```
 
-## 2. Build the Windows zip and app
+## 2. Build the files
 
-Start the Release Windows workflow on the tag, wait for it to pass, and download its files into `dist/`. Take the run's id from the runs started by hand, once the new one shows in the list: only someone with write access to the repository starts one, while a fork's pull request can run a workflow of its own that uploads an artifact of the same name.
+Start the Release workflow on the tag, and wait for it to pass. Take the run's id from the list, once the new run shows in it.
 
 ```sh
-gh workflow run release-windows.yml -f ref=v0.1.0
-gh run list --workflow release-windows.yml --event workflow_dispatch --limit 3
-run=<the new run's id>
-gh run watch "$run" --exit-status
-gh run download "$run" --name yetack-desktop-windows-0.1.0 --dir dist
+gh workflow run release.yml -f ref=v0.1.0
+gh run list --workflow release.yml --limit 3
+gh run watch <the new run's id> --exit-status
 ```
 
-It takes about half an hour. The zip holds the app, its speech library's DLLs in `speech\`, and the static Linux daemons, `yetack-x86_64-linux` and `yetack-aarch64-linux`, which the app's "Update" and "Add a server" send to servers. The workflow builds them as `just linux-daemon` does.
+It takes about half an hour, and puts the nine files in a draft release named "Yetack 0.1.0", which only people with write access see.
+
+If the tag already has a draft, the last job fails. Delete the draft and run that job again. Leave out `--cleanup-tag`, which would delete the tag too:
+
+```sh
+gh release delete v0.1.0
+gh run rerun <the run's id> --failed
+```
+
+A published release keeps its files: to change them, release a new version.
+
+### The Windows files
+
+The zip holds the app, its speech library's DLLs in `speech\`, and the static Linux daemons, `yetack-x86_64-linux` and `yetack-aarch64-linux`, which the app's "Update" and "Add a server" send to servers. The workflow builds them as `just linux-daemon` does.
 
 `YETACK_PACKAGE` tells the app that it comes from the zip, so it updates itself from later releases. That update downloads the zip and `SHA256SUMS`, and unpacks every file of the zip beside the app. It refuses a zip that lacks the app (`yetack-desktop.exe`), one of the two daemons, or `speech\transcribe.dll`: the zip would keep its old daemon, which servers refuse, or lose dictation. The workflow checks that the zip has them. It packs the zip with Windows' own `tar`, which writes the names with `/` and the zip's directory as the update reads it. The start after an update deletes the `.old` files of the app, the daemons, `LICENSE` and the files of `speech\`: a new file at the zip's top needs its name in the list of the files an update replaces, in `self_update.rs`.
 
@@ -59,23 +76,35 @@ The speech model's C++ builds with clang, whose code takes 13 to 20% less CPU th
 
 To build the files on a Windows machine instead, run the workflow's steps in PowerShell, after installing Visual Studio's C++ build tools with its clang ("C++ Clang tools for Windows") and the Vulkan SDK (`winget install KhronosGroup.VulkanSDK`, then a new PowerShell, which has its `VULKAN_SDK` variable). The build step loads Visual Studio's x64 build tools with its `Launch-VsDevShell.ps1`. Without clang's lines, Microsoft's compiler builds the speech library, and the app works the same, a little slower.
 
-## 3. Build the Linux files
+### The Linux files
 
-On Linux, with the tag checked out:
+[contrib/release/linux.sh](../contrib/release/linux.sh) builds them inside an Ubuntu 24.04 container ([contrib/release/Dockerfile](../contrib/release/Dockerfile), [contrib/release/build.sh](../contrib/release/build.sh)). The workflow then installs the `.deb`, and checks that the app of the `.deb` and the one of the tarball find every library they need.
 
-```sh
-nix develop -c just release
-```
+You can also build them on your computer, for example to try a change to the packages:
 
-On Windows, start Docker Desktop, open Git Bash in a checkout of the tag with the Windows files in `dist/`, and run `just release`. The recipe is a shell script, and `just` finds no shell to run it from PowerShell.
+1. Check out the commit, and start Docker.
+2. Download the Windows files of a run of the workflow for the same version. Take a run started by hand: a fork's pull request can run a workflow of its own that uploads an artifact of the same name.
 
-The recipe refuses a tree with uncommitted changes. It builds `HEAD` inside an Ubuntu 24.04 container ([contrib/release/Dockerfile](../contrib/release/Dockerfile), [contrib/release/build.sh](../contrib/release/build.sh)), writes the Linux files to `dist/`, and writes `SHA256SUMS` for every file there, the Windows zip and app included. It replaces the Linux files of an earlier run, keeps this version's zip and Windows app, and refuses to run without them, or while `dist/` holds any other file, such as an older zip.
+   ```sh
+   gh run list --workflow release.yml --event workflow_dispatch --limit 3
+   gh run download <the run's id> --name yetack-desktop-windows-0.1.0 --dir dist
+   ```
 
-The first run takes about ten minutes. Later runs reuse two Docker volumes, `yetack-release-registry` and `yetack-release-target-24.04`, and still rebuild every crate of the repository. The build volume is named after the image's Ubuntu, so objects built for one release never link in another.
+3. Run `just release`, from Git Bash on Windows: the recipe is a shell script, and `just` finds no shell to run it from PowerShell.
+
+The recipe refuses a tree with uncommitted changes, and a `dist/` without this version's Windows files. It deletes the Linux files and the `SHA256SUMS` that are already in `dist/`, then writes new ones. It refuses to run while `dist/` holds any other file, such as an older zip.
+It keeps two Docker volumes for the next run, `yetack-release-registry` and `yetack-release-target-24.04`. The build volume is named after the image's Ubuntu, so objects built for one release never link in another.
 
 The app inside the `.deb` knows the commit it was built from. Its "Update" button sends the package's `/usr/bin/yetack` to a server, which then builds nothing.
 
-## 4. Check the files
+## 3. Check the files
+
+Download the draft's files into an empty `dist/`, and check their checksums:
+
+```sh
+gh release download v0.1.0 --dir dist
+(cd dist && sha256sum -c SHA256SUMS)
+```
 
 1. Install the `.deb` on Ubuntu or Debian (`sudo apt install ./dist/yetack_0.1.0_amd64.deb`), start the app, and open Settings: the About section, at the end of the General tab, says "Version 0.1.0", and the Voice tab shows the dictation settings, not a line on why dictation is off.
    Then install the `.rpm` on Fedora (`sudo dnf install ./dist/yetack-0.1.0-1.x86_64.rpm`), and the tarball on another distribution such as Arch (`./install.sh` in its folder), and check the same.
@@ -83,16 +112,11 @@ The app inside the `.deb` knows the commit it was built from. Its "Update" butto
    From Git Bash on Windows, run the x86_64 daemon in WSL (`wsl ./dist/yetack-0.1.0-x86_64-linux --version`). The ARM container needs a Windows path, and `MSYS_NO_PATHCONV=1` so that Git Bash leaves the container's paths alone: `MSYS_NO_PATHCONV=1 docker run --rm --platform linux/arm64 -v "$(pwd -W)/dist:/dist" alpine /dist/yetack-0.1.0-aarch64-linux --version`.
 3. If a Windows machine is at hand, unzip the zip there and start the app. Settings' Voice tab shows the dictation settings, not a line on why dictation is off. `grep windows-x64 dist/SHA256SUMS` shows two lines, the zip's and the app's: the Windows app's update needs the first, and the update of an app of 0.5.0 or before the second.
 
-## 5. Publish
+## 4. Publish
 
-Write the release notes in a file outside the repository: what changed, and the Claude Code version the release was tested with, which you set in step 1. Then, from the checkout's root:
+Write the release notes in a file outside the repository: what changed, and the Claude Code version the release was tested with, which you set in step 1. Then add them to the draft, read it on GitHub, and publish it:
 
 ```sh
-version=0.1.0
-gh release create "v$version" --title "Yetack $version" --notes-file <notes file> \
-    "dist/yetack-$version-x86_64-linux" "dist/yetack-$version-aarch64-linux" \
-    "dist/yetack_${version}_amd64.deb" \
-    "dist/yetack-$version-1.x86_64.rpm" "dist/yetack-desktop-$version-x86_64-linux.tar.gz" \
-    "dist/yetack-desktop-$version-windows-x64.zip" "dist/yetack-desktop-$version-windows-x64.exe" \
-    dist/yetack.service dist/SHA256SUMS
+gh release edit v0.1.0 --notes-file <notes file>
+gh release edit v0.1.0 --draft=false --latest
 ```

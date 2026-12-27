@@ -1,5 +1,5 @@
 # Lints and tests the workspace on Linux and Windows, and lints and packages the phone app for
-# Android. What only a release needs is in release-check.yml.
+# Android. What only a release needs is in release.yml.
 # Each action is pinned to a commit, since a tag can move: the comment names its version.
 # The dev shell is Nix. CI installs the same libraries with apt. It runs clippy through the justfile,
 # and the builds and tests with plain cargo.

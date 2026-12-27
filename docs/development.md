@@ -48,7 +48,7 @@ transcribe.cpp builds as shared libraries: its own, ggml's two, and a CPU module
 
 On Windows the app starts without the DLLs, with dictation off, and Settings' Voice tab says why.
 The dev shell turns off `NIX_ENFORCE_PURITY`: its check would drop the paths into `target` from the app's link and its run path.
-A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as the release's workflow, `.github/workflows/release-windows.yml`, sets it ([releasing.md](./releasing.md), step 2).
+A build with clang-cl rather than Microsoft's compiler needs `TRANSCRIBE_CMAKE_ARGS` as the release's workflow, `.github/workflows/release-windows.yml`, sets it.
 
 Releases are built as [releasing.md](./releasing.md) says.
 
@@ -84,8 +84,7 @@ It runs without Nix, on Linux and on Windows: it lints with `just clippy`, as `j
 Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android` with `just clippy-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
 Its Windows job is the only real Windows test.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
-The Release check (`.github/workflows/release-check.yml`) builds what only a release needs, and runs only when started by hand, before each release ([releasing.md](./releasing.md)): it puts the Linux app in the tarball's layout with `contrib/release/speech-libs.sh`, as the release does, and checks that ldd finds every library there, and it builds the Windows zip and app with the Release Windows workflow, as the release does.
-The Release Windows workflow (`.github/workflows/release-windows.yml`), started by hand on a release's tag, builds that release's Windows zip and app ([releasing.md](./releasing.md), step 2). The Release check runs it on its own commit.
+The Release workflow (`.github/workflows/release.yml`) runs only when started by hand ([releasing.md](./releasing.md)). It builds the files of a release: the Linux ones in the release's container, and the Windows ones with `.github/workflows/release-windows.yml`. For a release's tag, it also puts them in a draft release. For `main`, it checks before the tag that they build.
 [test-and-ci-speed.md](./test-and-ci-speed.md) says how to keep the tests and CI fast.
 
 ## Updates
