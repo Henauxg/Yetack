@@ -674,7 +674,7 @@ mod tests {
     use crate::state::{Drafts, apply_response, apply_update};
 
     const OLD: &str = "2.1.330";
-    const NEW: &str = "2.1.354";
+    const NEW: &str = "999.0.0";
 
     fn version(text: &str) -> HarnessVersion {
         HarnessVersion::new(text.to_owned())
@@ -732,7 +732,7 @@ mod tests {
         changed(&mut state, MACHINE, claude(NEW, HarnessUpdate::NotRun));
         let current = line_of(&state);
 
-        assert_eq!(marked.as_deref(), Some("Claude Code 2.1.354 is available"));
+        assert_eq!(marked.as_deref(), Some("Claude Code 999.0.0 is available"));
         assert_eq!(offered.version.as_deref(), Some(OLD));
         assert_eq!(offered.newer.as_deref(), Some(NEW));
         assert_eq!(offered.button, Some("Update"));
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(again, []);
         assert_eq!(
             running.state,
-            LineState::Busy("Updating to 2.1.354…".to_owned())
+            LineState::Busy("Updating to 999.0.0…".to_owned())
         );
         assert_eq!(running.button, None);
         assert_eq!(

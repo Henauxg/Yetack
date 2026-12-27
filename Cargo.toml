@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 # The first version whose Cargo reads the `include` of .cargo/config.toml.
 rust-version = "1.94"

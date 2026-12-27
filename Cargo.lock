@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acp_protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -616,7 +616,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "claude_protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "jiff",
  "serde",
@@ -642,7 +642,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "cockpit_app"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cockpit_client",
  "cockpit_protocol",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_client"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cockpit_protocol",
  "russh",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_daemon"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "acp_protocol",
  "base64 0.23.1",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_desktop"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_link"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cockpit_app",
  "cockpit_client",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_mcp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cockpit_client",
  "cockpit_daemon",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_mobile"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "cockpit_app",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "cockpit_voice"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cpal",
  "tempfile",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "codex_protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -7398,7 +7398,7 @@ checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
 name = "yetack"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
