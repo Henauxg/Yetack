@@ -9,6 +9,13 @@ use crate::{SAMPLE_RATE, fillers, samples};
 /// Turns a segment of speech into text.
 pub(crate) trait Transcribe {
     fn transcribe(&mut self, pcm: &[f32]) -> Result<String, VoiceError>;
+
+    /// The most audio to transcribe again with a new segment, in samples. With 0, each segment is
+    /// transcribed alone. It can change between two runs.
+    fn longest_passage(&self) -> usize;
+
+    /// Whether `text` is as long as the model can write in one run, so its end may be missing.
+    fn cut_short(&self, text: &str) -> bool;
 }
 
 /// Says whether a segment holds speech at all.
@@ -36,17 +43,25 @@ const SLOWEST: usize = samples(2000);
 /// 40% of the time.
 const PACE: f64 = 2.5;
 
-/// One recording's speech, cut at its pauses. Each finished segment is transcribed once and its
-/// text kept. The live text comes from transcribing the current segment again, as often as the
-/// computer allows. When the recording ends, only the last segment is left.
+/// One recording's speech, cut into segments at its pauses. Each finished segment is transcribed
+/// together with the ones before it, up to the model's [`Transcribe::longest_passage`]. The words
+/// before a hesitation then come out right once the user goes on. The live text comes from
+/// transcribing the passage again, as often as the computer allows. When the recording ends, only
+/// the passage is left.
 pub(crate) struct Utterance<'models, M, C> {
     model: &'models mut M,
     check: &'models mut C,
     refresh: LiveRefresh,
+    /// The text that no longer changes.
     said: String,
-    segment: Vec<f32>,
+    /// The audio since `said`: the finished segments, then the current one.
+    passage: Vec<f32>,
+    /// Where the current segment starts in `passage`.
+    segment_start: usize,
+    /// The text of the passage's finished segments.
+    finished: String,
     pauses: Pauses,
-    /// The segment's length at its last refresh.
+    /// The passage's length at its last refresh.
     refreshed_at: usize,
     step: usize,
 }
@@ -62,7 +77,9 @@ impl<'models, M: Transcribe, C: SpeechCheck> Utterance<'models, M, C> {
             check,
             refresh,
             said: String::new(),
-            segment: Vec::new(),
+            passage: Vec::new(),
+            segment_start: 0,
+            finished: String::new(),
             pauses: Pauses::new(),
             refreshed_at: 0,
             step,
@@ -72,74 +89,129 @@ impl<'models, M: Transcribe, C: SpeechCheck> Utterance<'models, M, C> {
     /// Takes the next audio, and returns the text when it changed.
     pub(crate) fn feed(&mut self, pcm: &[f32]) -> Result<Option<LiveText>, VoiceError> {
         if self.push(pcm)? {
-            return Ok(Some(LiveText {
-                said: self.said.clone(),
-                hearing: String::new(),
-            }));
+            return Ok(Some(self.live_text(&self.finished)));
         }
-        let due = self.segment.len().saturating_sub(self.refreshed_at) >= self.step;
+        let due = self.passage.len().saturating_sub(self.refreshed_at) >= self.step;
         if self.refresh == LiveRefresh::Off || !self.pauses.voiced() || !due {
             return Ok(None);
         }
-        self.refreshed_at = self.segment.len();
+        self.refreshed_at = self.passage.len();
         let started = Instant::now();
-        let hearing = fillers::without_fillers(&text_of(&mut *self.model, &self.segment)?);
+        let text = self.text_up_to(self.passage.len())?;
         self.adapt(started.elapsed());
-        Ok(Some(LiveText {
-            said: self.said.clone(),
-            hearing,
-        }))
+        let hearing = text.as_deref().unwrap_or(&self.finished);
+        Ok(Some(self.live_text(hearing)))
     }
 
     /// The final text, with the audio left once the recording has ended.
     pub(crate) fn finish(mut self, rest: &[f32]) -> Result<String, VoiceError> {
         self.push(rest)?;
         if self.pauses.voiced() {
-            self.commit()?;
+            self.finish_segment(self.passage.len())?;
         }
+        self.settle();
         Ok(self.said)
     }
 
-    /// Adds audio to the segment, and says whether it was cut.
+    fn live_text(&self, hearing: &str) -> LiveText {
+        LiveText {
+            said: self.said.clone(),
+            hearing: fillers::without_fillers(hearing),
+        }
+    }
+
+    /// Adds audio to the passage, and says whether a segment finished.
     fn push(&mut self, pcm: &[f32]) -> Result<bool, VoiceError> {
         let mut cut = false;
         for &sample in pcm {
-            self.segment.push(sample);
+            self.passage.push(sample);
             if !self.pauses.push(sample) {
                 continue;
             }
+            if self.segment_start > 0 && self.passage.len() > self.model.longest_passage() {
+                self.settle();
+            }
+            let segment = self.passage.len() - self.segment_start;
             if !self.pauses.voiced() {
-                let older = self.segment.len().saturating_sub(QUIET_BEFORE);
-                self.segment.drain(..older);
-            } else if self.pauses.quiet() >= PAUSE && self.segment.len() >= MIN_SEGMENT {
-                self.commit()?;
+                let older = segment.saturating_sub(QUIET_BEFORE);
+                self.passage
+                    .drain(self.segment_start..self.segment_start + older);
+            } else if self.pauses.quiet() >= PAUSE && segment >= MIN_SEGMENT {
+                self.finish_segment(self.passage.len())?;
+                self.pauses.cut();
                 cut = true;
-            } else if self.segment.len() >= LONGEST {
-                self.settle(quietest_end(&self.segment))?;
+            } else if segment >= LONGEST {
+                let end = self.segment_start + quietest_end(self.segment());
+                self.finish_segment(end)?;
                 cut = true;
             }
         }
         Ok(cut)
     }
 
-    /// Settles the whole segment, at a pause or at the end.
-    fn commit(&mut self) -> Result<(), VoiceError> {
-        self.settle(self.segment.len())?;
-        self.pauses.cut();
+    fn segment(&self) -> &[f32] {
+        self.passage.get(self.segment_start..).unwrap_or_default()
+    }
+
+    /// Transcribes the passage up to `end`, where the current segment ends. The audio after it
+    /// starts the next segment.
+    fn finish_segment(&mut self, end: usize) -> Result<(), VoiceError> {
+        let segment = self
+            .passage
+            .get(self.segment_start..end)
+            .unwrap_or_default();
+        if segment.is_empty() || !self.check.has_speech(segment)? {
+            self.passage.drain(self.segment_start..end);
+            self.refreshed_at = self.segment_start;
+            return Ok(());
+        }
+        let mut end = end;
+        let mut text = self.text_up_to(end)?;
+        if text.is_none() && self.segment_start > 0 {
+            end -= self.segment_start;
+            self.settle();
+            text = self.text_up_to(end)?;
+        }
+        self.finished = text.unwrap_or_default();
+        self.segment_start = end;
+        self.refreshed_at = self.segment_start;
+        if self.segment_start >= self.model.longest_passage() {
+            self.settle();
+        }
         Ok(())
     }
 
-    /// Transcribes the segment's first `len` samples once, and keeps the rest as the next segment.
-    fn settle(&mut self, len: usize) -> Result<(), VoiceError> {
-        let len = len.min(self.segment.len());
-        let settled = self.segment.get(..len).unwrap_or_default();
-        if !settled.is_empty() && self.check.has_speech(settled)? {
-            let text = text_of(&mut *self.model, settled)?;
-            fillers::push_without_fillers(&mut self.said, &text);
-        }
-        self.segment.drain(..len);
-        self.refreshed_at = 0;
-        Ok(())
+    /// The passage's text up to `end`, or `None` when it cannot be right. A model can write words
+    /// on audio without speech, repeat one word until it reaches its limit ("7.7.7.7"), or skip
+    /// most of a passage.
+    fn text_up_to(&mut self, end: usize) -> Result<Option<String>, VoiceError> {
+        let audio = self.passage.get(..end).unwrap_or_default();
+        let text = self.model.transcribe(audio)?;
+        let (before, now) = (words(&self.finished), words(&text));
+        // Without a text of the finished segments, their words count as added too.
+        let added_audio = if before == 0 {
+            end
+        } else {
+            end - self.segment_start
+        };
+        let most = 3 + added_audio * 6 / SAMPLE_RATE as usize;
+        let fits = now.saturating_sub(before) <= most;
+        // Letters, since Chinese and Japanese have no spaces. An earlier text at the model's limit
+        // may be one word repeated, so a much shorter one may replace it.
+        let kept =
+            letters(&text) * 2 >= letters(&self.finished) || self.model.cut_short(&self.finished);
+        // A segment alone keeps a text cut short: there is no shorter audio to try.
+        let cut_short = self.segment_start > 0 && self.model.cut_short(&text);
+        Ok((!text.is_empty() && fits && kept && !cut_short).then_some(text))
+    }
+
+    /// Keeps the text of the finished segments as it is, and drops their audio.
+    fn settle(&mut self) {
+        fillers::push_without_fillers(&mut self.said, &self.finished);
+        self.finished.clear();
+        self.passage.drain(..self.segment_start);
+        self.refreshed_at = self.refreshed_at.saturating_sub(self.segment_start);
+        self.segment_start = 0;
     }
 
     fn adapt(&mut self, took: Duration) {
@@ -150,16 +222,15 @@ impl<'models, M: Transcribe, C: SpeechCheck> Utterance<'models, M, C> {
     }
 }
 
-/// The text of `pcm`, or nothing when the text has more words than the audio can hold: a model
-/// can write words on audio without speech, as Qwen3 did with hints.
-fn text_of(model: &mut impl Transcribe, pcm: &[f32]) -> Result<String, VoiceError> {
-    let text = model.transcribe(pcm)?;
-    let most = 3 + pcm.len() * 6 / SAMPLE_RATE as usize;
-    Ok(if text.split_whitespace().count() > most {
-        String::new()
-    } else {
-        text
-    })
+/// Counts the words. A space or any punctuation but an apostrophe ends a word.
+fn words(text: &str) -> usize {
+    text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '\u{2019}'))
+        .filter(|word| !word.is_empty())
+        .count()
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 /// Where a segment without pauses is cut: after the quietest frame of its second half, so each
@@ -189,6 +260,7 @@ mod tests {
         heard: Vec<usize>,
         answers: Vec<&'static str>,
         words: Option<&'static str>,
+        longest_passage: usize,
     }
 
     impl Transcribe for FakeModel {
@@ -203,6 +275,14 @@ mod tests {
             }
             let count = (pcm.len() / samples(300)).max(1);
             Ok(vec!["word"; count].join(" "))
+        }
+
+        fn longest_passage(&self) -> usize {
+            self.longest_passage
+        }
+
+        fn cut_short(&self, text: &str) -> bool {
+            text.ends_with("CUT")
         }
     }
 
@@ -287,7 +367,7 @@ mod tests {
         let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
         let _ = utterance.feed(&speech(1200));
         let _ = utterance.feed(&quiet(60_000));
-        assert_eq!(utterance.segment.len(), samples(400));
+        assert_eq!(utterance.passage.len(), samples(400));
     }
 
     #[test]
@@ -313,7 +393,7 @@ mod tests {
             .collect();
         let _ = utterance.feed(&speech(19_980));
         let _ = utterance.feed(&softer);
-        assert!(utterance.segment.is_empty());
+        assert!(utterance.passage.is_empty());
         assert!(utterance.finish(&[]).is_ok());
         assert_eq!(model.heard, [samples(20_000)]);
     }
@@ -341,6 +421,343 @@ mod tests {
         let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
         let _ = utterance.feed(&speech(1000));
         assert_eq!(utterance.finish(&[]).ok().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_word_repeated_without_spaces_is_dropped() {
+        let mut model = FakeModel {
+            words: Some("7.7.7.7.7.7.7.7.7.7.7.7"),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1000));
+        assert_eq!(utterance.finish(&[]).ok().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_pause_transcribes_the_passage_again_and_its_text_can_change() {
+        let mut model = FakeModel {
+            answers: vec!["First, Zen", "First, then show me the diff."],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let mut first = speech(1200);
+        first.extend(quiet(400));
+        assert_eq!(
+            utterance.feed(&first).ok().flatten(),
+            Some(LiveText {
+                said: String::new(),
+                hearing: "First, Zen".to_owned()
+            })
+        );
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("First, then show me the diff.")
+        );
+        assert_eq!(model.heard, [samples(1600), samples(2800)]);
+    }
+
+    #[test]
+    fn a_passage_too_long_settles_its_finished_segments() {
+        let mut model = FakeModel {
+            answers: vec!["One.", "One two.", "Three."],
+            longest_passage: samples(5000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        for _ in 0..2 {
+            let _ = utterance.feed(&speech(2000));
+            let _ = utterance.feed(&quiet(400));
+        }
+        let _ = utterance.feed(&speech(2000));
+        assert_eq!(utterance.said, "One two.");
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("One two. Three.")
+        );
+        assert_eq!(model.heard, [samples(2400), samples(4800), samples(2000)]);
+    }
+
+    #[test]
+    fn a_passage_whose_text_is_dropped_keeps_the_text_it_had() {
+        let mut model = FakeModel {
+            answers: vec![
+                "Open the file.",
+                "7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7",
+                "Then stop.",
+            ],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("Open the file. Then stop.")
+        );
+        assert_eq!(model.heard, [samples(1600), samples(2800), samples(1200)]);
+    }
+
+    #[test]
+    fn a_word_repeated_after_a_long_passage_does_not_replace_its_text() {
+        let good = "Open the file and add the port to the settings, then run the tests again.";
+        let looped: &'static str =
+            Box::leak(format!("Open the file and add {}", "diff.".repeat(80)).into_boxed_str());
+        let mut model = FakeModel {
+            answers: vec![good, looped, "Then stop.", "Then stop. Now."],
+            longest_passage: samples(25_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        for ms in [19_000, 2500, 1200] {
+            let _ = utterance.feed(&speech(ms));
+            let _ = utterance.feed(&quiet(400));
+        }
+        assert_eq!(
+            utterance.finish(&[]).ok(),
+            Some(format!("{good} Then stop. Now."))
+        );
+        assert_eq!(
+            model.heard,
+            [
+                samples(19_400),
+                samples(22_300),
+                samples(2900),
+                samples(4500)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_text_does_not_replace_the_passage() {
+        let mut model = FakeModel {
+            answers: vec!["Open the file.", "", "Then stop."],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("Open the file. Then stop.")
+        );
+    }
+
+    #[test]
+    fn a_text_that_lost_most_words_does_not_replace_the_passage() {
+        let mut model = FakeModel {
+            answers: vec!["Open the settings file.", "Open.", "Then stop."],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("Open the settings file. Then stop.")
+        );
+    }
+
+    #[test]
+    fn a_text_without_spaces_that_loses_its_commas_replaces_the_passage() {
+        let mut model = FakeModel {
+            answers: vec!["先，然后，给我", "先然后给我看差异"],
+            longest_passage: samples(25_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("先然后给我看差异")
+        );
+    }
+
+    #[test]
+    fn a_shorter_text_corrects_a_word_repeated_to_the_limit() {
+        let mut model = FakeModel {
+            answers: vec!["diff diff diff diff CUT", "Diff it."],
+            longest_passage: samples(25_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(utterance.finish(&[]).ok().as_deref(), Some("Diff it."));
+    }
+
+    #[test]
+    fn a_segment_without_a_text_gets_one_from_the_next_pass() {
+        let whole = "Open the settings file and add the new port below the old one, then stop.";
+        let mut model = FakeModel {
+            answers: vec!["", whole],
+            longest_passage: samples(25_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(7000));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1000));
+        assert_eq!(utterance.finish(&[]).ok().as_deref(), Some(whole));
+    }
+
+    #[test]
+    fn a_text_cut_short_makes_the_new_segment_go_alone() {
+        let mut model = FakeModel {
+            answers: vec!["Open the file.", "Open the fileCUT", "Then stop."],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("Open the file. Then stop.")
+        );
+    }
+
+    #[test]
+    fn a_segment_alone_keeps_a_text_cut_short() {
+        let mut model = FakeModel {
+            answers: vec!["Open the fileCUT"],
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("Open the fileCUT")
+        );
+    }
+
+    #[test]
+    fn the_live_text_keeps_the_finished_words_when_a_pass_is_dropped() {
+        let mut model = FakeModel {
+            answers: vec!["Open the file.", "7.7.7.7.7.7.7.7.7.7.7.7.7.7.7.7"],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::EverySecond);
+        let mut first = speech(1200);
+        first.extend(quiet(400));
+        let _ = utterance.feed(&first);
+        let live = utterance.feed(&speech(1000)).ok().flatten();
+        assert_eq!(
+            live.map(|text| text.hearing).as_deref(),
+            Some("Open the file.")
+        );
+    }
+
+    #[test]
+    fn the_live_text_goes_on_after_a_passage_settles() {
+        let mut model = FakeModel {
+            longest_passage: samples(5000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::EverySecond);
+        let mut first = speech(4000);
+        first.extend(quiet(400));
+        let _ = utterance.feed(&first);
+        // The passage goes over its limit here, and the finished segment settles.
+        let _ = utterance.feed(&speech(900));
+        let live = utterance.feed(&speech(100)).ok().flatten();
+        assert_eq!(
+            live.map(|text| text.hearing).as_deref(),
+            Some("word word word")
+        );
+    }
+
+    #[test]
+    fn a_long_segment_in_a_passage_is_cut_at_its_own_quietest_frame() {
+        let mut model = FakeModel {
+            longest_passage: samples(25_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let softer: Vec<f32> = (0..samples(20))
+            .map(|i| if i % 2 == 0 { 0.2 } else { -0.2 })
+            .collect();
+        let _ = utterance.feed(&speech(2000));
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(15_000));
+        let _ = utterance.feed(&softer);
+        let _ = utterance.feed(&speech(4980));
+        let _ = utterance.finish(&[]);
+        assert_eq!(
+            model.heard.get(..2),
+            Some(&[samples(2400), samples(17_420)][..])
+        );
+    }
+
+    #[test]
+    fn a_limit_that_falls_to_nothing_settles_the_finished_segments() {
+        let mut model = FakeModel {
+            answers: vec!["One.", "Two."],
+            longest_passage: samples(10_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        utterance.model.longest_passage = 0;
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(utterance.said, "One.");
+        assert_eq!(utterance.finish(&[]).ok().as_deref(), Some("One. Two."));
+        assert_eq!(model.heard, [samples(1600), samples(1200)]);
+    }
+
+    #[test]
+    fn a_segment_without_speech_leaves_the_passage_as_it_was() {
+        let mut model = FakeModel {
+            answers: vec!["Open the file.", "Open the file. Then stop."],
+            longest_passage: samples(15_000),
+            ..FakeModel::default()
+        };
+        let mut check = FakeCheck;
+        let mut utterance = Utterance::new(&mut model, &mut check, LiveRefresh::Off);
+        let _ = utterance.feed(&speech(1200));
+        let _ = utterance.feed(&quiet(400));
+        // Loud enough for the pauses, too quiet for the check.
+        let hum: Vec<f32> = (0..samples(1500))
+            .map(|i| if i % 2 == 0 { 0.08 } else { -0.08 })
+            .collect();
+        let _ = utterance.feed(&hum);
+        let _ = utterance.feed(&quiet(400));
+        let _ = utterance.feed(&speech(1200));
+        assert_eq!(
+            utterance.finish(&[]).ok().as_deref(),
+            Some("Open the file. Then stop.")
+        );
+        assert_eq!(model.heard, [samples(1600), samples(2800)]);
     }
 
     #[test]

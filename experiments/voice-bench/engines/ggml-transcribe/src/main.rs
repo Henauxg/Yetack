@@ -3,8 +3,8 @@
 //! `--model <file.gguf> [--threads 4] [--backend cpu|vulkan|cuda|auto]
 //! [--strategy auto|stream|rerun|segmented|offline] [--step-ms 500] [--terms <file>]
 //! [--att-right <frames>] [--buffer <left,chunk,right ms>] [--final-pass]
-//! [--final-model <file.gguf>] [--pause-ms 400] [--min-segment-ms 1000] [--vad <silero.gguf>]
-//! [--vad-mode cut|check] [--language en|auto|<code>] [--warnings] [--no-fallback]`
+//! [--final-model <file.gguf>] [--pause-ms 400] [--min-segment-ms 1000] [--passage-ms 0]
+//! [--vad <silero.gguf>] [--vad-mode cut|check] [--language en|auto|<code>] [--warnings] [--no-fallback]`
 //!
 //! `--language` applies to multilingual models only: `auto` lets the model find the language.
 //! `--no-fallback` makes Whisper decode once at temperature 0, without its retries at higher ones.
@@ -231,9 +231,14 @@ fn main() -> Result<()> {
         }
         "segmented" => {
             settings.push(format!("step {step_ms} ms, cut at pauses"));
+            let passage_ms: usize = args.or("passage-ms", 0)?;
+            if passage_ms > 0 {
+                settings.push(format!("passages of up to {passage_ms} ms"));
+            }
+            let passage = samples(passage_ms);
             ready.settings = settings.join(", ");
             let step = samples(step_ms);
-            engine::serve(ready, started, &mut Segmented { inner: gguf, speech, gate, step, pause, min_segment })
+            engine::serve(ready, started, &mut Segmented { inner: gguf, speech, gate, step, pause, min_segment, passage })
         }
         "stream" => {
             if final_pass {

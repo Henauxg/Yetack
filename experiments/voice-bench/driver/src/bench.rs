@@ -17,10 +17,13 @@ use bench_core::ms;
 use serde::Serialize;
 
 use crate::manifest::{Config, Configs, Model, Models, Prompt, Prompts, load};
+use crate::pauses::{add_pauses, to_ms};
 use crate::process::EngineProcess;
 
 struct Clip {
     prompt: Prompt,
+    /// The prompt's place in `prompts.toml`, so that `--pauses` adds the same ones with `--only`.
+    seed: u64,
     pcm: Vec<f32>,
     onset_ms: f64,
     end_ms: f64,
@@ -124,7 +127,7 @@ pub fn run(data: &Path, args: &Args) -> Result<()> {
     let only: Option<Vec<&str>> = args.get("only").map(|ids| ids.split(',').collect());
 
     let mut clips = Vec::new();
-    for prompt in &prompts.prompt {
+    for (seed, prompt) in (0..).zip(&prompts.prompt) {
         if only.as_ref().is_some_and(|ids| !ids.contains(&prompt.id.as_str())) {
             continue;
         }
@@ -132,20 +135,32 @@ pub fn run(data: &Path, args: &Args) -> Result<()> {
         if !path.exists() {
             continue;
         }
-        let mut pcm = read_wav(&path)?;
-        if args.has("normalize") {
-            normalize_level(&mut pcm);
-        }
-        if args.has("level-control") {
-            control_level(&mut pcm);
-        }
-        let (onset_ms, end_ms) = speech_span_ms(&pcm);
-        clips.push(Clip { prompt: prompt.clone(), pcm, onset_ms, end_ms, word_ends_ms: None });
+        let pcm = read_wav(&path)?;
+        clips.push(Clip { prompt: prompt.clone(), seed, pcm, onset_ms: 0.0, end_ms: 0.0, word_ends_ms: None });
     }
     if clips.is_empty() {
         bail!("no recordings in {}: record them first", dir.display());
     }
     align(data, &dir, &models, &mut clips)?;
+    if args.has("pauses") {
+        for clip in &mut clips {
+            let ends = clip.word_ends_ms.as_mut().context("--pauses needs the word times: fetch the aligner")?;
+            clip.pcm = add_pauses(&clip.pcm, ends, clip.seed);
+        }
+    }
+    let join: usize = args.or("join", 1)?;
+    if join > 1 {
+        clips = clips.chunks(join).map(joined).collect();
+    }
+    for clip in &mut clips {
+        if args.has("normalize") {
+            normalize_level(&mut clip.pcm);
+        }
+        if args.has("level-control") {
+            control_level(&mut clip.pcm);
+        }
+        (clip.onset_ms, clip.end_ms) = speech_span_ms(&clip.pcm);
+    }
     let audio_s: f64 = clips.iter().map(|clip| clip.pcm.len() as f64 / f64::from(SAMPLE_RATE)).sum();
     println!("{} recordings, {audio_s:.0} s of audio, {threads} threads, {} pace", clips.len(), if realtime { "real-time" } else { "fast" });
 
@@ -173,7 +188,7 @@ pub fn run(data: &Path, args: &Args) -> Result<()> {
                 print_summary(&summary);
                 let record = serde_json::json!({
                     "stamp": stamp, "set": set, "pace": if realtime { "realtime" } else { "fast" },
-                    "chunk_ms": chunk_ms, "terms": args.has("terms"), "normalize": args.has("normalize"), "level_control": args.has("level-control"), "engine_args": args.get("engine-args"), "affinity": args.get("affinity"), "summary": summary,
+                    "chunk_ms": chunk_ms, "terms": args.has("terms"), "normalize": args.has("normalize"), "level_control": args.has("level-control"), "pauses": args.has("pauses"), "join": join, "engine_args": args.get("engine-args"), "affinity": args.get("affinity"), "summary": summary,
                     "ready": ready, "utterances": utterances,
                 });
                 let mut file = OpenOptions::new().create(true).append(true).open(results_dir.join("results.jsonl"))?;
@@ -189,7 +204,7 @@ pub fn run(data: &Path, args: &Args) -> Result<()> {
     let table = table(&summaries);
     println!("\n{table}");
     let report = results_dir.join(format!("{stamp}-{set}-{threads}t.md"));
-    std::fs::write(&report, format!("Set {set}, {} recordings, {audio_s:.0} s, {threads} threads, {} pace, terms {}, normalize {}, level control {}\n\n{table}\n", clips.len(), if realtime { "real-time" } else { "fast" }, args.has("terms"), args.has("normalize"), args.has("level-control")))?;
+    std::fs::write(&report, format!("Set {set}, {} recordings, {audio_s:.0} s, {threads} threads, {} pace, terms {}, normalize {}, level control {}, pauses {}, join {join}\n\n{table}\n", clips.len(), if realtime { "real-time" } else { "fast" }, args.has("terms"), args.has("normalize"), args.has("level-control"), args.has("pauses")))?;
     println!("Report: {}", report.display());
     println!("Details: {}", results_dir.join("results.jsonl").display());
     Ok(())
@@ -386,7 +401,9 @@ fn align(data: &Path, dir: &Path, models: &Models, clips: &mut [Clip]) -> Result
         let mut engine = EngineProcess::start(data, &config, model, 8, &[])?;
         for &index in &missing {
             let clip = &clips[index];
-            engine.send(&Frame::Audio(clip.pcm.clone()))?;
+            let mut pcm = clip.pcm.clone();
+            normalize_level(&mut pcm);
+            engine.send(&Frame::Audio(pcm))?;
             engine.send(&Frame::End)?;
             let mut ends = Vec::new();
             loop {
@@ -411,6 +428,29 @@ fn align(data: &Path, dir: &Path, models: &Models, clips: &mut [Clip]) -> Result
         clip.word_ends_ms = known.get(&clip.prompt.id).cloned().filter(|ends| !ends.is_empty());
     }
     Ok(())
+}
+
+/// Several recordings as one, as long as a real dictation.
+fn joined(clips: &[Clip]) -> Clip {
+    let mut prompt = Prompt { id: String::new(), text: String::new(), terms: Vec::new() };
+    let mut pcm = Vec::new();
+    let mut ends = Some(Vec::new());
+    for clip in clips {
+        if prompt.id.is_empty() {
+            prompt.id = format!("{}+{}", clip.prompt.id, clips.len() - 1);
+        } else {
+            prompt.text.push(' ');
+        }
+        prompt.text.push_str(&clip.prompt.text);
+        prompt.terms.extend_from_slice(&clip.prompt.terms);
+        let offset = to_ms(pcm.len());
+        ends = ends.zip(clip.word_ends_ms.as_ref()).map(|(mut all, more)| {
+            all.extend(more.iter().map(|end| end + offset));
+            all
+        });
+        pcm.extend_from_slice(&clip.pcm);
+    }
+    Clip { prompt, seed: 0, pcm, onset_ms: 0.0, end_ms: 0.0, word_ends_ms: ends }
 }
 
 /// Scales a clip to a peak of 0.7, as the app's level control would.

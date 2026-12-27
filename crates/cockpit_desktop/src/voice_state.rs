@@ -361,9 +361,9 @@ pub enum Landing {
 /// The text of the recording so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveWords {
-    /// Before the last pause: it no longer changes.
+    /// The words that no longer change.
     pub said: String,
-    /// Since the last pause: it may still change.
+    /// The words after them, which may still change.
     pub hearing: String,
 }
 

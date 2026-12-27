@@ -135,9 +135,11 @@ pub trait Gate {
     fn has_speech(&mut self, segment: &[f32]) -> Result<bool>;
 }
 
-/// Cuts the utterance at pauses. Each finished segment is transcribed once and kept, live text
-/// comes from transcribing the current segment again every `step` samples, and at the end only
-/// the last segment is left to transcribe.
+/// Cuts the utterance at pauses. Live text comes from transcribing the audio since the last
+/// settled text again every `step` samples. With a `passage` of 0, each finished segment is
+/// transcribed once and settled. With a longer one, a finished segment is transcribed together
+/// with the segments before it, until their audio is longer than `passage`: their text then
+/// settles.
 pub struct Segmented<O> {
     pub inner: O,
     pub speech: Box<dyn Speech>,
@@ -148,45 +150,107 @@ pub struct Segmented<O> {
     pub pause: usize,
     /// The shortest segment worth cutting.
     pub min_segment: usize,
+    /// The most samples transcribed again with a new segment.
+    pub passage: usize,
 }
 
 impl<O: Offline> Engine for Segmented<O> {
     fn run(&mut self, utterance: &mut dyn Utterance) -> Result<String> {
-        let mut committed = String::new();
-        let mut segment = Vec::new();
         let mut pauses = Pauses::new(self.speech.as_mut());
-        let mut live_at = 0;
+        let mut passage = Passage::default();
+        let mut live_at = 0usize;
         while let Some(pcm) = utterance.audio() {
             let mut cut = false;
             for &sample in &pcm {
-                segment.push(sample);
-                if pauses.push(sample)?
-                    && pauses.voiced
+                passage.audio.push(sample);
+                if !pauses.push(sample)? {
+                    continue;
+                }
+                if passage.segment_start > 0 && passage.audio.len() > self.passage {
+                    live_at = live_at.saturating_sub(passage.segment_start);
+                    passage.settle();
+                }
+                if pauses.voiced
                     && pauses.quiet >= self.pause
-                    && segment.len() >= self.min_segment
+                    && passage.audio.len() - passage.segment_start >= self.min_segment
                 {
-                    if passes(&mut self.gate, &segment)? {
-                        join(&mut committed, &checked(&mut self.inner, &segment)?);
-                    }
-                    segment.clear();
+                    passage.finish_segment(&mut self.inner, &mut self.gate)?;
                     pauses.cut();
-                    live_at = 0;
+                    live_at = passage.audio.len();
                     cut = true;
                 }
             }
             if cut {
-                utterance.text(&committed);
-            } else if pauses.voiced && segment.len() - live_at >= self.step {
-                live_at = segment.len();
-                let mut shown = committed.clone();
-                join(&mut shown, &checked(&mut self.inner, &segment)?);
+                utterance.text(&passage.text());
+            } else if pauses.voiced && passage.audio.len() - live_at >= self.step {
+                live_at = passage.audio.len();
+                let mut shown = passage.settled.clone();
+                let live = passage.transcribe(&mut self.inner)?;
+                join(&mut shown, live.as_deref().unwrap_or(&passage.finished));
                 utterance.text(&shown);
             }
         }
-        if pauses.voiced && passes(&mut self.gate, &segment)? {
-            join(&mut committed, &checked(&mut self.inner, &segment)?);
+        if pauses.voiced {
+            passage.finish_segment(&mut self.inner, &mut self.gate)?;
         }
-        Ok(committed)
+        Ok(passage.text())
+    }
+}
+
+/// The audio since the last settled text.
+#[derive(Default)]
+struct Passage {
+    settled: String,
+    audio: Vec<f32>,
+    /// Where the current segment starts in `audio`.
+    segment_start: usize,
+    /// The text of the segments before it.
+    finished: String,
+}
+
+impl Passage {
+    fn finish_segment(
+        &mut self,
+        model: &mut impl Offline,
+        gate: &mut Option<Box<dyn Gate>>,
+    ) -> Result<()> {
+        if !passes(gate, &self.audio[self.segment_start..])? {
+            self.audio.truncate(self.segment_start);
+            return Ok(());
+        }
+        let mut text = self.transcribe(model)?;
+        if text.is_none() && self.segment_start > 0 {
+            self.settle();
+            text = self.transcribe(model)?;
+        }
+        self.finished = text.unwrap_or_default();
+        self.segment_start = self.audio.len();
+        Ok(())
+    }
+
+    /// The passage's text, or `None` when it cannot be right. The rules are the app's
+    /// (`crates/cockpit_voice/src/utterance.rs`), without the check on the model's longest text.
+    fn transcribe(&self, model: &mut impl Offline) -> Result<Option<String>> {
+        let text = model.transcribe(&self.audio)?;
+        let (before, now) = (words(&self.finished), words(&text));
+        let added_audio = self.audio.len() - if before == 0 { 0 } else { self.segment_start };
+        let fits = now.saturating_sub(before) <= most_words(added_audio);
+        let kept = letters(&text) * 2 >= letters(&self.finished);
+        Ok((fits && kept && !text.is_empty()).then_some(text))
+    }
+
+    /// Keeps the text of the finished segments, and drops their audio.
+    fn settle(&mut self) {
+        join(&mut self.settled, &self.finished);
+        self.finished.clear();
+        self.audio.drain(..self.segment_start);
+        self.segment_start = 0;
+    }
+
+    fn text(&self) -> String {
+        let mut text = self.settled.clone();
+        join(&mut text, &self.finished);
+        text
     }
 }
 
@@ -199,11 +263,27 @@ pub fn passes(gate: &mut Option<Box<dyn Gate>>, segment: &[f32]) -> Result<bool>
 }
 
 /// The segment's text, or nothing when it has more words than the audio can hold: a model
-/// with hints writes them out when it hears no speech.
+/// with hints writes them out when it hears no speech, and Whisper can repeat one without spaces
+/// ("7.7.7.7").
 pub fn checked(model: &mut impl Offline, segment: &[f32]) -> Result<String> {
     let text = model.transcribe(segment)?;
-    let most = 3 + segment.len() * 6 / SAMPLE_RATE as usize;
-    Ok(if text.split_whitespace().count() > most { String::new() } else { text })
+    Ok(if words(&text) > most_words(segment.len()) { String::new() } else { text })
+}
+
+/// The most words that this many samples of speech can hold.
+fn most_words(samples: usize) -> usize {
+    3 + samples * 6 / SAMPLE_RATE as usize
+}
+
+/// Counts the words. A space or any punctuation but an apostrophe ends a word.
+fn words(text: &str) -> usize {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+        .filter(|word| !word.is_empty())
+        .count()
+}
+
+fn letters(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 /// Appends `text` after a space.
@@ -332,5 +412,96 @@ impl Utterance for Pipe {
             input_ms: self.input_ms(),
             compute_ms: ms(self.mark.elapsed()),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gives its answers in turn, and keeps the length of each audio in ms.
+    struct FakeModel {
+        answers: Vec<String>,
+        heard: Vec<usize>,
+    }
+
+    impl Offline for FakeModel {
+        fn transcribe(&mut self, pcm: &[f32]) -> Result<String> {
+            self.heard.push(pcm.len() * 1000 / SAMPLE_RATE as usize);
+            Ok(self.answers.remove(0))
+        }
+    }
+
+    struct Audio(Vec<Vec<f32>>);
+
+    impl Utterance for Audio {
+        fn audio(&mut self) -> Option<Vec<f32>> {
+            (!self.0.is_empty()).then(|| self.0.remove(0))
+        }
+
+        fn text(&mut self, _: &str) {}
+    }
+
+    /// The final text and the audio heard, for segments of `speech_ms`, each before 400 ms of quiet.
+    fn run(passage_ms: usize, speech_ms: &[usize], answers: &[&str]) -> (String, Vec<usize>) {
+        let samples = |ms: usize| ms * SAMPLE_RATE as usize / 1000;
+        let audio = speech_ms
+            .iter()
+            .flat_map(|&ms| [vec![0.5; samples(ms)], vec![0.0; samples(400)]])
+            .collect();
+        let answers = answers.iter().map(|&answer| answer.to_owned()).collect();
+        let mut engine = Segmented {
+            inner: FakeModel { answers, heard: Vec::new() },
+            speech: Box::new(Level::default()),
+            gate: None,
+            step: usize::MAX,
+            pause: samples(400),
+            min_segment: samples(1000),
+            passage: samples(passage_ms),
+        };
+        let text = engine.run(&mut Audio(audio)).unwrap();
+        (text, engine.inner.heard)
+    }
+
+    #[test]
+    fn a_passage_is_transcribed_again_until_it_is_too_long() {
+        let (text, heard) = run(5000, &[2000, 2000, 2000], &["One.", "One two.", "Three."]);
+        assert_eq!(text, "One two. Three.");
+        assert_eq!(heard, [2400, 4800, 2400]);
+    }
+
+    #[test]
+    fn without_a_passage_each_segment_is_transcribed_alone() {
+        let (text, heard) = run(0, &[2000, 2000], &["One.", "Two."]);
+        assert_eq!(text, "One. Two.");
+        assert_eq!(heard, [2400, 2400]);
+    }
+
+    #[test]
+    fn an_empty_text_does_not_replace_the_passage() {
+        let (text, heard) = run(25_000, &[2000, 2000], &["One.", "", "Two."]);
+        assert_eq!(text, "One. Two.");
+        assert_eq!(heard, [2400, 4800, 2400]);
+    }
+
+    #[test]
+    fn a_text_that_lost_most_words_does_not_replace_the_passage() {
+        let (text, _) = run(25_000, &[2000, 2000], &["One two three.", "One.", "Four."]);
+        assert_eq!(text, "One two three. Four.");
+    }
+
+    #[test]
+    fn a_segment_without_a_text_gets_one_from_the_next_pass() {
+        let whole = "One two three four five six seven eight nine ten eleven twelve.";
+        let (text, _) = run(25_000, &[7000, 1000], &["", whole]);
+        assert_eq!(text, whole);
+    }
+
+    #[test]
+    fn a_word_repeated_without_end_does_not_replace_the_passage() {
+        let looped = format!("One {}", "diff.".repeat(80));
+        let (text, heard) = run(25_000, &[19_000, 2000], &["One.", &looped, "Two."]);
+        assert_eq!(text, "One. Two.");
+        assert_eq!(heard, [19_400, 21_800, 2400]);
     }
 }

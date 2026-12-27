@@ -59,10 +59,10 @@ fn model_help(model: DictationModel) -> &'static str {
             "Trained on English alone: it never switches to another language. By NVIDIA. NVIDIA Open Model License."
         }
         DictationModel::ParakeetUltra => {
-            "Picks the language of each sentence: English, French, German, Spanish and 21 others. By Moondream, after NVIDIA's Parakeet. CC-BY-4.0."
+            "Picks the language itself: English, French, German, Spanish and 21 others. By Moondream, after NVIDIA's Parakeet. CC-BY-4.0."
         }
         DictationModel::WhisperTurbo => {
-            "Knows 99 languages: it detects each sentence's language, or keeps to English. By OpenAI. MIT."
+            "Knows 99 languages: it detects the one you speak, or keeps to English. By OpenAI. MIT."
         }
     }
 }
@@ -715,7 +715,7 @@ fn VoiceSettings(recording: Option<Command>, refused: Option<RefusedChord>) -> E
                 div { class: "setting-text",
                     span { id: LIVE_LABEL_ID, class: "setting-label", "Words while you talk" }
                     span { class: "setting-help",
-                        "The strip above the message shows your words as you say them. Auto updates them as often as this computer allows: every half second on a fast one, every second or two on a slower one. At each pause updates them only when you stop for a moment, which takes the least work."
+                        "The strip above the message shows your words as you say them. Auto updates them as often as this computer allows, from every half second to every two seconds. At each pause updates them only when you stop for a moment, which takes the least work."
                     }
                 }
                 div { class: "segmented", role: "group", aria_labelledby: LIVE_LABEL_ID,

@@ -19,8 +19,7 @@ use crate::voice_error::VoiceError;
 /// How often the live text comes up to date.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LiveRefresh {
-    /// As often as the computer allows: every half second on a fast one, every second or two on a
-    /// slower one.
+    /// As often as the computer allows, from every half second to every two seconds.
     #[default]
     Auto,
     EverySecond,
@@ -29,12 +28,12 @@ pub enum LiveRefresh {
 }
 
 /// The language Whisper turbo writes. The Parakeet models do without: unified EN knows English
-/// alone, and Ultra picks the language of each segment.
+/// alone, and Ultra picks the language itself.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Language {
     #[default]
     English,
-    /// Whisper picks the language of each segment.
+    /// Whisper picks one language for each run.
     Detect,
 }
 

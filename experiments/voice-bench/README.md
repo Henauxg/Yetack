@@ -76,6 +76,8 @@ Options of `run`:
 - `--affinity <hex mask>`: the logical processors the engine may run on (Windows). On an Intel CPU with efficiency cores, `F0000` gives four efficiency cores, a stand-in for a slower laptop. `55` gives four performance cores, one thread each.
 - `--normalize`: scales each recording to a peak of 0.7, a fixed stand-in for the app's level control. Nemotron misses quiet speech without it.
 - `--level-control`: runs the app's own level control over each recording, which follows the recent peak as the app does while the user talks.
+- `--pauses`: adds a pause of 0.5 to 1.2 s after every 2 to 4 words, filled with the recording's own room noise, as when the speaker thinks while talking. The pauses are the same on each run. They need the word times, which Parakeet TDT v3 computes at the first run: download it with `voice-bench fetch tdt-v3-q8`.
+- `--join 4`: joins every 4 recordings into one, which gives dictations of about 35 to 70 s with `--pauses`.
 - `--terms`: passes every prompt's terms as vocabulary hints, to the models that take them.
 - `--only 01-check,24-reconnect`: some of the recordings.
 - `--pace fast`: sends the audio as fast as the engine takes it. The delays then mean nothing, but the run is quicker.
@@ -102,6 +104,7 @@ Each run prints a table, writes it as Markdown to `<data>/results/`, and appends
 - `stream`: the model streams. Nemotron is cache-aware: it computes each slice of audio once. Parakeet unified buffers: it computes a few seconds of context again at each step.
 - `rerun`: an offline model transcribes the whole utterance again every step (500 ms or 1 s). It costs more as the utterance grows.
 - `segmented`: an offline model cuts the utterance at pauses of 400 ms. It transcribes each finished segment once, while the user goes on, and the live text comes from transcribing only the current segment again. At the release of the key, only the last segment is left. The pauses come from the audio's level (a tenth of the loudest 20 ms frame so far), not from a voice detection model.
+- `--passage-ms 15000` (in `args`, with `segmented`): transcribes a finished segment together with the ones before it, up to 15 s of audio. Once the audio is longer, the text of the finished segments no longer changes, and the current segment goes on alone.
 - `offline`: text only at the end.
 - `--final-pass` (in `args`): live text from the stream, and the final text from one offline pass over the whole utterance.
 - `final_model` (in a config): live text from the streaming model, and the final text from the second model, segment by segment between pauses, as `segmented` does.

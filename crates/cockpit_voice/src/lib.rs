@@ -8,10 +8,11 @@
 //! On a GPU, the driver compiles the model's code the first time, which takes seconds. The
 //! worker then warms the model up on silences of several lengths before the first words.
 //!
-//! The speech is cut at its pauses. Each finished segment is transcribed once, while the user
-//! goes on, so only the last one is left when the recording stops. Silero checks each segment and
-//! skips the ones without speech, and the text drops filler words (um, uh). The investigation
-//! behind these choices is in docs/voice/investigation.md.
+//! The speech is cut at its pauses. Each finished segment is transcribed while the user goes on.
+//! Where that is fast enough, it is transcribed together with the last seconds before it. When the
+//! recording stops, only that audio is left. Silero checks each segment and skips the ones without
+//! speech, and the text drops filler words (um, uh). The investigation behind these choices is in
+//! docs/voice/investigation.md.
 
 mod catalog;
 mod fillers;
@@ -21,6 +22,7 @@ mod library;
 mod live_text;
 mod microphone;
 mod models;
+mod passage_limit;
 mod pauses;
 mod processor;
 mod resampler;

@@ -20,7 +20,7 @@ pub enum SpeechModel {
     #[default]
     UnifiedEn,
     /// Parakeet Ultra, by Moondream after NVIDIA's Parakeet TDT 0.6B v3: 25 European languages,
-    /// picked for each segment. CC-BY-4.0.
+    /// which it picks itself. CC-BY-4.0.
     Ultra,
     /// Whisper large-v3 turbo, by OpenAI: 99 languages, or English alone when asked. On the CPU
     /// its final text takes seconds, since it always computes 30 s windows. MIT.

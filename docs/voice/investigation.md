@@ -48,6 +48,7 @@ All the GGUF files come from the Handy team's conversions on Hugging Face, pinne
 - **Streaming**: Nemotron computes each new chunk once and keeps a cache of the past. It is cheap, but less accurate.
 - **Again at each step**: an offline model transcribes the whole utterance again every 0.5 or 1 s. It costs more as the utterance grows.
 - **Cut at pauses**: an offline model cuts the utterance at pauses of 400 ms and transcribes each finished segment once, while the user goes on. The live text comes from transcribing only the current segment again. At the release of the key, only the last segment is left.
+- **Cut at pauses, with the audio before**: the same, but each finished segment is transcribed together with the ones before it, up to a limit. The app does this (see "Speech with hesitations").
 - **Hybrid**: Nemotron makes the live text, and Ultra writes the final text segment by segment between pauses.
 
 Pauses come from the audio's level: a 20 ms frame quieter than a tenth of the loudest one so far. Silero then checks each finished segment and skips the ones without speech.
@@ -266,10 +267,45 @@ On four fast cores, and through Vulkan:
 - Words of the list where nobody said them: unified EN wrote "OpenSSL" for "store.rs" in one recording of 24, on both backends and both kinds of cores. Ultra wrote none in a final text, and "transcribe-cpp" in one live text, on Vulkan only.
 - Slow cores give the same WER.
 
+### Speech with hesitations
+
+The recordings above are prompts read aloud, with few pauses. A user who thinks while talking stops every few words. Cut at pauses of 400 ms, the audio then becomes segments of one to four words, and a model that hears such a segment alone guesses it: "First, Zen Show Me. Mise au diff." for "first, then show me the diff".
+
+Measured in December 2026 on the same set, with `--pauses`, which adds a pause of 0.5 to 1.2 s after every 2 to 4 words. `--join 4` makes 6 dictations of 36 to 72 s of it. The level control, the Silero check and `hints/hints-40.txt` are as above, on Vulkan. In each column but the first, a finished segment is transcribed together with the ones before it, up to that much audio (`--passage-ms`). This audio is called a passage below. Once the audio is longer, the text of the finished segments no longer changes. The numbers are the WER:
+
+| Model | Each segment alone | 5 s | 10 s | 15 s | 20 s | 25 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Whisper turbo | 33.7% | | 14.9% | 14.2% | 14.0% | 10.0% |
+| Parakeet unified EN | 30.7% | 21.4% | 13.0% | 11.2% | | 11.4% |
+| Parakeet Ultra | 32.3% | | 12.1% | 11.6% | | |
+
+- The remaining errors of the long dictations are often where the limit is reached, since the current segment then goes on alone.
+- Without added pauses, the same dictations change little: Whisper goes from 8.4% to 9.3% with 25 s, unified EN from 9.3% to 9.1% with 15 s, and Ultra from 9.5% to 9.3% with 15 s.
+- The hints are not the main cause: in a first test with other pauses, Whisper's WER was 35.8% without them and 39.9% with them.
+- Waiting for a longer pause helps less: in that same test, with a cut after 1 s, Whisper's WER was 18.8% in long dictations.
+- Parakeet unified EN sometimes skips most of a passage: it wrote nothing for 10 s whose text it had before, and two words for 12 s of the synthetic voice. Such a text must not replace the earlier one.
+- Whisper sometimes repeats a word without spaces until it reaches its longest text, 256 tokens: "7.7.7.7" once, and "diff.diff.diff" on the synthetic voice. The check on the number of words must count them between any punctuation, and compare the words that the new segment adds with that segment's audio alone. Against the whole passage, 70 repeats fit in 25 s and replace good text.
+
+The final text waits for one pass over the audio. If the key is released while a live text is being computed, it also waits for the rest of that pass, so the wait is usually at most two passes. If the app refuses the final text, it adds a pass over the last segment. The table gives the time of one pass. Each number is the fastest of 2 to 40 passes, because other programs were using the computer and slowed some of them:
+
+| Model | Where | 2 s | 5 s | 10 s | 15 s | 25 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Whisper turbo | Vulkan | 0.12 s | 0.13 s | 0.15 s | 0.17 s | 0.21 s |
+| Parakeet unified EN | Vulkan | 0.03 s | 0.04 s | 0.07 s | 0.09 s | 0.15 s |
+| Parakeet Ultra | Vulkan | 0.04 s | 0.08 s | 0.16 s | 0.21 s | 0.36 s |
+| Parakeet unified EN | 4 fast cores | 0.16 s | 0.32 s | 0.67 s | 1.03 s | 1.81 s |
+| Parakeet Ultra | 4 fast cores | 0.17 s | 0.39 s | 0.74 s | 1.05 s | 1.81 s |
+| Parakeet unified EN | 4 slow cores | 0.54 s | 1.53 s | 3.5 s | 3.1 s | 8.6 s |
+
+The slow cores ran 2 or 3 passes of each length only, so their times are rough.
+
+The app transcribes at most 25 s of audio together for Whisper, which stays within its window of 30 s, and at most 15 s for Parakeet on a GPU. On the CPU the limit is 10 s, if the last passes show that transcribing 10 s takes at most 1 s. Otherwise the app transcribes each segment alone.
+
 ## Findings
 
 - **The level matters.** Nemotron returned nothing on the quietest recording. The app must even out the microphone's level before the model.
 - **Cutting at pauses makes an accurate offline model usable live.** Its final text stays fast whatever the length of the utterance.
+- **A segment needs the words before it.** With hesitations, models that hear each segment alone get about a third of the words wrong. With the limits that the app takes, that falls to 10 to 13%. A CPU that takes more than 1 s to transcribe 10 s gets no such gain, because the app transcribes each segment alone there.
 - **Silero belongs on the finished segments.** Finding the pauses with Silero delayed the final text (0.44 s instead of 0.25 s on the fast CPU, 2.20 s instead of 1.44 s on the slow one). Checking each segment costs nothing measurable, and it stops a model with hints from writing them out on silence.
 - **Whisper needs a GPU.** On the CPU, its final text takes 7.8 s: it always computes 30 s windows.
 - **The GPU removes every limit.** The most accurate designs, with hints, give their final text in 0.1 to 0.2 s and leave the CPU almost idle.
@@ -310,6 +346,7 @@ candle has no Vulkan backend, so such a port would run on the CPU on most laptop
 
 - Build on transcribe.cpp, with `dynamic-backends` for releases, and with clang on Windows.
 - Even out the level, cut at pauses by level, and let Silero check each segment.
+- Transcribe the last seconds again with each new segment, where a pass over them takes at most 1 s.
 - Without a usable GPU: Ultra cut at pauses, with the live text's step set by the machine's speed, or Parakeet unified EN for English alone. The hybrid stays an option for very slow CPUs.
 - With a GPU: the same Parakeet model on the GPU, and Whisper turbo as the most accurate choice, cut at pauses with one decode per segment.
 - The agent's speech hints, a short list, go to every model that takes them. They gain Whisper 2.3 points and Parakeet 0.9 to 1.7, on the CPU too.

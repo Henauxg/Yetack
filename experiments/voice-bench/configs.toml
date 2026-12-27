@@ -386,3 +386,27 @@ engine = "engine_transcribe_cpp"
 model = "ultra-q8"
 vad_model = "silero-vad"
 args = ["--strategy", "segmented", "--step-ms", "500", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
+
+# These come close to what the app does. Each finished segment is transcribed together with the ones
+# before it, up to the app's limit for the model. The app also shortens long pauses, and refuses a
+# Whisper text that reached the model's limit. Run them with `--pauses`.
+[[config]]
+name = "vk-whisper-passage-h40"
+engine = "engine_transcribe_cpp"
+model = "whisper-turbo-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "1000", "--passage-ms", "25000", "--vad-mode", "check", "--backend", "vulkan", "--no-fallback", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "vk-unified-en-passage-h40"
+engine = "engine_transcribe_cpp"
+model = "unified-en-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--passage-ms", "15000", "--vad-mode", "check", "--backend", "vulkan", "--terms", "hints/hints-40.txt"]
+
+[[config]]
+name = "ggml-unified-en-passage-h40"
+engine = "engine_transcribe_cpp"
+model = "unified-en-q8"
+vad_model = "silero-vad"
+args = ["--strategy", "segmented", "--step-ms", "500", "--passage-ms", "10000", "--vad-mode", "check", "--terms", "hints/hints-40.txt"]

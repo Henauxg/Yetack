@@ -173,7 +173,7 @@ pub enum DictationModel {
     /// English alone, so it never switches to another language.
     #[default]
     ParakeetUnifiedEn,
-    /// Picks the language of each segment among 25.
+    /// Picks the language itself among 25.
     ParakeetUltra,
     /// 99 languages, or English alone. It runs only on a GPU.
     WhisperTurbo,
@@ -208,7 +208,7 @@ impl<'de> Deserialize<'de> for DictationModel {
 pub enum WhisperLanguage {
     #[default]
     English,
-    /// Whisper picks the language of each segment.
+    /// Whisper picks one language for each run.
     Detect,
 }
 

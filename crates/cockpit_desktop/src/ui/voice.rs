@@ -476,7 +476,7 @@ pub fn model_size(model: DictationModel) -> u64 {
 }
 
 /// Above the message while a dictation runs into it: the level and time, then the text, the
-/// words since the last pause lighter. A dictation into a comment shows in the comment's box.
+/// words that may still change lighter. A dictation into a comment shows in the comment's box.
 #[component]
 pub fn VoiceStrip(agent: AgentId) -> Element {
     let cockpit: Cockpit = use_context();
@@ -724,7 +724,7 @@ fn Preparing(done: usize, of: usize) -> Element {
     }
 }
 
-/// The words so far, the words since the last pause lighter, or "Listening…" before the first.
+/// The words so far, those that may still change lighter, or "Listening…" before the first.
 /// Once the recording stops, every word is final.
 #[component]
 fn LiveText(live: LiveWords, finishing: bool) -> Element {

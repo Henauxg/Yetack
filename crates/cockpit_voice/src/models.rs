@@ -9,6 +9,7 @@ use transcribe_cpp::{
 use crate::catalog::{SILERO, SpeechModel};
 use crate::gpu_marker::GpuMarker;
 use crate::library::{self, Modules};
+use crate::passage_limit::PassageLimit;
 use crate::processor::{self, NoGpu, Processor, Runs};
 use crate::samples;
 use crate::utterance::{SpeechCheck, Transcribe};
@@ -45,6 +46,7 @@ pub(crate) struct Speech {
     vocabulary: bool,
     /// What each run asks.
     run: RunOptions,
+    passage_limit: PassageLimit,
 }
 
 /// Silero, which tells speech from other sounds. It always runs on the CPU, where it is small
@@ -73,6 +75,10 @@ const LADDER_MS: [u32; 6] = [1000, 2000, 2500, 4000, 8000, 16_000];
 /// The memory a GPU must have free to take the speech model: the Parakeet models use 0.7 GB of it,
 /// and Whisper turbo 1.02 GB.
 pub const GPU_MEMORY: u64 = 1_500_000_000;
+
+/// transcribe.cpp stops a Whisper run after 256 tokens, without an error, so a text this long may
+/// lack its end. The margin is there because tokenizing a text again can give fewer tokens.
+const WHISPER_NEAR_LIMIT_TOKENS: usize = 240;
 
 impl Models {
     /// Loads the models, with `marker` in place while the GPU may run.
@@ -340,6 +346,7 @@ impl Speech {
         options: &ModelOptions,
         session: &SessionOptions,
         model: SpeechModel,
+        passage_limit: PassageLimit,
     ) -> Result<Self, VoiceError> {
         let loaded = Model::load_with(file, options)?;
         let vocabulary = loaded.supports(Feature::Vocabulary);
@@ -348,6 +355,7 @@ impl Speech {
             model,
             vocabulary,
             run: run_options(model, vocabulary, &[], Language::default()),
+            passage_limit,
         })
     }
 
@@ -356,7 +364,7 @@ impl Speech {
         session: &SessionOptions,
         model: SpeechModel,
     ) -> Result<Self, VoiceError> {
-        Self::load(file, &cpu(), session, model)
+        Self::load(file, &cpu(), session, model, PassageLimit::on_cpu())
     }
 
     /// Loads the model on `gpu`, runs the probe, and returns the model with the probe's time.
@@ -371,7 +379,7 @@ impl Speech {
             device: Some(gpu),
             ..Default::default()
         };
-        let mut speech = Self::load(file, &options, session, model)?;
+        let mut speech = Self::load(file, &options, session, model, PassageLimit::on_gpu(model))?;
         let started = Instant::now();
         speech.transcribe(&vec![0.0; samples(PROBE_MS)])?;
         Ok((speech, started.elapsed()))
@@ -416,7 +424,23 @@ fn run_options(
 
 impl Transcribe for Speech {
     fn transcribe(&mut self, pcm: &[f32]) -> Result<String, VoiceError> {
-        Ok(self.session.run(pcm, &self.run)?.text)
+        let started = Instant::now();
+        let text = self.session.run(pcm, &self.run)?.text;
+        self.passage_limit.timed(pcm.len(), started.elapsed());
+        Ok(text)
+    }
+
+    fn longest_passage(&self) -> usize {
+        self.passage_limit.limit()
+    }
+
+    fn cut_short(&self, text: &str) -> bool {
+        self.model == SpeechModel::WhisperTurbo
+            && self
+                .session
+                .model()
+                .tokenize(text)
+                .is_ok_and(|tokens| tokens.len() >= WHISPER_NEAR_LIMIT_TOKENS)
     }
 }
 
@@ -533,10 +557,7 @@ mod tests {
         );
 
         assert_eq!(parakeet.vocabulary, hints);
-        assert_eq!(
-            parakeet.language, None,
-            "Ultra picks each segment's language"
-        );
+        assert_eq!(parakeet.language, None, "Ultra picks the language itself");
         assert!(parakeet.family.is_none());
         assert!(without.vocabulary.is_empty());
     }
