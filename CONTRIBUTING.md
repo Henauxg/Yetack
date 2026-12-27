@@ -9,7 +9,7 @@ Read [AGENTS.md](AGENTS.md) first: it says how to develop, and lists the coding 
 3. Open a pull request against `main`. CI builds and tests it on Linux and Windows.
 4. Write its title as a commit subject: plain English, in the imperative, saying what the change does. Its description lists the main points. The maintainer squash-merges it, so the title and the description become the commit on `main`.
 
-For a new screen or a large change to the interface, open an issue with the mockup first, and build once the maintainer has picked one.
+For a new screen or a change to the interface's design, open an issue with a mockup first, and build once the maintainer has agreed to it. A small fix that keeps the design, such as a corrected label or spacing, does not need a mockup.
 
 ## License of contributions
 

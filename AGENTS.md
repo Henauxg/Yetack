@@ -10,11 +10,10 @@ Read [README.md](README.md) for what it does and [docs/architecture.md](docs/arc
 
 The steps are those of the `implementation` skill, with these of the project's own:
 
-- For a new screen or a large change to the interface, make an HTML mockup before the code: one self-contained file that reuses the app's style sheet, with screenshots.
+- [ui_guidelines.md](docs/standards/ui_guidelines.md) says when to propose mockups. Each one is a self-contained HTML file that reuses the app's style sheet, with screenshots.
   `just mockup-stylesheet` prints the desktop's and `just mockup-stylesheet mobile` the phone's, each followed by `contrib/mockup.css`: without that file, the scroll wheel does nothing in a mockup.
-  Commit it on the branch in `docs/mockups/<topic>/`, with whatever generates it, and push the branch then and after each round, so that a lost computer loses no mockup.
+  Commit the mockups on the branch in `docs/mockups/<topic>/`, with whatever generates them, and push the branch then and after each round, so that a lost computer loses no mockup.
   A mockup's names, paths and text are made up, as in test fixtures: a pushed branch is public.
-  Send it to the user, and build only once they have picked one.
   Delete `docs/mockups/<topic>/` in the branch's last commit before the merge, so that `main` never holds it.
 - Run `just fmt` and `just check-fast` in the dev shell before a commit.
   `just check-fast` leaves out the docs' build, and dictation, whose C++ build takes minutes: run `just check` instead for a change to dictation.
