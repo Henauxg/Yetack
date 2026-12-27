@@ -1327,15 +1327,15 @@ pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     Ok(windows_path::shown_path(&path.canonicalize()?))
 }
 
-/// Whether `path` is `folder` or inside it.
+/// Whether `path` is `folder` or inside it. It does not resolve a `..`, so check for one first.
 #[cfg(unix)]
-fn is_inside(path: &Path, folder: &Path) -> bool {
+pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
     path.starts_with(folder)
 }
 
 /// Whether `path` is `folder` or inside it, whatever the case of their names.
 #[cfg(windows)]
-fn is_inside(path: &Path, folder: &Path) -> bool {
+pub(crate) fn is_inside(path: &Path, folder: &Path) -> bool {
     match (path.to_str(), folder.to_str()) {
         (Some(path), Some(folder)) => windows_path::is_inside(path, folder),
         _ => false,

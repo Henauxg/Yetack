@@ -3,7 +3,7 @@
 //! whose echo must not show, the cost Claude Code counts, and the context a line announces.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use claude_protocol::{
@@ -28,13 +28,13 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::harness::claude::{answers, details, notices, tools, words};
 use crate::harness::{Answered, Line, PlanUsageReport, ProcessSession, SubagentCall};
-use crate::sessions;
 use crate::transcript::details::{command_changes, commands_from_names, mark_skills};
 use crate::transcript::tools::{ChangedLines, changed_lines, without_large_texts};
 use crate::transcript::{
     ANSWER_KIND_MISMATCH, AgentView, AnswerError, Asked, CLEARED_NOTICE, COMPACTED_NOTICE,
     FollowUp, SUMMARY_TITLE, SubagentStart, TaskCounts, TurnEnding, user_message,
 };
+use crate::{read_file, sessions};
 
 /// `system` subtypes the reader reads that `claude_protocol` leaves untyped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, IntoStaticStr, VariantArray)]
@@ -1115,7 +1115,7 @@ impl Reader {
                     request
                         .blocked_path
                         .as_ref()
-                        .map(|path| format!("{} is outside the allowed folders", path.display()))
+                        .and_then(|path| outside_reason(path, &view.summary().folder))
                 }),
                 answer: AnswerState::Waiting,
                 tool_call: tool_item,
@@ -1424,6 +1424,17 @@ fn unchecked_calls(error: &str) -> Option<&str> {
         .map(str::trim_end)
 }
 
+/// Why an approval for `path` is needed, or `None` for a path in the agent's `folder`. Claude Code
+/// also names the files that a command writes in that folder. A path with a `..` could lead out of
+/// the folder, so it counts as outside.
+fn outside_reason(path: &Path, folder: &Path) -> Option<String> {
+    let goes_up = path
+        .components()
+        .any(|component| component == Component::ParentDir);
+    let outside = goes_up || !read_file::is_inside(path, folder);
+    outside.then(|| format!("{} is outside the allowed folders", path.display()))
+}
+
 fn add(time: Timestamp, duration: Duration) -> Timestamp {
     let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
     Timestamp::from_unix_millis(time.unix_millis().saturating_add(millis))
@@ -1552,10 +1563,14 @@ mod tests {
     const FOLDER: &str = "/srv/work/shop";
 
     fn view() -> TestAgent {
+        view_in(FOLDER)
+    }
+
+    fn view_in(folder: &str) -> TestAgent {
         let summary = AgentSummary {
             id: AgentId::new(4),
             title: "Shop".to_owned(),
-            folder: PathBuf::from(FOLDER),
+            folder: PathBuf::from(folder),
             status: AgentStatus::Idle,
             activity: None,
             pending_count: 0,
@@ -2279,6 +2294,68 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// The agent's folder in the tests of an approval's reason. On Windows it needs a drive,
+    /// because `is_inside` accepts only absolute paths.
+    const LOCAL_FOLDER: &str = if cfg!(windows) {
+        r"C:\Work\École"
+    } else {
+        "/srv/work/shop"
+    };
+
+    /// The reason on the card of a command that writes `blocked_path`, with Claude Code's own
+    /// reason if it gives one. The agent works in [`LOCAL_FOLDER`].
+    fn reason_for(blocked_path: &str, decision_reason: Option<&str>) -> Option<String> {
+        let mut view = view_in(LOCAL_FOLDER);
+        let mut asks = can_use_tool("req-1", "t1", "Bash", json!({"command": "make"}));
+        asks["request"]["blocked_path"] = json!(blocked_path);
+        asks["request"]["decision_reason"] = json!(decision_reason);
+        apply(&mut view, asks);
+        let [item] = view.items() else {
+            panic!("expected one item, got {:?}", view.items());
+        };
+        let ItemBody::Approval(approval) = &item.body else {
+            panic!("expected an approval, got {:?}", item.body);
+        };
+        approval.reason.clone()
+    }
+
+    #[test]
+    fn an_approval_of_a_path_outside_the_agents_folder_says_so() {
+        let paths = [
+            "/etc/hosts".to_owned(),
+            format!("{LOCAL_FOLDER}-old/color.txt"),
+            format!("{LOCAL_FOLDER}/../other/color.txt"),
+        ];
+
+        for path in paths {
+            assert_eq!(
+                reason_for(&path, None),
+                Some(format!("{path} is outside the allowed folders"))
+            );
+        }
+    }
+
+    /// Claude Code names the path of each file a command writes, also in the agent's folder.
+    #[test]
+    fn an_approval_of_a_path_in_the_agents_folder_gives_no_reason() {
+        assert_eq!(reason_for(&format!("{LOCAL_FOLDER}/color.txt"), None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_approval_of_a_path_in_the_agents_folder_ignores_its_case_and_slashes() {
+        assert_eq!(reason_for("c:/work/école/color.txt", None), None);
+    }
+
+    #[test]
+    fn an_approval_keeps_the_reason_claude_code_gives() {
+        let own = "The path goes through a symlink";
+
+        let reason = reason_for(&format!("{LOCAL_FOLDER}/color.txt"), Some(own));
+
+        assert_eq!(reason.as_deref(), Some(own));
     }
 
     #[test]

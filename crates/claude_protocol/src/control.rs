@@ -40,7 +40,7 @@ pub struct CanUseTool {
     pub description: Option<String>,
     /// Why Claude Code asks, such as the reason a hook gave.
     pub decision_reason: Option<String>,
-    /// The path outside the allowed folders that made Claude Code ask.
+    /// The path that made Claude Code ask, inside or outside the allowed folders.
     pub blocked_path: Option<PathBuf>,
     /// Updates that would let such calls run without asking.
     #[serde(default, deserialize_with = "wire::null_as_default")]
