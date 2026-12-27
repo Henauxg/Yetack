@@ -1,0 +1,2 @@
+# Advice of dev-standards that this project does not follow, and the reasons.
+workspace-hack = "It would avoid few library builds, because `sccache` already reuses most compiled libraries, and the generated crate has to be kept up to date."
