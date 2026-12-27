@@ -2,7 +2,7 @@
 
 Build Yetack yourself when no release file fits your computer: Windows while a release has no Windows zip, macOS, a Linux on ARM, or a Linux older than glibc 2.39, such as Ubuntu 22.04 or Debian 12. Any other Linux x86_64 can take the release's tarball instead: see "Any other Linux" in [install.md](./install.md).
 
-You need a copy of the repository and Rust. Install Rust with [rustup](https://rustup.rs), then:
+You need a copy of the repository and Rust 1.94 or later. Install Rust with [rustup](https://rustup.rs), then:
 
 ```sh
 git clone https://github.com/Henauxg/yetack.git

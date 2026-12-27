@@ -58,20 +58,20 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER := "rust-lld"
 
 # Builds the static Linux daemons for x86_64 and aarch64 beside the app's debug and release builds.
 [unix]
-linux-daemon:
+linux-daemon: says-without-sccache
     cargo build --release --locked --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl -p yetack --bin yetack
     for cpu in x86_64 aarch64; do for profile in debug release; do mkdir -p "target/$profile" && cp "target/$cpu-unknown-linux-musl/release/yetack" "target/$profile/yetack-$cpu-linux" || exit 1; done; done
 
 # Builds the static Linux daemons for x86_64 and aarch64 beside the app's debug and release builds.
 [windows]
-linux-daemon:
+linux-daemon: says-without-sccache
     cargo build --release --locked --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl -p yetack --bin yetack
     foreach ($cpu in 'x86_64', 'aarch64') { foreach ($profile in 'debug', 'release') { New-Item -ErrorAction Stop -ItemType Directory -Force "target/$profile" | Out-Null; Copy-Item -ErrorAction Stop "target/$cpu-unknown-linux-musl/release/yetack" "target/$profile/yetack-$cpu-linux" } }
 
 # As in the Windows zip. On Linux the app finds its libraries by the path built into it.
 # Copies the speech library's DLLs into target/<profile>/speech, where the app looks for them.
 [windows]
-speech-dlls profile="release" features="":
+speech-dlls profile="release" features="": says-without-sccache
     powershell.exe -NoLogo -ExecutionPolicy Bypass -File contrib/transcribe/speech-dlls.ps1 {{profile}} {{features}}
 
 # As in the Windows zip. On Linux the app finds its libraries by the path built into it.
@@ -89,7 +89,7 @@ build: speech-dlls
 
 # Builds the daemon program and the app in release mode.
 [unix]
-build:
+build: says-without-sccache
     cargo build --release -p yetack -p cockpit_desktop
 
 # Runs what CI runs on this system, and checks the format, the docs' build, the Python and shell scripts and the files the docs name.
@@ -295,21 +295,21 @@ release:
 
 # Retakes the README's pictures, docs/images/<scene>.png, from the scenes of the demo's showcase.
 [unix]
-readme-screenshot:
+readme-screenshot: says-without-sccache
     cargo build -q --release -p cockpit_desktop
     sh contrib/readme-screenshot.sh
 
 # The `app` feature is off in every other build: see "Crates" in docs/architecture.md.
 
 # Runs the mobile app in a window of a phone's size: `just mobile --demo` shows made-up agents.
-mobile *args:
+mobile *args: says-without-sccache
     cargo run -p cockpit_mobile --features app -- {{args}}
 
 # Needs the Android SDK and NDK, a JDK and dx: see the script.
 
 # Builds the mobile app's debug APK, target/android/yetack-mobile-debug.apk.
 [unix]
-mobile-apk *abis:
+mobile-apk *abis: says-without-sccache
     contrib/android/build-apk.sh {{abis}}
 
 # Needs gh, java and the Android SDK's build tools: see the script. The branch must be pushed.
@@ -323,6 +323,6 @@ mobile-apk-github *abis:
 
 # Takes a picture of each scene of the mobile app's demo, target/mobile-screenshots/<scene>.png.
 [unix]
-mobile-screenshots *scenes:
+mobile-screenshots *scenes: says-without-sccache
     cargo build -q -p cockpit_mobile --features app
     contrib/mobile-screenshots.sh {{scenes}}
