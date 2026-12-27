@@ -21,6 +21,10 @@ ask, check in this order:
 In the question, give the need, your choice, the best alternative, and what
 writing it ourselves would take.
 
+A crate that only [`workspace_hack`](build_speed.md#unify-the-features-in-a-workspace)
+lists does not count as a direct dependency of the workspace. `cargo-hakari` generates
+that list, and many of its crates are only used by other libraries.
+
 For every new crate, listed or not, enable only the features you use.
 
 ## Crates allowed without asking

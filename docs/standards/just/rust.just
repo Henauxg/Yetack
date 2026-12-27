@@ -17,6 +17,15 @@ clippy_lints := prepend("-D clippy::", read(source_directory() / "../rust/lints.
 
 python := if os() == "windows" { "python" } else { "python3" }
 
+hack_script := "docs/standards/rust/workspace_hack.py"
+
+# Cargo takes the compiled libraries from sccache where it is installed. An empty RUSTC_WRAPPER turns it off.
+export RUSTC_WRAPPER := env("RUSTC_WRAPPER", if os() == "windows" { `(Get-Command sccache -ErrorAction Ignore).Name` } else { `command -v sccache || true` })
+# Without this, Cargo compiles most libraries that use macros again in each worktree.
+export SCCACHE_CACHE_PROC_MACROS := env("SCCACHE_CACHE_PROC_MACROS", "1")
+# If its server ends during a build, sccache compiles without it instead of failing.
+export SCCACHE_IGNORE_SERVER_IO_ERROR := env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")
+
 # Runs every check.
 check: check-rust
 
@@ -39,19 +48,32 @@ fmt-check:
 needs-rust-1-100:
     @{{ if `cargo --version` =~ '^cargo 1\.\d\d?\.' { error("clippy needs Rust 1.100 to find unused dependencies: run `rustup update stable`, or raise the version that the project pins") } else { "" } }}
 
+# Prints a line if the recipes do not use sccache. `just` runs this once per command.
+[private]
+says-without-sccache:
+    @{{ if RUSTC_WRAPPER == "" { "echo 'sccache is not installed, or RUSTC_WRAPPER turns it off, so the first build of a new worktree is slower. See docs/standards/rust/build_speed.md.'" } else { "" } }}
+
 # `-D warnings` leaves Cargo's own warnings alone, such as the one for an unused dependency.
 # `build.warnings` makes them errors too.
 
 # Runs clippy with the standard's lints and finds unused dependencies, where a warning is an error.
-clippy: needs-rust-1-100
+clippy: needs-rust-1-100 says-without-sccache check-workspace-hack
     cargo clippy -q {{ cargo_scope }} --all-targets --locked --config "build.warnings='deny'" -- -D warnings {{ clippy_lints }}
 
+# Checks that the crate workspace_hack is up to date, in a project that has it.
+check-workspace-hack:
+    {{ if path_exists(justfile_directory() / ".config/hakari.toml") == "true" { python + " " + hack_script + " --check" } else { "" } }}
+
+# Sets up the crate workspace_hack, or updates it after a change to the dependencies.
+update-workspace-hack:
+    {{ python }} {{ hack_script }}
+
 # Builds the docs, where a warning, such as a broken link, is an error.
-docs:
+docs: says-without-sccache
     cargo doc -q {{ cargo_scope }} --no-deps --locked --config "build.rustdocflags=['-Dwarnings']"
 
 # Runs the tests.
-test:
+test: says-without-sccache
     cargo test -q {{ cargo_scope }} --locked
 
 # `merge_loop.py` runs these two when the default branch moved after every check passed.
@@ -60,7 +82,7 @@ test:
 check-merge: fmt-check clippy
 
 # Runs one crate's tests.
-test-crate crate:
+test-crate crate: says-without-sccache
     cargo test -q -p {{ crate }} --all-features --locked
 
 # Copies the coding standards and the skills of dev-standards, staged: its main branch, or a tag, a branch or a full commit hash.

@@ -21,6 +21,7 @@ Define `default` in the project's own `justfile`, because `just` without argumen
 | Recipe | What it does | Requirements |
 | --- | --- | --- |
 | `fmt-check` | Checks the formatting | nightly rustfmt: `rustup toolchain install nightly --profile minimal --component rustfmt` |
+| `check-workspace-hack` | Checks that the crate [`workspace_hack`](../rust/build_speed.md#unify-the-features-in-a-workspace) is up to date, if the project has it. `clippy` runs it first. | `cargo-hakari`, if the project has the crate |
 | `clippy` | Runs Clippy with the [standard's lints](../rust/lints.txt) and reports unused dependencies. Warnings are errors. | Rust 1.100 or later (fails with an older version) |
 | `docs` | Builds the docs. Warnings are errors. | |
 | `test` | Runs the tests | |
@@ -34,7 +35,7 @@ Two more recipes are used by `merge_loop.py`, the script that the `implementatio
 
 CI runs the remaining tests after the push. If this is not enough for a project, replace these two recipes with ones that check more.
 
-`just fmt` formats the code, and `just update-standard` updates the project's copy of this repository.
+`just update-workspace-hack` sets up the crate `workspace_hack`, or updates it after a change to the dependencies. `just fmt` formats the code, and `just update-standard` updates the project's copy of this repository.
 
 ## Python code
 
@@ -99,7 +100,7 @@ A recipe or variable in the project's `justfile` replaces the shared one with th
   cargo_scope := "--workspace"
   ```
 
-- **Define a custom `clippy` recipe:** add `{{ clippy_lints }}` after `-- -D warnings`. The recipe then also gets the lints that the standard adds later.
+- **Define a custom `clippy` recipe:** add `{{ clippy_lints }}` after `-- -D warnings`. The recipe then also gets the lints that the standard adds later. If the project has the crate `workspace_hack`, also add `check-workspace-hack` to the dependencies of the recipe.
 - **Add or disable a lint:** add the project's own lints to `[workspace.lints.clippy]` in `Cargo.toml`. This table cannot disable one of the standard's lints in `just clippy`. To do that, write `#![allow(...)]` with a reason at the top of the crate. You can still list the standard's lints in the table: editors use it, and so does any `cargo clippy` command without `{{ clippy_lints }}`, for example in CI.
 - **Format without rustup:** if cargo already uses nightly rustfmt, for example in a Nix shell, set `cargo_fmt := "cargo fmt"`.
 - **Keep a dependency that Cargo reports as unused**, for example one that only enables a feature of another crate. Reference it in the code and give the reason:

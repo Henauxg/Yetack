@@ -10,6 +10,10 @@ copy is staged, for the user to commit. `docs/standards/dev-standards.json` keep
 so that the next update finds what the project changed since, and removes what dev-standards
 dropped.
 
+It also prints suggestions for a few things that the project's setup lacks.
+`docs/dev-standards-declined.toml` lists the suggestions that the user declined, one per line, as a
+name and a reason. The script does not print those. A line without a reason has no effect.
+
 It needs git, Python 3.11 or later, and no package. SPDX-License-Identifier: MIT
 """
 
@@ -20,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +32,7 @@ from typing import NewType
 
 SOURCE = "https://github.com/Henauxg/dev-standards"
 MANIFEST = "docs/standards/dev-standards.json"
+DECLINED = "docs/dev-standards-declined.toml"
 FOLDERS: Mapping[str, str] = {"standards": "docs/standards", "skills": ".claude/skills"}
 LINKS = ".agents/skills"
 LINK_MODE = "120000"
@@ -37,6 +43,10 @@ RULES = "docs/standards/develop.md"
 PYTHON_RECIPES = "docs/standards/just/python.just"
 RUST_RECIPES = "docs/standards/just/rust.just"
 CLIPPY_LINTS = "docs/standards/rust/lints.txt"
+CARGO_SETTINGS = "docs/standards/rust/cargo_config.toml"
+HACK_SCRIPT = "docs/standards/rust/workspace_hack.py"
+HACK_SETTINGS = ".config/hakari.toml"
+HACK_CHECK = "check-workspace-hack"
 SECONDS = 60
 FETCH_SECONDS = 600
 CHECK_SECONDS = 10
@@ -258,6 +268,34 @@ def check(source: str) -> str:
     )
 
 
+def reminders(copied: Files) -> list[str]:
+    """What the project's setup lacks and the project did not decline, and how to decline it."""
+    found = {
+        "shared-rules": rules_reminder(),
+        "python-recipes": python_reminder(copied),
+        **clippy_reminders(copied),
+        "cargo-settings": cargo_reminder(copied),
+        "workspace-hack": hack_reminder(copied),
+    }
+    reasons: Mapping[str, object] = {}
+    problem = ""
+    try:
+        reasons = tomllib.loads(Path(DECLINED).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        pass
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        problem = f"{DECLINED} cannot be read: {error}"
+    declined = {
+        name for name, reason in reasons.items() if isinstance(reason, str) and reason.strip()
+    }
+    said = {name: text for name, text in found.items() if text and name not in declined}
+    if not said:
+        return [problem]
+    lines = [f'  {name} = "<reason>"' for name in said]
+    how = f"If the user declines a suggestion, add its line to {DECLINED}, with the reason:"
+    return [problem, *said.values(), how, *lines]
+
+
 def python_reminder(copied: Files) -> str:
     """What to add for the project's own Python code to be checked, when its recipes are not."""
     if not Path(PYTHON_RECIPES).exists():
@@ -273,25 +311,113 @@ def python_reminder(copied: Files) -> str:
     )
 
 
-def clippy_reminder(copied: Files) -> str:
-    """What to add for the project's own Clippy commands to have the standard's lints."""
+def clippy_reminders(copied: Files) -> Mapping[str, str]:
+    """What to add for the project's own Clippy commands to have the standard's lints, by the name
+    of the suggestion. Each recipe has its own suggestion, so that the project can decline it alone.
+    """
     recipes = own_recipes(copied)
     if not Path(CLIPPY_LINTS).exists():
-        return ""
+        return dict[str, str]()
     # A variable may hold the lints, with what else its commands share.
     named = re.findall(r"^([\w-]+)\s*:=.*\bclippy_lints\b", recipes, re.MULTILINE)
     has_lints = re.compile(rf"{{{{.*\b({'|'.join(['clippy_lints', *named])})\b")
-    lines = [line.strip() for line in recipes.splitlines() if "cargo clippy" in line]
-    lacking = [line for line in lines if not line.startswith("#") and not has_lints.search(line)]
-    if not lacking:
-        return ""
+    lacking: dict[str, list[str]] = {}
+    recipe = ""
+    for line in recipes.splitlines():
+        # A recipe starts with its name, and its commands are indented.
+        if start := re.match(r"@?([\w-]+)", line):
+            recipe = start[1]
+        command = line.strip()
+        runs_clippy = "cargo clippy" in command and not command.startswith("#")
+        if runs_clippy and not has_lints.search(command):
+            lacking.setdefault(recipe, []).append(f"  {command}")
     imported = re.search(r"^import\b.*rust\.just", recipes, re.MULTILINE) is not None
     first = "" if imported else f" Import {RUST_RECIPES} first, which defines them."
+    return {
+        f"clippy-lints-{recipe}": f"`{recipe}` runs Clippy without the standard's "
+        f"lints. Add `{{{{ clippy_lints }}}}` after the `-- -D warnings` of each command "
+        f"below.{first}\n" + "\n".join(commands)
+        for recipe, commands in lacking.items()
+    }
+
+
+def cargo_reminder(copied: Files) -> str:
+    """What to add for Cargo to read the shared settings, in a project with Rust code."""
+    settings = Path(".cargo/config.toml")
+    if not Path(CARGO_SETTINGS).exists() or not own_crates(copied) or includes(settings):
+        return ""
     return (
-        "These commands of the project's recipes run without the standard's lints. Add "
-        f"`{{{{ clippy_lints }}}}` after the `-- -D warnings` of each.{first}\n"
-        + "\n".join(f"  {line}" for line in lacking)
+        "Cargo does not read the shared settings yet. Add this line at the top of "
+        f"{settings.as_posix()}, and remove the settings that the shared file has too:\n"
+        f'include = ["../{CARGO_SETTINGS}"]'
     )
+
+
+def includes(settings: Path) -> bool:
+    """Whether these settings of Cargo include the shared ones."""
+    if not settings.exists():
+        return False
+    text = settings.read_text(encoding="utf-8-sig", errors="replace")
+    try:
+        files = tomllib.loads(text).get("include")
+    except tomllib.TOMLDecodeError:
+        # Cargo reads a newer version of TOML than Python. That version allows an inline table on
+        # several lines.
+        line = rf"^include\b.*{re.escape(CARGO_SETTINGS)}"
+        return re.search(line, text, re.MULTILINE) is not None
+    return isinstance(files, list) and any(CARGO_SETTINGS in str(file) for file in files)
+
+
+def hack_reminder(copied: Files) -> str:
+    """What a workspace of several crates lacks to compile each library once."""
+    if not Path(HACK_SCRIPT).exists():
+        return ""
+    if not Path(HACK_SETTINGS).exists():
+        if "workspace" not in toml(Path("Cargo.toml")) or len(own_crates(copied)) <= 1:
+            return ""
+        return (
+            "Cargo can compile a library again for each crate of this workspace. Run "
+            "`just update-workspace-hack` to avoid it, as docs/standards/rust/build_speed.md says."
+        )
+    recipes = own_recipes(copied)
+    if re.search(r"^@?clippy(?![\w-])(?!\s*:=).*:", recipes, re.MULTILINE) is None:
+        return ""
+    if HACK_CHECK in recipes:
+        return ""
+    return (
+        "The project's own recipe `clippy` replaces the one that checks the crate workspace_hack. "
+        f"Add `{HACK_CHECK}` to its dependencies."
+    )
+
+
+def own_crates(copied: Files) -> list[str]:
+    """The manifests of the project's own crates, without those that the workspace excludes."""
+    names = git("ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml").split("\0")
+    match toml(Path("Cargo.toml")).get("workspace"):
+        case {"exclude": list(folders)}:
+            excluded = [Path(str(folder)) for folder in folders]
+        case _:
+            excluded = []
+    crates = []
+    for name in names:
+        path = Path(name)
+        if not name or name in copied or any(path.is_relative_to(one) for one in excluded):
+            continue
+        about = toml(path)
+        # A crate with a workspace of its own, such as a fuzz crate, is not in the main one.
+        if "package" in about and ("workspace" not in about or name == "Cargo.toml"):
+            crates.append(name)
+    return crates
+
+
+def toml(path: Path) -> Mapping[str, object]:
+    """What a TOML file holds, or nothing when it is missing or cannot be read. A reminder is not
+    worth stopping the update.
+    """
+    try:
+        return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return {}
 
 
 def own_recipes(copied: Files) -> str:
@@ -323,6 +449,12 @@ def rules_reminder() -> str:
     )
 
 
+def say(lines: Iterable[str]) -> None:
+    for line in lines:
+        if line:
+            print(line)
+
+
 def main() -> int:
     # A Windows console's own encoding may lack what a justfile holds.
     if isinstance(sys.stdout, io.TextIOWrapper):
@@ -337,19 +469,17 @@ def main() -> int:
     args = parser.parse_args()
     try:
         os.chdir(git("rev-parse", "--show-toplevel").strip())
-        if args.check:
-            said = [check(args.source)]
-        else:
-            said = [update(args.source, args.ref, force=args.force), rules_reminder()]
+        if not args.check:
+            say([update(args.source, args.ref, force=args.force)])
         # An older copy of this script, which does not say it, may have made the last update.
         manifest = read_manifest()
-        copied = manifest.files if manifest is not None else {}
-        said += [python_reminder(copied), clippy_reminder(copied)]
+        say(reminders(manifest.files if manifest is not None else {}))
+        if args.check:
+            # Last, because only this needs the network.
+            say([check(args.source)])
     except UpdateError as error:
         print(f"dev-standards: {error}", file=sys.stderr)
         return 1
-    if lines := [one for one in said if one]:
-        print("\n".join(lines))
     return 0
 
 

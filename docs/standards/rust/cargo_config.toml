@@ -1,0 +1,14 @@
+# The settings of Cargo that every Rust project shares. build_speed.md says how to use them.
+
+[env]
+# The folder of clippy.toml, from the parent of this folder.
+# Forced, so that a CLIPPY_CONF_DIR set for another project does not replace it.
+CLIPPY_CONF_DIR = { value = "rust", relative = true, force = true }
+
+# Rust's own linker is faster than the one of Visual Studio.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+# Enough for the lines of a backtrace. A debugger does not show the variables.
+[profile.dev]
+debug = "line-tables-only"

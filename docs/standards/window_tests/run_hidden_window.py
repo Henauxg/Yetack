@@ -197,6 +197,10 @@ if sys.platform == "win32":
         desktop = f"run-hidden-window-{os.getpid()}"
         check(user32.CreateDesktopW(desktop, None, None, 0, GENERIC_ALL, None))
         end_programs_with_this_one(kernel32)
+        if "RUSTC_WRAPPER" not in os.environ:
+            # Cargo would start the sccache server, and Windows would end it with the command. Other
+            # sessions use that server. Python cannot set an empty value on Windows.
+            check(kernel32.SetEnvironmentVariableW("RUSTC_WRAPPER", ""))
         starters = programs_to_end_with(kernel32)
         process = start(kernel32, command, desktop)
         ends = (wintypes.HANDLE * (1 + len(starters)))(process, *starters)

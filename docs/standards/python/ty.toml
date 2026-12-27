@@ -9,6 +9,7 @@ exclude = [
     ".claude/skills/implementation-status",
     ".claude/skills/review",
     ".claude/skills/review-architecture",
+    ".claude/skills/review-dev-setup",
     ".claude/skills/review-documentation",
     ".claude/skills/review-standard",
     ".claude/skills/shared",

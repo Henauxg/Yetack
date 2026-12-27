@@ -1,14 +1,22 @@
 """What the skills' scripts share: how they run git and other programs, and how they stop."""
 
+import errno
 import io
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NewType
+from typing import BinaryIO, NewType
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 SECONDS = 60
+# Windows lets nobody read what is locked, so the lock is far after what the file holds.
+LOCKED_BYTE = 1 << 30
 
 # A commit's whole hash.
 Commit = NewType("Commit", str)
@@ -73,6 +81,24 @@ def print_utf8(*, line_buffering: bool = False) -> None:
     """A Windows console's own encoding may lack what a script prints."""
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding="utf-8", line_buffering=line_buffering)
+
+
+def lock(file: BinaryIO, without: str) -> bool:
+    """Locks the file. Returns false if another process has it locked. If the drive has no locks,
+    like some network drives, it prints `without` as a warning and returns true.
+
+    The system frees the lock when the file is closed, also when the process is killed."""
+    try:
+        if os.name == "nt":
+            file.seek(LOCKED_BYTE)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno in (errno.EACCES, errno.EAGAIN):
+            return False
+        print(f"{without}: {file.name} cannot be locked: {error}", file=sys.stderr)
+    return True
 
 
 def commit_of(name: str) -> Commit | None:

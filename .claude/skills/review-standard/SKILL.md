@@ -77,12 +77,13 @@ project's recipes lints it.
 ## 3. Run the tools
 
 A project that uses the standard has the recipes of `rust.just`, the standard's
-`rustfmt.toml` at the workspace root, and `CLIPPY_CONF_DIR` set. In that case, run the
-project's own checks for this step. If they already passed on exactly this code, use
-that result. Check that they run Clippy and the formatter on the changed crates, and
-that each Clippy command includes the standard's lints, for example with
-`{{ clippy_lints }}` in a recipe. Use the commands below only for what the project's
-checks do not cover.
+`rustfmt.toml` at the workspace root, and `CLIPPY_CONF_DIR` set. In that case, use
+the project's own checks for this step. If they already passed on exactly this code, use
+that result. Otherwise, run only the recipes for the formatter and Clippy, such as
+`just fmt-check clippy`, because this review does not need the tests. Check that they
+run Clippy and the formatter on the changed crates, and that each Clippy command
+includes the standard's lints, for example with `{{ clippy_lints }}` in a recipe. Use the
+commands below only for what the project's checks do not cover.
 
 Use quiet flags to keep the output short. For each changed crate:
 

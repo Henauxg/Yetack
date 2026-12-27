@@ -97,6 +97,17 @@ def push_squashed(branch: Branch, main: str, text: str) -> Commit:
     return Commit(commit)
 
 
+def record(branch: Branch, commit: Commit) -> list[str]:
+    """Records the merge, if the branch has a plan. Returns what could not be done, as `clean_up`
+    does."""
+    try:
+        if status.recorded(branch) is not None:
+            status.set_step(branch, "merge", status.State.DONE, "", commit)
+    except (Stop, OSError) as reason:
+        return [f"record the merge: {reason}"]
+    return []
+
+
 def clean_up(
     branch: Branch, name: Branch, commit: Commit, first: Path, folders: Mapping[Branch, Path]
 ) -> list[str]:
@@ -143,9 +154,7 @@ def merge(branch: Branch, file: str | None, text: str | None = None, *, unfinish
     on_remote = commit_of(f"refs/remotes/origin/{branch}") is not None
     first, folders = first_worktree(), worktrees()
     commit = push_squashed(branch, main, text or message(branch, main, file))
-    if status.recorded(branch) is not None:
-        status.set_step(branch, "merge", status.State.DONE, "", commit)
-    left = clean_up(branch, name, commit, first, folders)
+    left = [*record(branch, commit), *clean_up(branch, name, commit, first, folders)]
     if on_remote:
         left.append(f"origin still has the branch {branch}")
     said = [f"Merged {branch} into {name} as {commit[:8]}, and pushed it."]

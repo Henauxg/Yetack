@@ -2,6 +2,7 @@
 starts again when the default branch moved meanwhile.
 
     python merge_loop.py <branch> [-F <message file, or - for the input>] [--check "just check"]
+                         [--accept <review>]
 
 `--check` is the command that runs every check. Once it passed on the branch, a default branch that
 moved asks for less: `just check-merge`, and `just test-crate <crate>` for each crate the branch
@@ -11,28 +12,26 @@ in a project without these two recipes.
 It merges nothing when the branch conflicts with the default one, when a check fails, when another
 step of the plan is not done, or when the default branch still moves in the last round.
 
+`--accept <review>` merges with a review that is recorded as failed, because the user accepts the
+findings in its note. The review is `review`, `review-standard` or `review-documentation`. It then
+counts as done. If the code changes, it must run again, like any other review. Every other step must
+still be done. To accept several reviews, repeat `--accept`.
+
 The checks run in the branch's worktree, and `/implementation-status` shows them.
 
 One merge runs at a time in a repository, all its worktrees included: another one waits for its end.
 """
 
 import argparse
-import errno
 import os
 import shlex
 import signal
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO
-
-if os.name == "nt":
-    import msvcrt
-else:
-    import fcntl
 
 sys.dont_write_bytecode = True
 for sibling in ("shared", "implementation-status", "review"):
@@ -49,6 +48,7 @@ from commands import (  # ruff: ignore[module-import-not-at-top-of-file] the pat
     first_worktree,
     holds,
     local,
+    lock,
     main_branch,
     need,
     print_utf8,
@@ -58,10 +58,9 @@ from commands import (  # ruff: ignore[module-import-not-at-top-of-file] the pat
 
 RECIPES = frozenset({"check-merge", "test-crate"})
 LATER = ("Checks", "Merge", "CI")
+ACCEPTABLE = tuple(name.lower().replace(" ", "-") for name in status.REVIEWS)
 DONE = (status.State.DONE, status.State.SKIP)
 TURN_SECONDS = 1
-# Windows lets nobody read what is locked, so the lock is far after the holder's name.
-LOCKED_BYTE = 1 << 30
 
 
 @dataclass(frozen=True)
@@ -74,7 +73,10 @@ class Checks:
     look: float
 
 
-def merge_loop(branch: Branch, file: str | None, checks: Checks) -> str:
+def merge_loop(
+    branch: Branch, file: str | None, checks: Checks, accepted: Sequence[str] = ()
+) -> str:
+    """Merges with the `accepted` reviews as they are."""
     need("git", "fetch", "-q", "origin")
     main = main_branch()
     if not main.startswith("origin/"):
@@ -88,6 +90,8 @@ def merge_loop(branch: Branch, file: str | None, checks: Checks) -> str:
     # What the branch lacks shows before the wait. The turn looks at all of it again.
     worktree_of(branch, main)
     text = merge.message(branch, main, file)
+    for step in accepted:
+        status.accept(branch, step, main)
     every_step_recorded(branch)
     # The merge that runs may remove the caller's folder.
     os.chdir(first_worktree())
@@ -118,7 +122,7 @@ def every_step_recorded(branch: Branch) -> None:
     steps = status.plan_of(branch).steps
     needed = [name for name in {**dict.fromkeys(status.STEPS), **steps} if name not in LATER]
     left = [
-        f"{name}: {steps[name].state.value if name in steps else 'not started'}"
+        f"{name}: {steps[name].state.value if name in steps else 'not recorded'}"
         for name in needed
         if name not in steps or steps[name].state not in DONE
     ]
@@ -183,7 +187,8 @@ def turn(branch: Branch) -> Generator[None]:
     The system frees the lock when the process ends, however it ends. The file itself stays."""
     with (status.folder() / "merge.lock").open("a+b", buffering=0) as file:
         said = b""
-        while not lock(file):
+        # Without a lock, the push still refuses what another merge overtook.
+        while not lock(file, "Merging without a turn"):
             file.seek(0)
             holder = file.read()
             # Empty for the moment between the lock and the name.
@@ -194,22 +199,6 @@ def turn(branch: Branch) -> Generator[None]:
         file.truncate(0)
         file.write(f"{branch}, process {os.getpid()}".encode())
         yield
-
-
-def lock(file: BinaryIO) -> bool:
-    """False when another process has the file locked."""
-    try:
-        if os.name == "nt":
-            file.seek(LOCKED_BYTE)
-            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as error:
-        if error.errno in (errno.EACCES, errno.EAGAIN):
-            return False
-        # Some network drives have no locks. The push still refuses what another merge overtook.
-        print(f"Merging without a turn: {file.name} cannot be locked: {error}")
-    return True
 
 
 # The checks
@@ -235,7 +224,11 @@ def check(branch: Branch, main: str, checks: Checks) -> bool:
     for line in lines:
         print(f"Running {line}")
         code = status.run_step(
-            branch, "checks", shlex.split(line), lambda: not to_the_end and moved(main), checks.look
+            branch,
+            "checks",
+            shlex.split(line),
+            status.Watch(lambda: not to_the_end and moved(main), checks.look),
+            covers_all=line == checks.every,
         )
         if code is None:
             return False
@@ -286,6 +279,13 @@ def main() -> int:
     parser.add_argument("branch")
     parser.add_argument("-F", "--file", help="the commit's message, - to read it from the input")
     parser.add_argument("--check", default="just check", help="the command that runs every check")
+    parser.add_argument(
+        "--accept",
+        action="append",
+        default=[],
+        choices=ACCEPTABLE,
+        help="a failed review whose open findings the user accepted; repeat it for several",
+    )
     parser.add_argument("--rounds", type=int, default=5, help="how often to start, 5 without it")
     parser.add_argument(
         "--look", type=float, default=60, help="seconds between two looks at the default branch"
@@ -300,7 +300,7 @@ def main() -> int:
     here = Path.cwd()
     try:
         checks = Checks(args.check, args.rounds, args.look)
-        print(merge_loop(Branch(args.branch), args.file, checks))
+        print(merge_loop(Branch(args.branch), args.file, checks, args.accept))
     except Stop as reason:
         print(f"merge-loop: {reason}", file=sys.stderr)
         return 1

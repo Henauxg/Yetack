@@ -86,6 +86,10 @@ Then run the code if possible: a command-line tool on real input, or the app thr
 the repository's scripts or `justfile` recipes. This can reveal bugs that are hard to
 see by reading.
 
+When you check the fixes of an earlier pass, build and lint only the crates that the fixes
+change, and run only the tests that the fixes affect. The `implementation` skill runs
+every check again before it merges.
+
 If you cannot run a step, for example because a tool is missing or the base does not
 build, say so in the report.
 

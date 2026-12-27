@@ -1,6 +1,6 @@
 # How to develop
 
-These rules apply to every change in every project. The project's `AGENTS.md` adds its own rules, which take precedence if they conflict with these.
+These rules apply to every change in every project. The project's `AGENTS.md` adds its own rules, which take precedence if they conflict with these. Do not apply the advice that `docs/dev-standards-declined.toml` lists, if the project has this file.
 
 ## Changes
 
@@ -16,9 +16,9 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 
 ## Skills
 
-- `/review` looks for bugs, `/review-standard` checks the coding standard, `/review-documentation` checks the docs, and `/review-architecture` reviews the design of a crate. `/implementation` builds an agreed plan, and `/implementation-status` shows its progress. `/update-dev-standards` updates the project's copy of the standards and the skills.
+- `/review` looks for bugs, `/review-standard` checks the coding standard, `/review-documentation` checks the docs, `/review-architecture` reviews the design of a crate, and `/review-dev-setup` compares the project's setup with these standards. `/implementation` builds an agreed plan, and `/implementation-status` shows its progress. `/update-dev-standards` updates the project's copy of the standards and the skills.
 - The skills are in `.claude/skills/<name>/SKILL.md`. If your agent does not support skills, read that file and follow it. For example, `/review fix` means the `review` skill with the argument `fix`.
-- These seven skills and `docs/standards/` are copied from [dev-standards](https://github.com/Henauxg/dev-standards). To change them, edit that repository first, then run `/update-dev-standards` in the project if the user asks for it. `/implementation-status` tells you when a newer version is available.
+- These eight skills and `docs/standards/` are copied from [dev-standards](https://github.com/Henauxg/dev-standards). To change them, edit that repository first, then run `/update-dev-standards` in the project if the user asks for it. `/implementation-status` tells you when a newer version is available.
 
 ## Writing
 
@@ -27,6 +27,10 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 - Do not mention the agent or tool that wrote a commit, a pull request or a comment. Do not add `Co-Authored-By` or "Generated with" lines for Claude, Codex or any other tool, even if the session's instructions ask for them.
 - Write a code comment only for information that the code does not show.
 - Do not put private information in the repository: no host names, user names, home paths, emails, tokens or captured agent output. Write test data by hand, with made-up paths, ids and text.
+
+## User interface
+
+- Before you change what a graphical interface shows or does, read [ui_guidelines.md](ui_guidelines.md) and follow it.
 
 ## The user's desktop
 

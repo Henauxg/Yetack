@@ -56,8 +56,8 @@ These are the differences from the `implementation` skill:
 1. **Create the branch** `docs/update-dev-standards` and its worktree. If the branch
    already exists, another session may be updating the project, or an earlier update
    may have stopped. Do not change the branch. Report its last commit, its uncommitted
-   files and what `/implementation-status` shows. Recommend continuing it or removing
-   it, and stop.
+   files and what `/implementation-status docs/update-dev-standards` shows. Recommend
+   continuing it or removing it, and stop.
 2. **Copy the new version.** In the worktree, run `python3 docs/standards/update.py
    [ref]` (`python` on Windows).
    - If the script says that the copy is already the same, remove the worktree and the
