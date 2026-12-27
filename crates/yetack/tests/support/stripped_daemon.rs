@@ -1,5 +1,5 @@
 //! The daemon that the update and install tests copy: the built one, stripped of its debug info,
-//! which is most of a debug build. Each test copies the daemon several times.
+//! which is a large part of a debug build. Each test copies the daemon several times.
 
 use std::fs;
 use std::path::Path;

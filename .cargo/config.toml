@@ -1,7 +1,7 @@
+# The folder of clippy.toml, the linker on Windows and the debug info.
+include = ["../docs/standards/rust/cargo_config.toml"]
+
 [env]
-# The standard's clippy.toml, which exempts tests from the panic lints.
-# Forced, so a CLIPPY_CONF_DIR set for another project does not replace it.
-CLIPPY_CONF_DIR = { value = "docs/standards/rust", relative = true, force = true }
 # Visual Studio's build compiles transcribe.cpp's files one at a time, since many share a name
 # (model.cpp). Its MultiToolTask compiles them in parallel: 78 s down to 22 s on 28 threads.
 UseMultiToolTask = "true"

@@ -25,8 +25,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # No debugger runs here: line tables keep a panic's lines, and the builds and their cache shrink.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # The NDK that contrib/android/build-apk.sh names.
   NDK_VERSION: 29.0.14206865
 
