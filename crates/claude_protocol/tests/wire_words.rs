@@ -170,7 +170,8 @@ fn tool_words_are_pinned() {
             "Read",
             "Skill",
             "Agent",
-            "Task"
+            "Task",
+            "SubagentHandback",
         ]
     );
 }

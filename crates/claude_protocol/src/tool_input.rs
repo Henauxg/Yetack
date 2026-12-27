@@ -23,6 +23,8 @@ pub enum ToolName {
     Agent,
     /// The name older Claude Code versions give [`ToolName::Agent`].
     Task,
+    /// Gives a subagent's report to the agent that started it.
+    SubagentHandback,
 }
 
 /// The input of a tool call, for the tools this crate knows.
@@ -38,6 +40,7 @@ pub enum ToolInput {
     Skill(SkillInput),
     /// `Agent` or `Task`.
     Agent(AgentInput),
+    SubagentHandback(SubagentHandbackInput),
     /// Another tool: its raw input is all there is.
     Unknown,
 }
@@ -61,6 +64,9 @@ impl ToolInput {
             ToolName::Read => ReadInput::deserialize(input).map(Self::Read),
             ToolName::Skill => SkillInput::deserialize(input).map(Self::Skill),
             ToolName::Agent | ToolName::Task => AgentInput::deserialize(input).map(Self::Agent),
+            ToolName::SubagentHandback => {
+                SubagentHandbackInput::deserialize(input).map(Self::SubagentHandback)
+            }
         };
         parsed.map_err(|error| ParseError::MalformedToolInput { tool, error })
     }
@@ -85,6 +91,13 @@ pub struct AgentInput {
     pub subagent_type: Option<String>,
     /// The call returns at once, and the subagent runs as a background task.
     pub run_in_background: bool,
+}
+
+/// The end of a subagent's run. The run's result then only says that the report was delivered.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SubagentHandbackInput {
+    /// The report.
+    pub message: String,
 }
 
 /// The task list, which each call replaces whole.

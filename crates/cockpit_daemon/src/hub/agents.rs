@@ -19,7 +19,7 @@ use tokio::time;
 use crate::blocking::{self, BlockingError, Scope};
 use crate::harness::claude::InterruptedTurn;
 use crate::harness::claude::prompts::TypedSetting;
-use crate::harness::{Harness, HarnessKind, HarnessRequest, HiddenPrompt, Message};
+use crate::harness::{Harness, HarnessKind, HarnessRequest, HiddenPrompt, Message, SubagentCall};
 use crate::hub::closed_choices::{Choices, Found};
 use crate::hub::folders::{PendingMove, Place};
 use crate::hub::input::{ControlPurpose, HubInput, Reply};
@@ -122,6 +122,7 @@ impl Hub {
             named,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         let opening = Opening::Start {
             named,
@@ -382,7 +383,7 @@ impl Hub {
             && agent.view.summary().model != model_before
             && agent.record.effort.is_none();
         let profile = agent.record.profile;
-        let mut session_changed = record_session(agent);
+        let mut record_changed = record_session(agent);
         // Claude Code names the session itself after a `/rename` typed in the composer.
         let title_changed = agent.view.summary().title != agent.record.title;
         if title_changed {
@@ -410,16 +411,31 @@ impl Hub {
                     if let Some(agent) = self.agents.get_mut(&id) {
                         agent.record.session = None;
                     }
-                    session_changed = true;
+                    record_changed = true;
                 }
                 FollowUp::McpServersChanged => self.control(
                     id,
                     HarnessRequest::McpStatus,
                     ControlPurpose::McpStatus(None),
                 ),
+                FollowUp::SubagentStarted(call) => {
+                    if let Some(agent) = self.agents.get_mut(&id) {
+                        record_subagent_call(agent, call);
+                    }
+                    record_changed = true;
+                }
+                FollowUp::SubagentReported(item) => {
+                    if let Some(agent) = self.agents.get_mut(&id) {
+                        let mut calls = agent.record.subagent_calls.iter_mut();
+                        if let Some(call) = calls.find(|call| call.item == item) {
+                            call.reported = true;
+                        }
+                    }
+                    record_changed = true;
+                }
             }
         }
-        if session_changed || title_changed {
+        if record_changed || title_changed {
             self.save_agents();
         }
         if refresh_effort {
@@ -998,6 +1014,7 @@ impl Hub {
             named: false,
             taken_up,
             options: choices.options,
+            subagent_calls: Vec::new(),
         };
         self.start_new_agent(record, Some(past.items), Opening::Session, reply);
     }
@@ -1087,6 +1104,13 @@ pub(super) fn record_session(agent: &mut Agent) -> bool {
     agent.record.taken_up = None;
     agent.view.set_session_use(SessionUse::Own);
     true
+}
+
+/// Records the call of a new subagent, and forgets those of the subagents the details dropped.
+fn record_subagent_call(agent: &mut Agent, call: SubagentCall) {
+    let calls = &mut agent.record.subagent_calls;
+    calls.push(call);
+    calls.retain(|call| agent.view.has_subagent(call.item));
 }
 
 /// Records the setting a prompt typed in the composer changes, as the agent's menus do, once the
@@ -1246,13 +1270,17 @@ fn check_length(what: &str, text: &str, max_chars: usize) -> Result<(), ErrorBod
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
+    use claude_protocol::ToolUseId;
     use cockpit_protocol::{
-        AgentParams, BackgroundTaskId, ItemBody, PastSession, PendingId, Request, Timestamp,
+        AgentParams, BackgroundTaskId, ItemBody, ItemId, PastSession, PendingId, Request, Timestamp,
     };
     #[cfg(unix)]
     use cockpit_protocol::{ClaudeCommandParams, McpRemoveParams, McpScope, ModelServerLogin};
     use tokio::sync::{mpsc, oneshot};
 
+    use crate::harness::ProcessSession;
     use crate::hub::folders::Target;
     use crate::process::ControlFailure;
     use crate::sessions::SessionPast;
@@ -1349,6 +1377,7 @@ mod tests {
                 named: false,
                 taken_up: None,
                 options: Vec::new(),
+                subagent_calls: Vec::new(),
             }],
         }
         .save(&state.agents_file())
@@ -2025,6 +2054,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         let starting = start::StartingAgent {
             record: fork,
@@ -2384,6 +2414,61 @@ mod tests {
         assert_eq!(error.message, "agent 1's codex did not answer in time");
     }
 
+    /// Claude can resume a subagent after the daemon starts again, and the subagent's lines still
+    /// name the call that started it.
+    #[tokio::test]
+    async fn the_next_daemon_knows_the_call_of_each_subagent() {
+        use serde_json::json;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let agent = state_with_agent(&state_dir, temp.path(), false);
+        let mut hub = Hub::for_tests(&state_dir);
+        let dropped = SubagentCall {
+            call: ToolUseId::new("dropped".to_owned()),
+            item: ItemId::new(900),
+            reported: false,
+        };
+        let record = &mut hub.agents.get_mut(&agent).unwrap().record;
+        record.subagent_calls.push(dropped);
+        let call = json!({"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "t1", "name": "Agent",
+            "input": {"description": "Update the docs", "prompt": "Go", "run_in_background": true}
+        }]}});
+        hub.harness_message(agent, Message::claude(&call.to_string()));
+        let started = SubagentCall {
+            call: ToolUseId::new("t1".to_owned()),
+            item: hub.agents[&agent].view.items()[0].id,
+            reported: true,
+        };
+        let report = json!({
+            "type": "assistant", "parent_tool_use_id": "t1",
+            "message": {"content": [{
+                "type": "tool_use", "id": "t2", "name": "SubagentHandback",
+                "input": {"message": "Two pages."}
+            }]}
+        });
+        hub.harness_message(agent, Message::claude(&report.to_string()));
+
+        let mut restarted = Hub::for_tests(&state_dir);
+        let found = restarted.agents.get_mut(&agent).unwrap();
+        found
+            .harness
+            .process_started(&mut found.view, ProcessSession::Resumed);
+        let line = json!({
+            "type": "assistant", "parent_tool_use_id": "t1",
+            "message": {"content": [{"type": "text", "text": "Updated."}]}
+        });
+        restarted.harness_message(agent, Message::claude(&line.to_string()));
+
+        let found = &restarted.agents[&agent];
+        assert_eq!(found.record.subagent_calls, slice::from_ref(&started));
+        assert_eq!(
+            found.view.items().last().unwrap().parent,
+            Some(started.item)
+        );
+    }
+
     /// A Codex agent between two turns, whose subagent `child-1` waits for the user under the
     /// request `ask-1`.
     fn agent_with_waiting_subagent(state_dir: &Path, folder: &Path) -> (Hub, AgentId) {
@@ -2700,6 +2785,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         let mut logged = initial_summary(&record);
         logged.repository = Some(Repository::from_remote("github.com/acme/app"));
@@ -2775,6 +2861,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         AgentsFile {
             next_agent: AgentId::new(3),

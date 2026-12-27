@@ -971,6 +971,7 @@ mod tests {
                 named: false,
                 taken_up: None,
                 options: Vec::new(),
+                subagent_calls: Vec::new(),
             }],
         }
         .save(&state.agents_file())

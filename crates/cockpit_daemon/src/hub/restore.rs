@@ -118,8 +118,12 @@ pub(crate) fn restore(state: &StateDir, default_folder: &Path) -> Result<Restore
                 (None, None) => AgentDetails::default(),
             };
             let mut view = AgentView::restore(summary, agent_details, logged.commands, items);
-            let harness =
-                Harness::restored(HarnessKind::from(record.harness), ttl, view.summary().cost);
+            let harness = Harness::restored(
+                HarnessKind::from(record.harness),
+                ttl,
+                view.summary().cost,
+                &record.subagent_calls,
+            );
             // Set on the built view: when the logged summary lacks it, the next publish sends it.
             view.set_session_use(SessionUse::from(record.resume_as));
             let profile = settings.profiles.get(record.profile, default_folder);
@@ -210,6 +214,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         }
     }
 
@@ -481,6 +486,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
             ..record(1)
         };
         AgentsFile {

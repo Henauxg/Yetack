@@ -180,6 +180,7 @@ pub(crate) fn file_edit(input: &ToolInput) -> Option<FileEdit> {
         | ToolInput::Read(_)
         | ToolInput::Skill(_)
         | ToolInput::Agent(_)
+        | ToolInput::SubagentHandback(_)
         | ToolInput::Unknown => None,
     }
 }

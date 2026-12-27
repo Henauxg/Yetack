@@ -1,6 +1,6 @@
 use strum::{Display, IntoStaticStr, VariantArray};
 
-use crate::ids::ToolUseId;
+use crate::ids::{TaskId, ToolUseId};
 use crate::open_word::OpenWord;
 use crate::system_event::TaskStatus;
 use crate::tagged;
@@ -10,13 +10,14 @@ use crate::tagged;
 /// Claude that a background task ended.
 ///
 /// ```
-/// use claude_protocol::{OpenWord, TaskNotificationText, TaskStatus};
+/// use claude_protocol::{OpenWord, TaskId, TaskNotificationText, TaskStatus};
 ///
 /// let text = "<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n\
 ///             <summary>Background command \"make\" failed</summary>\n</task-notification>";
 /// assert_eq!(
 ///     TaskNotificationText::parse_all(text),
 ///     [TaskNotificationText {
+///         task_id: Some(TaskId::new("b1".to_owned())),
 ///         status: Some(OpenWord::Known(TaskStatus::Failed)),
 ///         summary: Some("Background command \"make\" failed".to_owned()),
 ///         tool_use_id: None,
@@ -26,10 +27,12 @@ use crate::tagged;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TaskNotificationText {
+    pub task_id: Option<TaskId>,
     pub status: Option<OpenWord<TaskStatus>>,
     /// Claude Code's sentence, such as `Task "Run the tests" was stopped by the user`.
     pub summary: Option<String>,
-    /// The tool call that started the task, such as the `Agent` call of a background subagent.
+    /// The tool call that started the task, such as the `Agent` call of a background subagent, or
+    /// the call that sent an ended subagent a message.
     pub tool_use_id: Option<ToolUseId>,
     /// What the task ended with, such as a background subagent's last message.
     pub result: Option<String>,
@@ -40,6 +43,7 @@ pub struct TaskNotificationText {
 #[strum(serialize_all = "kebab-case")]
 enum Tag {
     TaskNotification,
+    TaskId,
     Status,
     Summary,
     ToolUseId,
@@ -60,6 +64,7 @@ impl TaskNotificationText {
                     .filter(|content| !content.is_empty())
             };
             notifications.push(Self {
+                task_id: content(Tag::TaskId).map(|id| TaskId::new(id.to_owned())),
                 status: content(Tag::Status).map(|status| {
                     let Ok(status) = status.parse::<OpenWord<TaskStatus>>();
                     status
@@ -85,6 +90,7 @@ mod tests {
             tags,
             [
                 "task-notification",
+                "task-id",
                 "status",
                 "summary",
                 "tool-use-id",
@@ -96,7 +102,7 @@ mod tests {
     #[test]
     fn reads_each_notification_and_skips_what_does_not_close() {
         let text = "Two tasks ended.\n\
-            <task-notification><tool-use-id>toolu_7</tool-use-id><status>killed</status>\
+            <task-notification><task-id>b7</task-id><tool-use-id>toolu_7</tool-use-id><status>killed</status>\
             <summary> Task \"Watch\" was stopped </summary><result>\n The log ends.\n</result></task-notification>\n\
             <task-notification><status>archived</status><summary></summary></task-notification>\n\
             <task-notification><status>completed</status>";
@@ -107,12 +113,14 @@ mod tests {
             notifications,
             [
                 TaskNotificationText {
+                    task_id: Some(TaskId::new("b7".to_owned())),
                     status: Some(OpenWord::Known(TaskStatus::Killed)),
                     summary: Some("Task \"Watch\" was stopped".to_owned()),
                     tool_use_id: Some(ToolUseId::new("toolu_7".to_owned())),
                     result: Some("The log ends.".to_owned()),
                 },
                 TaskNotificationText {
+                    task_id: None,
                     status: Some(OpenWord::Unknown("archived".to_owned())),
                     summary: None,
                     tool_use_id: None,

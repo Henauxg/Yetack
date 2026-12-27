@@ -170,7 +170,7 @@ Claude Code reads a prompt sent during a step only once the step's running calls
 
 ### Subagents
 
-An agent's details list every subagent at any depth, in start order.
+An agent's details list every subagent at any depth, in the order they first started. The start time of a Claude Code subagent is that of its latest run, and an ACP subagent keeps its first one.
 A subagent names the `Agent` call that started it, which its own items name as their parent.
 
 ### Plan usage
@@ -731,8 +731,21 @@ The count covers only this daemon's agents: another machine's daemon keeps its o
 
 The daemon builds the list of subagents in an agent's details from `claude`'s lines (module `transcript::subagents`).
 An `Agent` or `Task` call starts a subagent, and the lines whose `parent_tool_use_id` names that call are its own.
-A background subagent ends with its task, since its call returns at once. Claude Code may start a subagent in the background without `run_in_background` in its input, and its record of the call then says `"status": "async_launched"`: the daemon reads that, and drops the call's output, which holds only notes for Claude. The `<result>` of the task notification that ends a background subagent becomes the call's output. The turn's end stops the turn's foreground subagents.
+A background subagent ends with its task, since its call returns at once. Claude Code may start a subagent in the background without `run_in_background` in its input, and its record of the call then says `"status": "async_launched"`: the daemon reads that, and drops the call's output, which holds only notes for Claude. The turn's end stops the turn's foreground subagents.
 The list keeps the running subagents and the latest ended ones, 200 in all.
+
+The output of the call that started a subagent is the result of the subagent's latest run that gave one:
+
+- Claude Code can have a subagent hand back its report with a `SubagentHandback` call. The daemon takes the report from that call. From then on, Claude Code's own result of each run only says that the report was delivered, even if the run handed back no new one. So the daemon ignores those results, and the report stays until the next one.
+- If a subagent never handed back a report, the daemon takes the result that Claude Code gives. That is what the subagent's call returns or, for a run in the background, the `<result>` of the task notification that Claude Code writes for Claude.
+
+An ended subagent can work again in two cases. Claude can send it a message, even after the agent's process or the daemon started again. Claude Code can also wake it, when a command that the subagent left in the background ends.
+
+- The new task has the id of the subagent's first task. After a message, it names the call that sent the message instead of the call that started the subagent. The daemon then finds the subagent by the task's id.
+- The subagent shows as running again, as a background subagent even if it first ran in the foreground. So the turn's end does not stop it. Its time is that of the latest run.
+- Claude can read the notification of an earlier run while the subagent works again. So that notification does not end a subagent that has a task: the task's own events do.
+- The subagent's own lines still name the call that first started it. `agents.json` holds the call of each listed subagent, and whether the subagent handed back a report, so that the daemon still knows both after a restart.
+- The transcript leaves out a line that names a call the daemon does not know, because the line would read as the agent's own work. If the subagent that wrote the line asks for an approval or an answer, the request still shows, as the agent's own.
 
 `agent.stop_task` stops a subagent with a task. The control protocol cannot stop one foreground subagent without a task: only `agent.interrupt` stops it, with the whole turn.
 

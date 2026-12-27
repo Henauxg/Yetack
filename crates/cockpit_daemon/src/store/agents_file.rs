@@ -6,7 +6,7 @@ use cockpit_protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::harness::ChosenOption;
+use crate::harness::{ChosenOption, SubagentCall};
 use crate::store::atomic_file;
 use crate::store::store_error::StoreError;
 
@@ -78,6 +78,10 @@ pub(crate) struct AgentRecord {
     /// is in `model`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) options: Vec<ChosenOption>,
+    /// The calls that started the subagents of the agent's details. Claude Code can resume a
+    /// subagent in a later process, and its lines then still name that call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) subagent_calls: Vec<SubagentCall>,
 }
 
 /// What the next start of an agent with a session does with it.
@@ -168,7 +172,8 @@ impl AgentsFile {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{AgentOptionId, AgentOptionValue};
+    use claude_protocol::ToolUseId;
+    use cockpit_protocol::{AgentOptionId, AgentOptionValue, ItemId};
     use serde_json::Value;
 
     use super::*;
@@ -209,6 +214,13 @@ mod tests {
         {
           "option": "tone",
           "value": "dry"
+        }
+      ],
+      "subagent_calls": [
+        {
+          "call": "toolu_01",
+          "item": 12,
+          "reported": true
         }
       ]
     }
@@ -252,6 +264,11 @@ mod tests {
                 options: vec![ChosenOption {
                     option: AgentOptionId::new("tone".to_owned()),
                     value: AgentOptionValue::Choice("dry".to_owned()),
+                }],
+                subagent_calls: vec![SubagentCall {
+                    call: ToolUseId::new("toolu_01".to_owned()),
+                    item: ItemId::new(12),
+                    reported: true,
                 }],
             }],
         }

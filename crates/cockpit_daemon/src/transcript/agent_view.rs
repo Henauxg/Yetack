@@ -18,7 +18,7 @@ use cockpit_protocol::{
     TurnEnd, UserMessage, WaitingPrompt, WaitingState,
 };
 
-use crate::harness::{ChosenOption, PlanUsageReport};
+use crate::harness::{ChosenOption, PlanUsageReport, SubagentCall};
 use crate::transcript::past_view::LAST_PAST_ID;
 use crate::transcript::subagents::{Ended, Started, TaskCounts};
 use crate::transcript::tools::ChangedLines;
@@ -41,6 +41,10 @@ pub(crate) enum FollowUp {
     SessionCleared,
     /// An MCP server started, or failed to: ask for the status of them all.
     McpServersChanged,
+    /// This call started a subagent: the agent's record keeps it.
+    SubagentStarted(SubagentCall),
+    /// The subagent of this item handed back its first report: the agent's record keeps that.
+    SubagentReported(ItemId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -1139,6 +1143,27 @@ impl AgentView {
         }
     }
 
+    /// The subagent that runs, or last ran, as the task.
+    pub(crate) fn subagent_of_task(&self, task: &BackgroundTaskId) -> Option<ItemId> {
+        let mut subagents = self.details.subagents.iter();
+        subagents
+            .find(|subagent| subagent.task.as_ref() == Some(task))
+            .map(|subagent| subagent.item)
+    }
+
+    /// Whether the harness reports the subagent of `item` as a task, whose events then say when it
+    /// ends.
+    pub(crate) fn subagent_has_task(&self, item: ItemId) -> bool {
+        let mut subagents = self.details.subagents.iter();
+        subagents.any(|subagent| subagent.item == item && subagent.task.is_some())
+    }
+
+    /// Whether the details list a subagent that the call of `item` started.
+    pub(crate) fn has_subagent(&self, item: ItemId) -> bool {
+        let mut subagents = self.details.subagents.iter();
+        subagents.any(|subagent| subagent.item == item)
+    }
+
     pub(crate) fn has_running_subagents(&self) -> bool {
         let mut subagents = self.details.subagents.iter();
         subagents.any(|subagent| subagent.status.is_running())
@@ -1217,8 +1242,8 @@ impl AgentView {
         }
     }
 
-    /// A background task started, by the call `call` when known. The subagent that call started
-    /// runs as the task.
+    /// A background task started, by the call `call` when known. The subagent that call started,
+    /// or else the one that already ran as this task, runs as the task.
     pub(crate) fn start_task(
         &mut self,
         id: BackgroundTaskId,
@@ -1227,9 +1252,21 @@ impl AgentView {
         call: Option<ItemId>,
         now: Timestamp,
     ) {
-        let subagent = call.and_then(|item| subagents::find_mut(&mut self.details.subagents, item));
-        if let Some(subagent) = subagent {
+        // A subagent that works again keeps its task's id. The new task names the subagent's call,
+        // or the one that sent it a message.
+        let item = call
+            .filter(|&item| self.has_subagent(item))
+            .or_else(|| self.subagent_of_task(&id));
+        if let Some(item) = item
+            && let Some(subagent) = subagents::find_mut(&mut self.details.subagents, item)
+        {
             subagent.task = Some(id.clone());
+            if !subagent.status.is_running() {
+                // It works again in the background, however it first ran.
+                subagent.run = SubagentRun::Background;
+                subagent.started_at = now;
+                self.subagent_works(item);
+            }
         }
         self.details
             .background_tasks
@@ -1436,6 +1473,15 @@ impl AgentView {
         self.end_subagent(item, status, Some(output.to_owned()), now);
     }
 
+    /// The result of a subagent's latest run, as the output of the call that started the subagent.
+    pub(crate) fn set_subagent_result(&mut self, item: ItemId, result: String) {
+        if let Some(item) = self.item_mut(item)
+            && let ItemBody::Subagent(call) = &mut item.body
+        {
+            call.output = Some(tools::truncate(result, tools::MAX_OUTPUT_BYTES));
+        }
+    }
+
     /// The result a background subagent's task ended with, as the output of the call that started
     /// it: that call returned before the subagent did anything.
     pub(crate) fn note_subagent_result(&mut self, item: ItemId, result: String) {
@@ -1449,11 +1495,7 @@ impl AgentView {
         if !launched {
             return;
         }
-        if let Some(item) = self.item_mut(item)
-            && let ItemBody::Subagent(call) = &mut item.body
-        {
-            call.output = Some(tools::truncate(result, tools::MAX_OUTPUT_BYTES));
-        }
+        self.set_subagent_result(item, result);
     }
 
     /// Ends the subagents that still run, as stopped, at `now` when known.

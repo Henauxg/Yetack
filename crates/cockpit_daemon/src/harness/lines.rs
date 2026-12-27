@@ -1,7 +1,7 @@
 //! The lines between the daemon and an agent's process, and the daemon's requests to it.
 
-use claude_protocol::{InputLine, OutputLine};
-use cockpit_protocol::{AgentOptionId, AgentOptionValue, BackgroundTaskId, PermissionMode};
+use claude_protocol::{InputLine, OutputLine, ToolUseId};
+use cockpit_protocol::{AgentOptionId, AgentOptionValue, BackgroundTaskId, ItemId, PermissionMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -65,6 +65,16 @@ pub(crate) enum HarnessRequest {
 pub(crate) struct ChosenOption {
     pub(crate) option: AgentOptionId,
     pub(crate) value: AgentOptionValue,
+}
+
+/// The call that started a subagent, by the id Claude Code gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SubagentCall {
+    pub(crate) call: ToolUseId,
+    pub(crate) item: ItemId,
+    /// The subagent handed back a report, which only its next report replaces.
+    #[serde(default)]
+    pub(crate) reported: bool,
 }
 
 /// A line for an agent's process, in its harness's format.
@@ -164,8 +174,7 @@ pub(crate) enum Received {
 
 #[cfg(test)]
 impl Message {
-    /// A line of Claude Code's. Only the hub's tests, which run on Unix, build one.
-    #[cfg(unix)]
+    /// A line of Claude Code's.
     pub(crate) fn claude(line: &str) -> Self {
         Self::Claude(Box::new(line.parse().expect("a line of Claude Code's")))
     }

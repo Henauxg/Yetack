@@ -19,7 +19,7 @@ pub(crate) use command::AgentCommand;
 pub(crate) use harness_kind::HarnessKind;
 pub(crate) use lines::{
     Answered, CLEAR_COMMAND, ChosenOption, HarnessRequest, HiddenPrompt, Line, Message, Outgoing,
-    Received, RequestId, Requested, UNHANDLED_REQUEST,
+    Received, RequestId, Requested, SubagentCall, UNHANDLED_REQUEST,
 };
 pub(crate) use reports::{
     AppliedSettings, PlanUsageRead, PlanUsageReport, PluginsReloaded, SkillsReloaded,

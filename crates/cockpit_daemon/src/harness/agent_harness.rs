@@ -7,7 +7,8 @@ use cockpit_protocol::{
 use serde_json::Value;
 
 use crate::harness::{
-    Answered, HarnessKind, Message, PluginsReloaded, SkillsReloaded, acp, claude, codex,
+    Answered, HarnessKind, Message, PluginsReloaded, SkillsReloaded, SubagentCall, acp, claude,
+    codex,
 };
 use crate::transcript::{AgentView, AnswerError, FollowUp};
 
@@ -44,11 +45,18 @@ impl Harness {
     }
 
     /// The harness of an agent read back from its event log, whose cost so far is `cost`.
-    pub(crate) fn restored(kind: HarnessKind, prompt_cache_ttl: Duration, cost: CostUsd) -> Self {
+    pub(crate) fn restored(
+        kind: HarnessKind,
+        prompt_cache_ttl: Duration,
+        cost: CostUsd,
+        subagent_calls: &[SubagentCall],
+    ) -> Self {
         match kind {
-            HarnessKind::Claude => {
-                Self::Claude(Box::new(claude::Reader::restored(prompt_cache_ttl, cost)))
-            }
+            HarnessKind::Claude => Self::Claude(Box::new(claude::Reader::restored(
+                prompt_cache_ttl,
+                cost,
+                subagent_calls,
+            ))),
             HarnessKind::Codex => Self::Codex(Box::default()),
             HarnessKind::Acp => Self::Acp(Box::default()),
         }

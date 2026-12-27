@@ -917,6 +917,7 @@ impl Hub {
             named: has_own_session,
             taken_up: has_own_session.then_some(TakenUp::ToShow),
             options: fork.options,
+            subagent_calls: Vec::new(),
         };
         self.start_new_agent(record, Some(past.items), Opening::Fork(copy), reply);
     }

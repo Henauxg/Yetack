@@ -954,6 +954,7 @@ impl Hub {
             named: is_thread,
             taken_up: is_thread.then_some(TakenUp::ToShow),
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         if running {
             self.transfers.starting.insert(transfer);

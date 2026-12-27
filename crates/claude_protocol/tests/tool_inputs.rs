@@ -4,7 +4,7 @@ use std::path::Path;
 
 use claude_protocol::{
     AgentInput, BashInput, EditInput, ExitPlanModeInput, OpenWord, ParseError, ReadInput,
-    SkillInput, TodoStatus, ToolInput, ToolName, WriteInput,
+    SkillInput, SubagentHandbackInput, TodoStatus, ToolInput, ToolName, WriteInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -199,6 +199,18 @@ fn skill() {
                 args: None,
             }),
         ]
+    );
+}
+
+#[test]
+fn subagent_handback() {
+    let input = parse("SubagentHandback", json!({"message": "Two pages updated."}));
+
+    assert_eq!(
+        input,
+        ToolInput::SubagentHandback(SubagentHandbackInput {
+            message: "Two pages updated.".to_owned(),
+        })
     );
 }
 

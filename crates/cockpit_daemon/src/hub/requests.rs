@@ -783,6 +783,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         hub.add_agent(record, None, None);
         let mut ask = |agent: AgentId| {

@@ -122,7 +122,7 @@ pub use system_event::{
 pub use task_notification_text::TaskNotificationText;
 pub use tool_input::{
     AgentInput, AskUserQuestionInput, BashInput, EditInput, ExitPlanModeInput, Question,
-    QuestionAnswer, QuestionOption, ReadInput, SkillInput, Todo, TodoStatus, TodoWriteInput,
-    ToolInput, ToolName, WriteInput,
+    QuestionAnswer, QuestionOption, ReadInput, SkillInput, SubagentHandbackInput, Todo, TodoStatus,
+    TodoWriteInput, ToolInput, ToolName, WriteInput,
 };
 pub use usage_answer::{UsageAnswer, UsageLimit, UsageLimits};

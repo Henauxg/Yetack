@@ -27,7 +27,7 @@ use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::harness::claude::{answers, details, notices, tools, words};
-use crate::harness::{Answered, Line, PlanUsageReport, ProcessSession};
+use crate::harness::{Answered, Line, PlanUsageReport, ProcessSession, SubagentCall};
 use crate::sessions;
 use crate::transcript::details::{command_changes, commands_from_names, mark_skills};
 use crate::transcript::tools::{ChangedLines, changed_lines, without_large_texts};
@@ -125,6 +125,9 @@ enum AuthFailure {
 pub(crate) struct Reader {
     /// The item of each tool call, by its id.
     tool_calls: HashMap<ToolUseId, ItemId>,
+    /// The subagents that handed back a report. From then on, the result Claude Code gives for
+    /// each of their runs only says that the report was delivered, even without a new report.
+    reported: BTreeSet<ItemId>,
     /// The input of each `can_use_tool` request that waits, which an answer that allows the call
     /// sends back.
     inputs: HashMap<PendingId, Map<String, Value>>,
@@ -163,6 +166,7 @@ impl Reader {
     pub(crate) fn new(prompt_cache_ttl: Duration) -> Self {
         Self {
             tool_calls: HashMap::new(),
+            reported: BTreeSet::new(),
             inputs: HashMap::new(),
             process_cost: 0.0,
             cost_before_process: 0.0,
@@ -180,8 +184,23 @@ impl Reader {
     }
 
     /// The reader of an agent read back from its event log, whose cost so far is `cost`.
-    pub(crate) fn restored(prompt_cache_ttl: Duration, cost: CostUsd) -> Self {
+    pub(crate) fn restored(
+        prompt_cache_ttl: Duration,
+        cost: CostUsd,
+        subagent_calls: &[SubagentCall],
+    ) -> Self {
+        let tool_calls: HashMap<ToolUseId, ItemId> = subagent_calls
+            .iter()
+            .map(|started| (started.call.clone(), started.item))
+            .collect();
+        let reported: BTreeSet<ItemId> = subagent_calls
+            .iter()
+            .filter(|started| started.reported)
+            .map(|started| started.item)
+            .collect();
         Self {
+            tool_calls,
+            reported,
             cost_before_process: cost.get(),
             ..Self::new(prompt_cache_ttl)
         }
@@ -240,7 +259,7 @@ impl Reader {
                     follow_ups.push(FollowUp::SignInNeeded);
                 }
                 self.sign_in_failed |= sign_in_failed;
-                self.apply_assistant(view, message, source, now);
+                self.apply_assistant(view, message, source, now, &mut follow_ups);
             }
             OutputLine::User(message) => self.apply_user(view, message, source, now),
             OutputLine::Result(result) => {
@@ -371,7 +390,10 @@ impl Reader {
         self.expected_context = None;
         self.sign_in_failed = false;
         self.inputs.clear();
-        self.tool_calls.clear();
+        // Claude can resume a subagent of an earlier process. Its lines still name the call that
+        // first started it.
+        self.tool_calls.retain(|_, item| view.has_subagent(*item));
+        self.reported.retain(|item| view.has_subagent(*item));
     }
 
     /// The process answered `initialize`: from now on, a name Claude Code gives the session, as
@@ -607,10 +629,13 @@ impl Reader {
         message: AssistantMessage,
         source: LineSource,
         now: Timestamp,
+        follow_ups: &mut Vec<FollowUp>,
     ) {
+        let Ok(parent) = self.parent_item(message.parent_tool_use_id.as_ref()) else {
+            return;
+        };
         self.expected_context = None;
         let sent_at = written_at(message.timestamp.as_deref(), source, now);
-        let parent = self.parent_item(message.parent_tool_use_id.as_ref());
         let synthetic = message.message.model.as_deref() == Some(SYNTHETIC_MODEL);
         if message.parent_tool_use_id.is_none() {
             if synthetic {
@@ -658,7 +683,7 @@ impl Reader {
                     );
                 }
                 ContentBlock::ToolUse(tool_use) => {
-                    self.start_tool_call(view, tool_use, parent, now);
+                    self.start_tool_call(view, tool_use, parent, now, follow_ups);
                 }
                 ContentBlock::Text(_)
                 | ContentBlock::Thinking(_)
@@ -675,6 +700,7 @@ impl Reader {
         tool_use: ToolUseBlock,
         parent: Option<ItemId>,
         now: Timestamp,
+        follow_ups: &mut Vec<FollowUp>,
     ) {
         let ToolUseBlock { id, name, input } = tool_use;
         // A malformed input still shows, as an unknown tool's would.
@@ -693,7 +719,6 @@ impl Reader {
             edit: tools::file_edit(&parsed).map(without_large_texts),
         };
         let item = view.start_tool_call(parent, call);
-        self.tool_calls.insert(id, item);
         if let Some(owner) = parent {
             let call = SubagentToolCall {
                 item: Some(item),
@@ -701,6 +726,12 @@ impl Reader {
                 summary: summary.clone(),
             };
             view.note_subagent_call(owner, call);
+            if let ToolInput::SubagentHandback(handback) = &parsed {
+                view.set_subagent_result(owner, handback.message.clone());
+                if self.reported.insert(owner) {
+                    follow_ups.push(FollowUp::SubagentReported(owner));
+                }
+            }
         }
         if let ToolInput::Agent(input) = &parsed {
             view.start_subagent(
@@ -714,7 +745,13 @@ impl Reader {
                 },
                 now,
             );
+            follow_ups.push(FollowUp::SubagentStarted(SubagentCall {
+                call: id.clone(),
+                item,
+                reported: false,
+            }));
         }
+        self.tool_calls.insert(id, item);
         if let ToolInput::TodoWrite(todo_write) = &parsed {
             view.set_task_list(details::task_list(&todo_write.todos));
         } else if summary.is_empty() {
@@ -731,7 +768,9 @@ impl Reader {
         source: LineSource,
         now: Timestamp,
     ) {
-        let parent = self.parent_item(message.parent_tool_use_id.as_ref());
+        let Ok(parent) = self.parent_item(message.parent_tool_use_id.as_ref()) else {
+            return;
+        };
         let ClaudeUserMessage {
             message: body,
             is_replay,
@@ -890,7 +929,11 @@ impl Reader {
         if let Some(item) = view.item_mut(item_id)
             && let ItemBody::ToolCall(call) | ItemBody::Subagent(call) = &mut item.body
         {
+            let report = call.output.take_if(|_| self.reported.contains(&item_id));
             changed_file = finish_call(call, ending, output, tool_use_result);
+            if ending != CallEnding::Failed && report.is_some() {
+                call.output = report;
+            }
         }
         // A question or a plan has no call to finish: its item shows the answer.
         if let Some((path, lines)) = changed_file {
@@ -1037,6 +1080,7 @@ impl Reader {
             | ToolInput::Read(_)
             | ToolInput::Skill(_)
             | ToolInput::Agent(_)
+            | ToolInput::SubagentHandback(_)
             | ToolInput::Unknown => ItemBody::Approval(Approval {
                 pending: pending.clone(),
                 tool: request.tool_name.clone(),
@@ -1097,29 +1141,47 @@ impl Reader {
     }
 
     /// The `<task-notification>` elements of a message Claude Code writes when background tasks
-    /// end. Each names the call that started its task.
+    /// end. Each names its task. It also names the call that started the run, unless Claude Code
+    /// woke the subagent by itself.
     fn subagent_tasks_notified(&self, view: &mut AgentView, text: &str, now: Timestamp) {
         for notification in TaskNotificationText::parse_all(text) {
+            let task = notification
+                .task_id
+                .map(|task| BackgroundTaskId::new(task.as_str().to_owned()));
             let item = notification
                 .tool_use_id
-                .as_ref()
-                .and_then(|call| self.tool_calls.get(call).copied());
+                .and_then(|call| self.tool_calls.get(&call).copied())
+                .filter(|&item| view.has_subagent(item))
+                .or_else(|| view.subagent_of_task(task.as_ref()?));
             let status = match notification.status {
                 Some(OpenWord::Known(status)) => words::ended_task_status(status),
                 Some(OpenWord::Unknown(_)) | None => None,
             };
-            if let (Some(item), Some(status)) = (item, status) {
+            let (Some(item), Some(status)) = (item, status) else {
+                continue;
+            };
+            // The end of a subagent's task ends the subagent. This notification can come later,
+            // when the subagent works again.
+            if !view.subagent_has_task(item) {
                 view.end_subagent(item, status, notification.summary, now);
-                if let Some(result) = notification.result {
-                    view.note_subagent_result(item, result);
-                }
+            }
+            if let Some(result) = notification.result
+                && view.subagent_run(item) == Some(SubagentRun::Background)
+                && !self.reported.contains(&item)
+            {
+                view.set_subagent_result(item, result);
             }
         }
     }
 
-    /// The item of the subagent call a line runs under.
-    fn parent_item(&self, parent_tool_use: Option<&ToolUseId>) -> Option<ItemId> {
-        self.tool_calls.get(parent_tool_use?).copied()
+    /// The item of the subagent call a line runs under, `None` for the agent's own line.
+    fn parent_item(
+        &self,
+        parent_tool_use: Option<&ToolUseId>,
+    ) -> Result<Option<ItemId>, UnknownParent> {
+        parent_tool_use
+            .map(|call| self.tool_calls.get(call).copied().ok_or(UnknownParent))
+            .transpose()
     }
 
     /// A line a hidden prompt writes too, such as `system/init`: between turns, it starts one
@@ -1149,6 +1211,11 @@ fn task_notified(view: &mut AgentView, notification: TaskNotification, now: Time
         now,
     );
 }
+
+/// A line names a parent call that is not in `Reader::tool_calls`. The transcript leaves the line
+/// out, because without its parent it would read as the agent's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UnknownParent;
 
 /// What a call's result says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1373,7 +1440,12 @@ mod tests {
 
         /// An agent read back from its event log, as the hub restores it.
         fn restored(view: AgentView) -> Self {
-            let reader = Reader::restored(Duration::from_secs(60), view.summary().cost);
+            Self::restored_with(view, &[])
+        }
+
+        fn restored_with(view: AgentView, subagent_calls: &[SubagentCall]) -> Self {
+            let cost = view.summary().cost;
+            let reader = Reader::restored(Duration::from_secs(60), cost, subagent_calls);
             Self { view, reader }
         }
 
@@ -2969,6 +3041,361 @@ mod tests {
         );
         assert_eq!(ended.tool_calls, 5);
         assert_eq!(ended.error, None);
+    }
+
+    fn task_started(task: &str, call: &str) -> Value {
+        json!({
+            "type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": call,
+            "description": "Update the docs", "task_type": "local_agent"
+        })
+    }
+
+    /// Claude sends a message to the subagent of the call `t1`, which works again and reads a file.
+    /// The new task names the message's call, and the subagent's lines name the first call.
+    fn resume_subagent(view: &mut TestAgent) {
+        apply(
+            view,
+            tool_use(
+                "m1",
+                "SendMessage",
+                json!({"to": "task-1", "message": "Go on"}),
+            ),
+        );
+        apply(view, task_started("task-1", "m1"));
+        apply(
+            view,
+            nested(
+                tool_use("t2", "Read", json!({"file_path": "/srv/a.rs"})),
+                "t1",
+            ),
+        );
+    }
+
+    /// An agent with a background subagent, and the calls that its reader reports for the agent's
+    /// record.
+    fn view_with_background_subagent() -> (TestAgent, Vec<SubagentCall>) {
+        let mut view = view();
+        let follow_ups = apply(&mut view, agent_call("t1", "Update the docs", true));
+        apply(&mut view, task_started("task-1", "t1"));
+        let calls: Vec<SubagentCall> = follow_ups
+            .into_iter()
+            .filter_map(|follow_up| match follow_up {
+                FollowUp::SubagentStarted(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        (view, calls)
+    }
+
+    #[test]
+    fn a_subagent_resumed_by_the_next_process_keeps_its_lines_under_its_call() {
+        let (mut view, _) = view_with_background_subagent();
+        let item = view.items()[0].id;
+        view.process_exited("claude exited".to_owned(), now());
+        view.process_started(ProcessSession::Resumed);
+
+        resume_subagent(&mut view);
+
+        let read = view.items().last().unwrap();
+        assert!(matches!(read.body, ItemBody::ToolCall(_)));
+        assert_eq!(read.parent, Some(item));
+        assert_eq!(subagent(&view, item).tool_calls, 1);
+    }
+
+    #[test]
+    fn a_subagent_resumed_under_the_next_daemon_keeps_its_lines_under_its_call() {
+        let (live, calls) = view_with_background_subagent();
+        let item = live.items()[0].id;
+        let mut view = TestAgent::restored_with(
+            AgentView::restore(
+                live.summary().clone(),
+                live.details().clone(),
+                live.commands().to_vec(),
+                live.items().to_vec(),
+            ),
+            &calls,
+        );
+        view.process_started(ProcessSession::Resumed);
+
+        resume_subagent(&mut view);
+
+        assert_eq!(view.items().last().unwrap().parent, Some(item));
+        assert_eq!(subagent(&view, item).tool_calls, 1);
+    }
+
+    #[test]
+    fn a_resumed_subagent_runs_until_its_new_task_ends() {
+        let mut view = view();
+        apply(&mut view, agent_call("t1", "Update the docs", false));
+        apply(&mut view, task_started("task-1", "t1"));
+        apply(&mut view, tool_result("t1", "Updated.", false));
+        let item = view.items()[0].id;
+        let ended = subagent(&view, item).status;
+
+        resume_subagent(&mut view);
+        apply(&mut view, result(0.1));
+        let resumed = subagent(&view, item).clone();
+        apply(&mut view, task_ended("task-1", "m1"));
+
+        assert_eq!(ended, SubagentStatus::Done);
+        assert_eq!(
+            resumed.status,
+            SubagentStatus::Running,
+            "the agent's turn ends without it"
+        );
+        assert_eq!(resumed.ended_at, None);
+        assert_eq!(subagent(&view, item).status, SubagentStatus::Done);
+    }
+
+    fn task_ended(task: &str, call: &str) -> Value {
+        json!({
+            "type": "system", "subtype": "task_notification", "task_id": task,
+            "tool_use_id": call, "status": "completed", "summary": "Updated"
+        })
+    }
+
+    /// Claude Code wakes a subagent by itself when a command it left in the background ends.
+    #[test]
+    fn a_subagent_woken_under_its_first_call_runs_again_in_the_background() {
+        let mut view = view();
+        apply(&mut view, agent_call("t1", "Update the docs", false));
+        apply(&mut view, task_started("task-1", "t1"));
+        let item = view.items()[0].id;
+        apply(&mut view, task_ended("task-1", "t1"));
+        let ended = subagent(&view, item).status;
+
+        apply(&mut view, task_started("task-1", "t1"));
+        apply(&mut view, result(0.1));
+
+        assert_eq!(ended, SubagentStatus::Done);
+        assert_eq!(subagent(&view, item).status, SubagentStatus::Running);
+    }
+
+    #[test]
+    fn the_time_of_a_resumed_subagent_is_its_latest_runs() {
+        let mut view = view();
+        apply_at(&mut view, agent_call("t1", "Update the docs", true), 10);
+        apply_at(&mut view, task_started("task-1", "t1"), 11);
+        apply_at(&mut view, task_ended("task-1", "t1"), 70);
+
+        apply_at(&mut view, task_started("task-1", "m1"), 86_000);
+        apply_at(&mut view, task_ended("task-1", "m1"), 86_010);
+
+        let subagent = &view.details().subagents[0];
+        assert_eq!(subagent.started_at, at(86_000));
+        assert_eq!(subagent.ended_at, Some(at(86_010)));
+    }
+
+    /// Claude reads the notification of a task's end after the task's own event. The subagent can
+    /// already work again by then.
+    #[test]
+    fn a_late_notification_of_the_first_run_leaves_a_resumed_subagent_running() {
+        let (mut view, _) = view_with_background_subagent();
+        let item = view.items()[0].id;
+        apply(&mut view, tool_result("t1", "Launched", false));
+        apply(&mut view, task_ended("task-1", "t1"));
+        resume_subagent(&mut view);
+        let text = "<task-notification>\n<task-id>task-1</task-id>\n\
+                    <tool-use-id>t1</tool-use-id>\n<status>completed</status>\n\
+                    <summary>Updated</summary>\n<result>Two pages.</result>\n\
+                    </task-notification>";
+
+        apply(
+            &mut view,
+            json!({
+                "type": "user", "origin": {"kind": "task-notification"},
+                "message": {"role": "user", "content": text}
+            }),
+        );
+
+        assert_eq!(subagent(&view, item).status, SubagentStatus::Running);
+        let ItemBody::Subagent(call) = &view.items()[0].body else {
+            panic!("expected the subagent's call");
+        };
+        assert_eq!(call.output.as_deref(), Some("Two pages."));
+    }
+
+    /// What Claude Code gives as the result of a run that handed back its report.
+    const DELIVERED: &str = "This agent's report was delivered to you as a message.";
+
+    fn handback(call: &str, report: &str) -> Value {
+        nested(
+            tool_use("h1", "SubagentHandback", json!({"message": report})),
+            call,
+        )
+    }
+
+    /// The notification of a task's end. It names no call when Claude Code woke the subagent.
+    fn task_notified_with(call: Option<&str>, result: &str) -> Value {
+        let call = call.map_or_else(String::new, |call| {
+            format!("<tool-use-id>{call}</tool-use-id>\n")
+        });
+        let text = format!(
+            "<task-notification>\n<task-id>task-1</task-id>\n{call}\
+             <status>completed</status>\n<summary>Done</summary>\n<result>{result}</result>\n\
+             </task-notification>"
+        );
+        json!({
+            "type": "user", "origin": {"kind": "task-notification"},
+            "message": {"role": "user", "content": text}
+        })
+    }
+
+    fn first_calls_output(view: &AgentView) -> Option<&str> {
+        let ItemBody::Subagent(call) = &view.items()[0].body else {
+            panic!("expected the subagent's call");
+        };
+        call.output.as_deref()
+    }
+
+    #[test]
+    fn each_run_of_a_subagent_replaces_the_report_of_the_one_before() {
+        let (mut view, _) = view_with_background_subagent();
+        apply(&mut view, handback("t1", "First report"));
+        apply(&mut view, tool_result("t1", "Launched", false));
+        apply(&mut view, task_ended("task-1", "t1"));
+        apply(&mut view, task_notified_with(Some("t1"), DELIVERED));
+        let first = first_calls_output(&view).map(str::to_owned);
+
+        resume_subagent(&mut view);
+        apply(&mut view, handback("t1", "Second report"));
+        apply(&mut view, task_ended("task-1", "m1"));
+        apply(&mut view, task_notified_with(Some("m1"), DELIVERED));
+
+        assert_eq!(first.as_deref(), Some("First report"));
+        assert_eq!(first_calls_output(&view), Some("Second report"));
+    }
+
+    #[test]
+    fn a_resumed_run_without_a_report_gives_the_result_it_ended_with() {
+        let (mut view, _) = view_with_background_subagent();
+        apply(&mut view, tool_result("t1", "Launched", false));
+        apply(&mut view, task_ended("task-1", "t1"));
+        apply(&mut view, task_notified_with(Some("t1"), "First result"));
+
+        resume_subagent(&mut view);
+        apply(&mut view, task_ended("task-1", "m1"));
+        apply(&mut view, task_notified_with(Some("m1"), "Second result"));
+
+        assert_eq!(first_calls_output(&view), Some("Second result"));
+    }
+
+    #[test]
+    fn a_woken_run_without_a_report_gives_the_result_it_ended_with() {
+        let (mut view, _) = view_with_background_subagent();
+        apply(&mut view, tool_result("t1", "Launched", false));
+        apply(&mut view, task_ended("task-1", "t1"));
+        apply(&mut view, task_notified_with(Some("t1"), "First result"));
+
+        apply(&mut view, task_started("task-1", "t1"));
+        apply(&mut view, task_ended("task-1", "t1"));
+        apply(&mut view, task_notified_with(None, "Second result"));
+
+        assert_eq!(first_calls_output(&view), Some("Second result"));
+    }
+
+    /// After a first report, Claude Code gives this result for each later run, even for one that
+    /// handed back no report.
+    #[test]
+    fn a_report_stays_when_a_later_run_only_says_that_it_was_delivered() {
+        let (mut view, _) = view_with_background_subagent();
+        apply(&mut view, tool_result("t1", "Launched", false));
+        apply(&mut view, handback("t1", "First report"));
+        apply(&mut view, task_ended("task-1", "t1"));
+
+        apply(&mut view, task_started("task-1", "t1"));
+        apply(&mut view, task_notified_with(Some("t1"), DELIVERED));
+        let late = first_calls_output(&view).map(str::to_owned);
+        apply(&mut view, task_ended("task-1", "t1"));
+        apply(&mut view, task_notified_with(None, DELIVERED));
+        let woken = first_calls_output(&view).map(str::to_owned);
+        view.process_exited("claude exited".to_owned(), now());
+        view.process_started(ProcessSession::Resumed);
+        apply(&mut view, task_notified_with(Some("t1"), DELIVERED));
+
+        assert_eq!(late.as_deref(), Some("First report"));
+        assert_eq!(woken.as_deref(), Some("First report"));
+        assert_eq!(first_calls_output(&view), Some("First report"));
+    }
+
+    #[test]
+    fn a_late_result_of_an_earlier_run_leaves_the_latest_report() {
+        let (mut view, _) = view_with_background_subagent();
+        apply(&mut view, tool_result("t1", "Launched", false));
+        apply(&mut view, task_ended("task-1", "t1"));
+        resume_subagent(&mut view);
+        apply(&mut view, handback("t1", "Second report"));
+
+        apply(&mut view, task_notified_with(Some("t1"), "First result"));
+
+        assert_eq!(first_calls_output(&view), Some("Second report"));
+    }
+
+    #[test]
+    fn a_report_stays_under_the_next_daemon() {
+        let (mut live, mut calls) = view_with_background_subagent();
+        apply(&mut live, tool_result("t1", "Launched", false));
+        let follow_ups = apply(&mut live, handback("t1", "First report"));
+        let item = live.items()[0].id;
+        assert_eq!(follow_ups, [FollowUp::SubagentReported(item)]);
+        calls[0].reported = true;
+        let mut view = TestAgent::restored_with(
+            AgentView::restore(
+                live.summary().clone(),
+                live.details().clone(),
+                live.commands().to_vec(),
+                live.items().to_vec(),
+            ),
+            &calls,
+        );
+        view.process_started(ProcessSession::Resumed);
+
+        apply(&mut view, task_notified_with(Some("t1"), DELIVERED));
+
+        assert_eq!(first_calls_output(&view), Some("First report"));
+    }
+
+    #[test]
+    fn a_foreground_subagents_report_is_its_calls_output() {
+        let mut view = view();
+        apply(&mut view, agent_call("t1", "Update the docs", false));
+        apply(&mut view, task_started("task-1", "t1"));
+
+        apply(&mut view, handback("t1", "Two pages updated."));
+        apply(&mut view, tool_result("t1", DELIVERED, false));
+
+        assert_eq!(first_calls_output(&view), Some("Two pages updated."));
+        assert_eq!(subagent_statuses(&view), [SubagentStatus::Done]);
+    }
+
+    #[test]
+    fn a_line_under_an_unknown_call_stays_out_of_the_transcript() {
+        let mut view = view();
+        let command = json!({"command": "ls"});
+
+        apply(
+            &mut view,
+            nested(tool_use("t2", "Bash", command.clone()), "unknown"),
+        );
+        apply(
+            &mut view,
+            nested(tool_result("t2", "a.rs", false), "unknown"),
+        );
+        apply(
+            &mut view,
+            nested(
+                json!({"type": "user", "message": {"role": "user", "content": "Look"}}),
+                "unknown",
+            ),
+        );
+        assert_eq!(view.items(), []);
+
+        apply(&mut view, can_use_tool("req-1", "t2", "Bash", command));
+
+        assert!(
+            matches!(bodies(&view).as_slice(), [ItemBody::Approval(_)]),
+            "what it asks still needs an answer"
+        );
     }
 
     #[test]

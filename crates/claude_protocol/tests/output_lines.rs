@@ -437,6 +437,7 @@ fn user_task_notification() {
     assert_eq!(
         TaskNotificationText::parse_all(&text.text),
         [TaskNotificationText {
+            task_id: Some(TaskId::new("b7k2q".to_owned())),
             status: Some(OpenWord::Known(TaskStatus::Killed)),
             summary: Some(
                 "Task \"Wait 60 seconds, then print finished\" was stopped by the user or by the app connected to this session"

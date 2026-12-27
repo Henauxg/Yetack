@@ -104,6 +104,7 @@ Ideas and fixes noted for later. None of them is planned yet.
   - The notification levels of a removed server's agents stay in `prefs.json` for good. Drop them where the app forgets a removed server (`state/machines.rs`), as its files panes are dropped.
   - With no agent selected on its machine, the new agent page fills its folder from the first recent folder before the past sessions arrive, so it can open on an older folder.
   - A background subagent's tool call may set an activity line on an idle agent's sidebar row.
+  - An agent that resumes a past session, starts as a fork, or comes from another machine does not know the calls of its earlier Claude Code subagents. When Claude resumes one of them, its lines stay out of the transcript and the agent map does not list it. Its task still shows among the background tasks, and its requests for an answer still show in the chat.
   - The Ctrl+O dialog may stay open after its agent is removed.
   - On Windows, an agent without a Job Object (if Windows refused to make one) that runs an npm `claude.cmd` loses only `cmd.exe` when stopped; the real `claude` runs on to the end of its turn.
   - In a web link's text, a bare `file://` address without a line, as in `[file:///tmp/a.md](https://example.org)`, shows in code font, since the renderer takes a file reference without a line for a code span's (`render/markdown.rs`). Telling them apart needs a mark on the file reference, of where it came from.

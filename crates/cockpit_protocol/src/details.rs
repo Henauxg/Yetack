@@ -21,7 +21,7 @@ pub struct AgentDetails {
     /// The last context usage Claude Code reported.
     pub context: Option<ContextUsage>,
     pub mcp_servers: Vec<McpServer>,
-    /// Every subagent the agent started, at any depth, in the order they started. Empty when
+    /// Every subagent the agent started, at any depth, in the order they first started. Empty when
     /// missing, so details from an older daemon still load.
     #[serde(default)]
     pub subagents: Vec<Subagent>,
@@ -156,6 +156,7 @@ pub struct Subagent {
     pub agent_type: Option<String>,
     pub run: SubagentRun,
     pub status: SubagentStatus,
+    /// When its latest run started: a Claude Code subagent can work again after it ended.
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     /// `None` until Claude Code reports the subagent's usage, which it may never do.

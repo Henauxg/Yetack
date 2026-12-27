@@ -249,6 +249,7 @@ mod tests {
             named: false,
             taken_up: None,
             options: Vec::new(),
+            subagent_calls: Vec::new(),
         };
         AgentsFile {
             next_agent: AgentId::new(4),
