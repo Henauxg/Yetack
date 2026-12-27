@@ -1432,7 +1432,7 @@ fn outside_reason(path: &Path, folder: &Path) -> Option<String> {
         .components()
         .any(|component| component == Component::ParentDir);
     let outside = goes_up || !read_file::is_inside(path, folder);
-    outside.then(|| format!("{} is outside the allowed folders", path.display()))
+    outside.then(|| format!("{} is outside the agent's folder", path.display()))
 }
 
 fn add(time: Timestamp, duration: Duration) -> Timestamp {
@@ -2332,7 +2332,7 @@ mod tests {
         for path in paths {
             assert_eq!(
                 reason_for(&path, None),
-                Some(format!("{path} is outside the allowed folders"))
+                Some(format!("{path} is outside the agent's folder"))
             );
         }
     }
