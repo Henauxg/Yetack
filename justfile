@@ -96,7 +96,7 @@ build:
 check: check-rust check-js test-js check-python shellcheck check-docs
 
 # Runs the workspace's tests.
-test:
+test: says-without-sccache
     cargo test -q --workspace --locked
     cargo test -q -p cockpit_client --features russh --locked
     cargo test -q -p cockpit_mobile --features app --locked
@@ -105,7 +105,7 @@ test:
 # the workspace's build leaves out.
 
 # Runs clippy as CI does, and finds unused dependencies.
-clippy: needs-rust-1-100
+clippy: needs-rust-1-100 says-without-sccache
     cargo clippy -q --workspace --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_desktop --no-default-features --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
@@ -114,7 +114,7 @@ clippy: needs-rust-1-100
 # Needs the Rust target and the NDK's compiler: see "The mobile app" in docs/development.md.
 
 # Runs clippy on the mobile app's Android code.
-clippy-android: needs-rust-1-100
+clippy-android: needs-rust-1-100 says-without-sccache
     cargo clippy -q -p cockpit_mobile --features app --target aarch64-linux-android --locked {{ deny_warnings }}
 
 # Dictation's crate builds transcribe.cpp and ggml from C++, which takes minutes in a new worktree.
@@ -124,14 +124,14 @@ clippy-android: needs-rust-1-100
 check-fast: fmt-check clippy-fast test-fast check-js test-js check-python shellcheck check-docs
 
 # Runs the workspace's tests without dictation.
-test-fast:
+test-fast: says-without-sccache
     cargo test -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --locked
     cargo test -q -p cockpit_desktop --no-default-features --locked
     cargo test -q -p cockpit_client --features russh --locked
     cargo test -q -p cockpit_mobile --features app --locked
 
 # Runs clippy without dictation.
-clippy-fast: needs-rust-1-100
+clippy-fast: needs-rust-1-100 says-without-sccache
     cargo clippy -q --workspace --exclude cockpit_voice --exclude cockpit_desktop --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_desktop --no-default-features --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
@@ -143,7 +143,7 @@ clippy-fast: needs-rust-1-100
 check-merge: fmt-check clippy-fast check-js check-python shellcheck check-docs
 
 # Runs one crate's tests, with the features `test-fast` gives it.
-test-crate crate:
+test-crate crate: says-without-sccache
     cargo test -q -p {{ crate }} --locked {{ if crate == "cockpit_desktop" { "--no-default-features" } else if crate == "cockpit_client" { "--features russh" } else if crate == "cockpit_mobile" { "--features app" } else { "" } }}
 
 # deno.json sets what they check. Deno must be the dev shell's version, which CI installs too.
