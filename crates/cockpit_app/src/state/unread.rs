@@ -1,6 +1,6 @@
 //! "Mark as unread" from a sidebar row's menu: the row shows its unread dot and bold title again,
-//! as when the agent finishes out of sight, until you select the agent. The mark lives in the
-//! window only, as the one a finish sets.
+//! as when the agent's turn ends out of sight, until you select the agent. Only the app keeps
+//! the mark, like the one that a turn's end sets.
 
 use cockpit_protocol::AgentId;
 

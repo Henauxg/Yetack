@@ -678,6 +678,7 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
         return None;
     };
     let before = entry.summary.status;
+    let turns_before = entry.summary.turns;
     entry.summary = summary;
     resume::summary_changed(entry);
     let summary = &entry.summary;
@@ -701,13 +702,20 @@ fn update_agent(state: &mut AppState, summary: AgentSummary) -> Option<Alert> {
             body,
         });
     }
-    // A turn that ends while background tasks run finishes later, through `hold_finish`.
     let was_busy = matches!(before, AgentStatus::Working | AgentStatus::NeedsYou);
-    if after == AgentStatus::Idle && summary.background_running == 0 && was_busy {
-        finished(state, agent)
-    } else {
-        None
+    if after != AgentStatus::Idle || !was_busy {
+        return None;
     }
+    if summary.background_running > 0 {
+        // The finish comes later, through `hold_finish`. A background subagent can ask between
+        // turns: its answered approval ends no turn, and leaves nothing new to read.
+        let turn_ended = before == AgentStatus::Working || summary.turns > turns_before;
+        if turn_ended {
+            mark_unread_out_of_sight(state, agent);
+        }
+        return None;
+    }
+    finished(state, agent)
 }
 
 /// Holds the finish of an idle agent whose last background task ends, until [`FINISH_HOLD`] has
@@ -776,9 +784,15 @@ pub fn release_finishes(state: &mut AppState, machine: MachineId, now: Instant) 
     alerts
 }
 
+/// Marks the agent unread unless it is selected.
+fn mark_unread_out_of_sight(state: &mut AppState, agent: AgentId) {
+    if state.ui.selected != Some(agent) {
+        state.ui.unread.insert(agent);
+    }
+}
+
 /// Marks the finished agent unread unless it is selected, and announces it.
 fn finished(state: &mut AppState, agent: AgentId) -> Option<Alert> {
-    let selected = state.ui.selected == Some(agent);
     let summary = &state.agents.get(&agent)?.summary;
     let mut body = summary.activity.clone().unwrap_or_default();
     if let Some(progress) = summary.task_progress {
@@ -791,9 +805,7 @@ fn finished(state: &mut AppState, agent: AgentId) -> Option<Alert> {
         ));
     }
     let title = format!("{} finished", summary.title);
-    if !selected {
-        state.ui.unread.insert(agent);
-    }
+    mark_unread_out_of_sight(state, agent);
     Some(Alert {
         agent,
         kind: AlertKind::Finished,
@@ -1298,6 +1310,8 @@ mod tests {
         let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
 
         let turn_ended = update_at(&mut state, AgentStatus::Idle, 2, start);
+        // The user reads the turn's answer meanwhile.
+        state.ui.unread.clear();
         let one_left = update_at(&mut state, AgentStatus::Idle, 1, start);
         let all_ended = update_at(&mut state, AgentStatus::Idle, 0, start);
         let due = next_finish_due(&state, MACHINE);
@@ -1353,6 +1367,7 @@ mod tests {
         let start = Instant::now();
         let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
         update_at(&mut state, AgentStatus::Idle, 1, start);
+        state.ui.unread.clear();
         update_at(&mut state, AgentStatus::Idle, 0, start);
 
         update_at(
@@ -1365,6 +1380,67 @@ mod tests {
 
         assert_eq!(next_finish_due(&state, MACHINE), None);
         assert!(held.is_empty());
+        assert!(!state.is_unread(AgentId::new(1)));
+    }
+
+    #[test]
+    fn a_turn_that_ends_with_background_work_marks_unread_without_an_alert() {
+        for busy in [AgentStatus::Working, AgentStatus::NeedsYou] {
+            let mut state = state_with(vec![summary(1, busy), summary(2, AgentStatus::Idle)]);
+            state.ui.selected = Some(AgentId::new(2));
+            let mut ended = with_background(1, AgentStatus::Idle, 1);
+            ended.turns += 1;
+
+            let alerts = updated(&mut state, 1, ended, Instant::now());
+
+            assert!(alerts.is_empty(), "{busy:?}");
+            assert!(state.is_unread(AgentId::new(1)), "{busy:?}");
+        }
+    }
+
+    /// Work can end without a turn's record, which leaves the count of turns as it was.
+    #[test]
+    fn work_that_ends_without_a_counted_turn_marks_unread() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
+
+        update_at(&mut state, AgentStatus::Idle, 1, Instant::now());
+
+        assert!(state.is_unread(AgentId::new(1)));
+    }
+
+    #[test]
+    fn an_answered_approval_of_a_background_subagent_leaves_a_read_agent_read() {
+        let now = Instant::now();
+        let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
+        update_at(&mut state, AgentStatus::Idle, 1, now);
+        state.ui.unread.clear();
+
+        update_at(&mut state, AgentStatus::NeedsYou, 1, now);
+        update_at(&mut state, AgentStatus::Idle, 1, now);
+
+        assert!(!state.is_unread(AgentId::new(1)));
+    }
+
+    #[test]
+    fn the_selected_agent_stays_read_when_its_turn_ends_with_background_work() {
+        let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
+        state.ui.selected = Some(AgentId::new(1));
+
+        update_at(&mut state, AgentStatus::Idle, 1, Instant::now());
+
+        assert!(!state.is_unread(AgentId::new(1)));
+    }
+
+    #[test]
+    fn background_work_alone_leaves_a_read_agent_read() {
+        let now = Instant::now();
+        let mut state = state_with(vec![summary(1, AgentStatus::Working)]);
+        update_at(&mut state, AgentStatus::Idle, 2, now);
+        state.ui.unread.clear();
+
+        update_at(&mut state, AgentStatus::Idle, 1, now);
+        update_at(&mut state, AgentStatus::Idle, 3, now);
+
         assert!(!state.is_unread(AgentId::new(1)));
     }
 
@@ -1510,9 +1586,12 @@ mod tests {
             start,
         );
 
+        let unread_at_the_turns_end = state.is_unread(AgentId::new(1));
+        state.ui.unread.clear();
         let due = next_finish_due(&state, MACHINE);
         let released = release_finishes(&mut state, MACHINE, start + FINISH_HOLD);
 
+        assert!(unread_at_the_turns_end);
         assert_eq!(due, Some(start + FINISH_HOLD));
         assert!(released.is_empty());
         assert!(state.is_unread(AgentId::new(1)));

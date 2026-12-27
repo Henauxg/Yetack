@@ -999,8 +999,9 @@ pub struct UiState {
     pub terminal_menu: Option<MenuSpot>,
     /// Terminal output the daemon kept, which the page writes before what comes next.
     pub terminal_screens: Vec<Screen>,
-    /// Agents that finished while another one was selected, or that their row's menu marked
-    /// unread (the selected one too): bold title and a white dot, until they are selected.
+    /// Agents whose turn ended or that finished while another one was selected, or that their row's
+    /// menu marked unread (the selected one too): bold title and a white dot, until they are
+    /// selected.
     pub unread: BTreeSet<AgentId>,
     /// The machines whose agents the sidebar folds under their header.
     pub folded_machines: BTreeSet<MachineId>,
