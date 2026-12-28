@@ -2,21 +2,6 @@
 [environment]
 python-version = "3.11"
 
-[src]
-# Copies of dev-standards, which checks them itself.
-exclude = [
-    ".claude/skills/implementation",
-    ".claude/skills/implementation-status",
-    ".claude/skills/review",
-    ".claude/skills/review-architecture",
-    ".claude/skills/review-dev-setup",
-    ".claude/skills/review-documentation",
-    ".claude/skills/review-standard",
-    ".claude/skills/shared",
-    ".claude/skills/update-dev-standards",
-    "docs/standards",
-]
-
 [rules]
 all = "error"
 missing-override-decorator = "ignore" # `typing.override` needs Python 3.12.

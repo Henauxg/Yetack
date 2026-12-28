@@ -56,15 +56,13 @@ This shows a file's purpose at a glance.
 ### Put code in another language in a file of its own
 
 Rust code sometimes passes on code in another language, such as a web view's
-JavaScript, a SQL query, a shell script or a shader. If that code is longer than
-five lines, put it in a file of its language. Put the file beside the Rust file
-that loads it, and name it after the Rust file. Add a suffix if the Rust file
-loads several.
+JavaScript, a SQL script, a shell script or a shader. If that code is longer
+than five lines, put it in a file of its language. Put the file beside the Rust
+file that loads it, and name it after the Rust file. Add a suffix if the Rust
+file loads several.
 
 Load the file with `include_str!` or, if possible, with a macro that checks the
-code as it reads it. For a query, sqlx's `query_file!` does this
-([implementation.md](implementation.md#check-queries-as-the-code-compiles)). The
-path given to `query_file!` starts at the crate's root.
+code as it reads it.
 
 A shorter piece, such as one expression, may stay a string literal.
 
@@ -72,13 +70,18 @@ A shorter piece, such as one expression, may stay a string literal.
 src/
   page.rs             const SCRIPT: &str = include_str!("page.js");
   page.js
-  store.rs            loads store_insert.sql and store_prune.sql
-  store_insert.sql
-  store_prune.sql
+  scene.rs            loads scene_vertex.glsl and scene_fragment.glsl
+  scene_fragment.glsl
+  scene_vertex.glsl
 ```
 
-Exception: a test's input, which may stay inline so that the test reads in one
-piece.
+Exceptions:
+
+- A query in an sqlx macro that
+  [checks it as the code compiles](implementation.md#check-queries-as-the-code-compiles),
+  such as `query!`, stays in the Rust code, even if it is long. The query is
+  easier to read next to its parameters.
+- The input of a test may stay in the test, so that you can read both together.
 
 In its own file, the code gets its language's tools: highlighting and
 completion in the editor, a linter, a formatter, a type checker, and the

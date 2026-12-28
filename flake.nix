@@ -135,8 +135,9 @@
         {
           default = pkgs.mkShell {
             # shaderc's glslc and the Vulkan headers build dictation's GPU module, for `just run-gpu`.
-            # Deno lints, checks and formats the page scripts: CI installs the same version.
-            # Python runs `just update-standard`.
+            # Deno lints, checks and formats the page scripts. It also runs `just update-standard` and the
+            # other scripts copied from dev-standards. CI installs the same version.
+            # Python runs the scripts of experiments/voice-bench.
             nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake pkgs.shaderc pkgs.deno pkgs.python3 ];
             buildInputs = desktopLibraries pkgs ++ [ pkgs.vulkan-headers pkgs.vulkan-loader pkgs.spirv-headers ];
             # The ruff and ty of `just check-python`: those that uv installs do not start on NixOS.

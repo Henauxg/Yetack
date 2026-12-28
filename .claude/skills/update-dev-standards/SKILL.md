@@ -58,8 +58,13 @@ These are the differences from the `implementation` skill:
    may have stopped. Do not change the branch. Report its last commit, its uncommitted
    files and what `/implementation-status docs/update-dev-standards` shows. Recommend
    continuing it or removing it, and stop.
-2. **Copy the new version.** In the worktree, run `python3 docs/standards/update.py
-   [ref]` (`python` on Windows).
+2. **Copy the new version.** In the worktree, run this command. A tag, a branch or a full
+   commit hash can follow it.
+
+   ```sh
+   deno run -A --no-config --lock=docs/standards/deno.lock --frozen docs/standards/update.ts
+   ```
+
    - If the script says that the copy is already the same, remove the worktree and the
      branch. Report that, with any other line that the script printed, and stop.
    - If the script fails, remove the worktree and the branch, report its message, and
@@ -73,10 +78,10 @@ These are the differences from the `implementation` skill:
    easy to review. Then run the same command again, because the new version of the
    script can copy or ask for something that the old one did not. If it copies more
    files, commit them and run it again, until it says that the copy is already the same.
-   Record the start of the plan with `implementation_status.py` only now, because an
+   Record the start of the plan with `implementation_status.ts` only now, because an
    update that copies nothing has no progress to show. If the update changed the
    `implementation` skill, read the worktree's copy of it, and use the worktree's copy
-   of its scripts from now on. Still run `merge_loop.py` from the main checkout.
+   of its scripts from now on. Still run `merge_loop.ts` from the main checkout.
 4. **Adapt the project.** Read the diff of the copied files, except for generated files
    such as `uv.lock` and `dev-standards.json`. Then:
    - Do what the script asks for.
@@ -96,7 +101,7 @@ These are the differences from the `implementation` skill:
    Record a review with `skip` if it has nothing to cover.
 7. **Merge** with a message that says what the update changes for the project, without a
    list of the copied files. Pass it with `-F <file>` even if the branch has only one
-   commit, and keep that file outside the worktree. Wait until `merge_loop.py` ends
+   commit, and keep that file outside the worktree. Wait until `merge_loop.ts` ends
    before you write the report, because the report ends your run.
 
 Add this to the report of the `implementation` skill, before its table:

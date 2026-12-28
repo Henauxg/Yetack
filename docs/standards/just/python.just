@@ -9,7 +9,9 @@ python_code := "."
 # More arguments for ty, such as `--extra-search-path scripts/shared` for a folder that the code adds to its path.
 ty_args := ""
 
-python_standard := source_directory() / "../python"
+# Relative to the project's root, because the absolute path can contain an apostrophe, which sh and
+# PowerShell escape in different ways.
+python_standard := trim_start_match(replace(source_directory(), '\', '/'), replace(justfile_directory(), '\', '/') + "/") / "../python"
 
 # The folder of ruff and ty. A Nix shell names its own in `PYTHON_TOOLS`.
 nix_python_tools := env("PYTHON_TOOLS", "")

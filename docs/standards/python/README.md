@@ -15,6 +15,8 @@ These ten rules apply to all Python code. `just check-python` runs the tools, an
 | [9. Handle files and commands safely](#9-handle-files-and-commands-safely) | tools; review for timeouts, commands passed as a single string, and paths stored as `str` |
 | [10. Write scripts without dependencies](#10-write-scripts-without-dependencies) | review |
 
+Before you write a new script or tool in Python, read the [rule on when to use Python](../develop.md#commands). It asks for TypeScript when possible.
+
 ## 1. Enable every rule of ruff and ty
 
 `ruff` formats and lints the code, and `ty` checks the types. All their stable rules are enabled as errors, except those that [ruff.toml](ruff.toml) and [ty.toml](ty.toml) disable with a reason.
@@ -96,6 +98,6 @@ Declare `bool` parameters as keyword-only, after `*`, so that calls are readable
 
 ## 10. Write scripts without dependencies
 
-A script uses only the standard library, so that it runs without installing anything. Its tests use `unittest`. An application may use packages, including `pytest`, if their versions are pinned.
+A script uses only the standard library, so that it runs without installing anything. The only exception is a library that exists only for Python: pin its version. The tests of a script use `unittest`. An application may use packages, including `pytest`, if their versions are pinned.
 
 `ruff` and `ty` are development tools. [uv.lock](uv.lock) pins their versions and hashes, and `just check-python` installs them with uv. A project's Nix shell can get the same versions from [tools.nix](tools.nix), as [the page on the recipes](../just/README.md#python-code) says.

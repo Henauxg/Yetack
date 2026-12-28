@@ -1,6 +1,6 @@
 ---
 name: review-dev-setup
-description: Compare a project's whole setup with the current dev-standards, on one topic or on all of them - build speed, just recipes, lints, CI, AGENTS.md, Python tools, window tests, and leftovers, such as a recipe that a shared one replaces or a mention of a skill that was renamed. Measures a setting when its gain is unclear, then shows what is applied, missing, not relevant or declined, and changes nothing until the user chooses. Use when asked whether a project follows the current standards in its setup, to evaluate its setup again, or why its builds are slower than they could be. For code, use the review-standard skill. To copy a new version of the standards, use the update-dev-standards skill.
+description: Compare a project's whole setup with the current dev-standards, on one topic or on all of them - build speed, just recipes, lints, CI, AGENTS.md, Python tools, SQL migrations, window tests, and leftovers, such as a recipe that a shared one replaces or a mention of a skill that was renamed. Measures a setting when its gain is unclear, then shows what is applied, missing, not relevant or declined, and changes nothing until the user chooses. Use when asked whether a project follows the current standards in its setup, to evaluate its setup again, or why its builds are slower than they could be. For code, use the review-standard skill. To copy a new version of the standards, use the update-dev-standards skill.
 license: MIT, in LICENSE.txt
 ---
 
@@ -9,7 +9,7 @@ license: MIT, in LICENSE.txt
 This skill compares the settings, recipes and instructions of a project with the
 standards in `docs/standards/`. It finds advice that the project never applied, even if
 that advice is old. `/update-dev-standards` looks only at what changed between two versions,
-and at the few points that `update.py` detects.
+and at the few points that `update.ts` detects.
 
 The review does not change the project.
 
@@ -35,8 +35,11 @@ If the project has no `docs/standards/`, say so, give the link to the
 [instructions](https://github.com/Henauxg/dev-standards#use-it-in-a-project), remove the
 worktree and stop.
 
-In the worktree, run `python3 docs/standards/update.py --check` (`python` on Windows). It
-does not change any file.
+In the worktree, run this command. It does not change any file.
+
+```sh
+deno run -A --no-config --lock=docs/standards/deno.lock --frozen docs/standards/update.ts --check
+```
 
 - If a newer version exists, ask the user whether to update first. Recommend it, because
   the review cannot find advice that the copy does not contain.
@@ -63,9 +66,11 @@ Then read the project's files. The paths of the pages are relative to `docs/stan
 | `build-speed` | `rust/build_speed.md`, `rust/cargo_config.toml` | `.cargo/config.toml`, the profiles in `Cargo.toml`, `.config/hakari.toml`, the recipes that build |
 | `just` | `just/README.md`, `just/*.just`, and `android.md` if the project builds an APK | the `justfile` and the files it imports |
 | `lints` | `just/README.md` ("Adapt them"), `rust/organization.md` ("Format with rustfmt"), `rust/implementation.md` ("Fuzz targets follow the test rules"), `rust/documentation.md` ("Document every public item of library code"), `rust/lints.txt`, `rust/clippy.toml`, `rust/rustfmt.toml` | `[workspace.lints]` and `[lints]`, `clippy.toml`, `rustfmt.toml`, `#![allow(...)]` at the top of the crates, the recipes that run Clippy |
-| `ci` | `just/README.md` ("Python code", "Rules for every recipe"), `rust/build_speed.md` ("Set them up"), `window_tests/README.md`, and `android.md` if the project builds an APK | the CI workflows, compared with what `just check` runs |
+| `ci` | `just/README.md` ("Use them", "Python code", "TypeScript code", "Rules for every recipe"), `rust/build_speed.md` ("Set them up", "Unify the features in a workspace"), `window_tests/README.md`, and `android.md` if the project builds an APK | the CI workflows, compared with what `just check` runs |
 | `agents` | `develop.md` | `AGENTS.md`, `CLAUDE.md` |
 | `python` | `python/README.md`, `just/README.md` ("Python code") | the settings of `ruff` and `ty`, the recipes, the Nix shell |
+| `typescript` | `typescript/README.md`, `typescript/lint_rules.txt`, `just/README.md` ("TypeScript code") | `deno.json` or `deno.jsonc`, `deno.lock`, the recipes that run Deno or Node, scripts, programs and tests in JavaScript |
+| `migrations` | `databases/sqlx.md`, `rust/implementation.md` ("Never change a merged migration"), `databases/sqlfluff.cfg` | the folders of the sqlx migrations, `migrations` and `sql_dialect` in the `justfile`, how CI fetches the history, the Nix shell |
 | `window-tests` | `window_tests/README.md`, `develop.md` ("The user's desktop") | the recipes and test runners that open windows |
 | `leftovers` | the pages of the other topics | the files of the other topics, the scripts, and every mention of a file, a skill or a recipe of dev-standards |
 
@@ -82,7 +87,7 @@ changed after the project was set up:
 
 - a setting, a recipe or a script of the project that does the same as a shared one. For
   example, the project has its own script that hides the windows of the tests, and
-  `run_hidden_window.py` now does this;
+  `run_hidden_window.ts` now does this;
 - a mention of a file, a heading, a skill, a recipe or a variable of dev-standards that no
   longer exists. For example, `AGENTS.md` names a skill that was renamed.
 
@@ -118,6 +123,10 @@ already says when a setting helps.
   start both runs from the same state, such as an empty `target`.
 - Do not measure while another build runs on the computer. Turn off the compiler cache
   by setting `RUSTC_WRAPPER` to an empty value, because it hides the difference.
+  But to find out whether the project needs the helper crate `workspace_hack`, use the
+  cache, with the libraries already in it. Run `just test`, then `just test-crate <crate>`,
+  because Cargo commands that run without `just` do not use the cache. The page recommends
+  that crate only if `sccache` is not enough.
 - If the measurements need several full builds of a large project, show the report first.
   Say what you want to measure and about how long it takes, and ask the user.
 
@@ -128,7 +137,7 @@ Show one table. List the missing points first, starting with the most valuable o
 | # | Topic | Point | State | Now | Expected gain | Work |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | build-speed | Include the shared Cargo settings | missing | `.cargo/config.toml:3` sets only the linker | smaller `target` (not measured) | small |
-| 2 | build-speed | Use `workspace_hack` | declined | "One crate would have to compile the whole engine." | | |
+| 2 | build-speed | Do not optimize the libraries for the tests | declined | "The tests simulate physics, which takes minutes without optimization." | | |
 
 - Say whether a gain was measured. If it was, give both values and the command.
 - For a declined point, give the reason in the column "Now".
@@ -151,12 +160,12 @@ user only declines points, this record is the whole plan.
 
 ```toml
 # Advice of dev-standards that this project does not follow, and the reasons.
-workspace-hack = "One crate would have to compile the whole engine."
+tests-without-optimization = "The tests simulate physics, which takes minutes without optimization."
 ```
 
-- Use the name that `update.py` prints for the suggestion. The script then stops printing
-  it. For any other point, choose a name that identifies the advice, such as
-  `tests-without-optimization`.
+- Use the name that `update.ts` prints for the suggestion. The script then stops printing
+  it. For any other point, choose a name that identifies the advice, as in this
+  example.
 - Write the user's reason. If the user agreed with your recommendation, write the reason
   that you gave there.
 - When the project applies a declined point later, delete its line.

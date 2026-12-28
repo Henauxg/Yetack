@@ -1,0 +1,33 @@
+# The rules that `just check-ts` adds to those that Deno recommends.
+# Deno ignores a name that is not one of its rules, so tests/just_test.ts checks the names.
+ban-untagged-todo
+camelcase
+default-param-last
+eqeqeq
+explicit-function-return-type
+explicit-module-boundary-types
+guard-for-in
+no-boolean-literal-for-arguments
+no-eval
+no-implicit-declare-namespace-export
+no-inferrable-types
+no-node-globals
+no-non-null-asserted-optional-chain
+no-non-null-assertion
+no-process-global
+no-self-compare
+no-sparse-arrays
+no-throw-literal
+no-useless-rename
+single-var-declarator
+triple-slash-reference
+
+# These general rules of Deno 2.9 stay off:
+# - no-await-in-loop: commands often have to run one after the other.
+# - no-console: a program prints.
+# - no-external-import: it refuses every import outside of a file named deps.ts.
+# - no-sync-fn-in-async-fn: a script often has nothing else to do while it reads a file.
+# - no-top-level-await: a script waits for its main function there.
+# - no-undef: the type check finds undefined names, and this rule reports `Temporal` by mistake.
+# - prefer-ascii: text can hold any character.
+# - prefer-primordials: it is for the code of Deno itself.

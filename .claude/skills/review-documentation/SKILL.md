@@ -38,10 +38,11 @@ skill, at `../../standards/writing.md` relative to the skill's folder.
 
 ## 1. Collect the pages
 
-`scope.py`, in the folder of the `review` skill next to this one, lists the changed files
-and the command that shows their changes. Run it with `python3` (or `python`, depending on
-your system) and the target. Omit the target to review the current branch. For a
-path, the script lists every file in it. Keep only the documentation.
+`scope.ts`, in the folder of the `review` skill next to this one, lists the changed files
+and the command that shows their changes. Run
+`deno run -A --no-config <path of scope.ts> [target]`. Omit the target to review the
+current branch. For a path, the script lists every file in it. Keep only the
+documentation.
 
 When you review changes, search the rest of the documentation for the names of the
 commands, options, files and steps that changed. The pages that mention them may now

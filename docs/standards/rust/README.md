@@ -6,10 +6,10 @@ includes API design and implementation choices.
 
 It is our own adaptation of the
 [Google Rust Style Guide](https://google.github.io/styleguide/rustguide.html).
-The rules specific to Chromium and Fuchsia are left out, the flat file layout
-rule is replaced, and our own rules are added (strong types in
-[api_design.md](api_design.md), [dependencies.md](dependencies.md), and
-[build_speed.md](build_speed.md)).
+The rules specific to Chromium and Fuchsia are left out, the rules on the flat
+file layout and on public enums are replaced, and our own rules are added
+(strong types in [api_design.md](api_design.md),
+[dependencies.md](dependencies.md), and [build_speed.md](build_speed.md)).
 
 | file | covers |
 | --- | --- |

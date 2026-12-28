@@ -15,14 +15,28 @@ cargo_scope := "--workspace --all-features"
 # The lints of the Rust standard, as arguments for clippy.
 clippy_lints := prepend("-D clippy::", read(source_directory() / "../rust/lints.txt"))
 
-python := if os() == "windows" { "python" } else { "python3" }
+# The folders of the project's sqlx migrations, such as `migrations`. Without one, no recipe looks for them.
+migrations := ""
 
-hack_script := "docs/standards/rust/workspace_hack.py"
+# The database of the migrations, as sqlfluff names it, such as `postgres`.
+sql_dialect := "sqlite"
+
+# The scripts need every permission, because Deno does not limit the programs that they start, such as git.
+migrations_script := "deno run -A --no-config docs/standards/databases/migrations.ts"
+
+# `update.ts` and `workspace_hack.ts` use a package, which the lock file pins. Each recipe adds the script's path.
+locked_script := "deno run -A --no-config --lock=docs/standards/deno.lock --frozen docs/standards/"
 
 # Cargo takes the compiled libraries from sccache where it is installed. An empty RUSTC_WRAPPER turns it off.
 export RUSTC_WRAPPER := env("RUSTC_WRAPPER", if os() == "windows" { `(Get-Command sccache -ErrorAction Ignore).Name` } else { `command -v sccache || true` })
 # Without this, Cargo compiles most libraries that use macros again in each worktree.
 export SCCACHE_CACHE_PROC_MACROS := env("SCCACHE_CACHE_PROC_MACROS", "1")
+# Without this, each worktree compiles again every library that reads a path in `target`, such as
+# serde. It also compiles again every library that uses one of them.
+export SCCACHE_BASEDIRS_GIT_ROOT := env("SCCACHE_BASEDIRS_GIT_ROOT", "true")
+# Without this, a library that reads the path of its own folder with `env!` could get the path of another
+# worktree. build_speed.md says what to do in the cases that remain.
+export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS := env("SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS", "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
 # If its server ends during a build, sccache compiles without it instead of failing.
 export SCCACHE_IGNORE_SERVER_IO_ERROR := env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")
 
@@ -36,12 +50,20 @@ check-rust: fmt-check clippy docs test
 fmt: fmt-rust
 
 # Formats the Rust code.
-fmt-rust:
+fmt-rust: fmt-migrations
     {{ cargo_fmt }} --all
 
 # Checks the format of the code.
-fmt-check:
+fmt-check: check-migrations
     {{ cargo_fmt }} --all -- --check
+
+# Formats the sqlx migrations that the default branch does not have yet, in a project that has some.
+fmt-migrations:
+    {{ if migrations == "" { "" } else { migrations_script + " --dialect " + sql_dialect + " " + migrations } }}
+
+# Checks the format of the new sqlx migrations, and that the merged ones did not change.
+check-migrations:
+    {{ if migrations == "" { "" } else { migrations_script + " --check --dialect " + sql_dialect + " " + migrations } }}
 
 # Cargo before 1.100 ignores `build.warnings`, and says nothing.
 [private]
@@ -62,11 +84,11 @@ clippy: needs-rust-1-100 says-without-sccache check-workspace-hack
 
 # Checks that the crate workspace_hack is up to date, in a project that has it.
 check-workspace-hack:
-    {{ if path_exists(justfile_directory() / ".config/hakari.toml") == "true" { python + " " + hack_script + " --check" } else { "" } }}
+    {{ if path_exists(justfile_directory() / ".config/hakari.toml") == "true" { locked_script + "rust/workspace_hack.ts --check" } else { "" } }}
 
 # Sets up the crate workspace_hack, or updates it after a change to the dependencies.
 update-workspace-hack:
-    {{ python }} {{ hack_script }}
+    {{ locked_script }}rust/workspace_hack.ts
 
 # Builds the docs, where a warning, such as a broken link, is an error.
 docs: says-without-sccache
@@ -76,7 +98,7 @@ docs: says-without-sccache
 test: says-without-sccache
     cargo test -q {{ cargo_scope }} --locked
 
-# `merge_loop.py` runs these two when the default branch moved after every check passed.
+# `merge_loop.ts` runs these two when the default branch moved after every check passed.
 
 # Checks a finished branch again once it holds the newer default branch: all but the tests and the docs.
 check-merge: fmt-check clippy
@@ -87,4 +109,4 @@ test-crate crate: says-without-sccache
 
 # Copies the coding standards and the skills of dev-standards, staged: its main branch, or a tag, a branch or a full commit hash.
 update-standard ref="main":
-    {{ python }} docs/standards/update.py '{{ ref }}'
+    {{ locked_script }}update.ts '{{ ref }}'

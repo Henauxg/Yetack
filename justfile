@@ -137,7 +137,7 @@ clippy-fast: needs-rust-1-100 says-without-sccache
     cargo clippy -q -p cockpit_client --features russh --all-targets --locked {{ deny_warnings }}
     cargo clippy -q -p cockpit_mobile --features app --all-targets --locked {{ deny_warnings }}
 
-# `merge_loop.py` runs these two when main moved after every check passed (docs/standards/just/README.md).
+# `merge_loop.ts` runs these two when main moved after every check passed (docs/standards/just/README.md).
 
 # Checks a finished branch again once it holds the newer main: `check-fast` without the tests.
 check-merge: fmt-check clippy-fast check-js check-python shellcheck check-docs

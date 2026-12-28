@@ -254,6 +254,46 @@ Use `format!()` or `write!()`:
 They allocate less than `+`, and standard format strings are better than a
 templating syntax of our own.
 
+### Do not store a path of the build in a program
+
+Do not keep a path of the source folder or of `target` in a library or a
+program. Such a path can come from `env!("CARGO_MANIFEST_DIR")`,
+`env!("OUT_DIR")`, a variable that a build script or `.cargo/config.toml` sets,
+or the code that a procedural macro generates. The path is wrong when the
+program runs on another computer. It can also be wrong in another worktree,
+because [`sccache`](build_speed.md#reuse-the-compiled-libraries-in-every-worktree)
+can reuse a library that was compiled elsewhere.
+
+- To use a file of the project, put its content in the program with
+  `include_str!`, `include_bytes!` or `include!`. The path in these macros can
+  use `env!`, because only the content is stored.
+- To open a file while the program runs, find it from the folder of the
+  executable, an argument or the configuration.
+
+```rust
+// Good: the program contains the text.
+const HELP: &str = include_str!("../assets/help.txt");
+
+// Bad: the program looks for the file in the folder where it was compiled.
+let help = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/help.txt"))?;
+```
+
+Tests, benchmarks, build scripts and development tools can use such paths, for
+example `env!("CARGO_MANIFEST_DIR")`. They run in the worktree that compiled
+them, and `sccache` does not cache programs. A library that only they use can
+store `env!("CARGO_MANIFEST_DIR")`, but no other path of the build.
+
+If another library must store such a path, use `env!("CARGO_MANIFEST_DIR")`
+somewhere in its code. `sccache` then keeps a separate copy of the library for
+each worktree. If the code does not use it yet, add this constant:
+
+```rust
+// This library stores a path, so sccache must not share it between worktrees.
+const _: &str = env!("CARGO_MANIFEST_DIR");
+```
+
+This does not help for C and C++ code that a build script compiles.
+
 ### Do not run code before `main()`
 
 Do not make code run before `main()`, for example with the
@@ -284,9 +324,9 @@ there.
 Send each query to the database through a library that checks it as the code
 compiles. The library must check the SQL against the database's schema, and the
 types of the parameters and of the rows that the query returns. sqlx's `query!`,
-`query_as!`, `query_scalar!` and `query_file!` macros check it against a
-database, or against the query data that `cargo sqlx prepare` saves. Diesel's
-query builder checks it through Rust's types.
+`query_as!` and `query_scalar!` macros check it against a database, or against
+the query data that `cargo sqlx prepare` saves. Diesel's query builder checks it
+through Rust's types.
 
 Clippy bans sqlx's `query`, `query_as`, `query_scalar` and `QueryBuilder`. If SQL
 must be built as the program runs, add an `expect` attribute. Clippy does not
@@ -310,6 +350,19 @@ let user = sqlx::query_as::<_, User>("SELECT id, name FROM users WHERE id = $1")
 A query is code in a language the Rust compiler does not read. If a library
 checks it as the code compiles, a typo or a change to the schema makes the build
 fail, instead of a request in production.
+
+### Never change a merged migration
+
+A migration can change on its branch. Once the default branch has it, do not
+change, rename or delete the file. Write a new migration instead.
+
+sqlx stores a checksum of each migration that it applies. When the program
+starts, sqlx returns an error if the file has changed, even in a comment, or if a
+migration that it applied is missing.
+
+If the project uses sqlx, give the folders of its migrations to the shared
+recipes, as described in [sqlx migrations](../databases/sqlx.md).
+`just check` then finds these changes, and `just fmt` formats the new migrations.
 
 ## Macros
 
@@ -336,6 +389,18 @@ textual code generation. Use it for simple generation.
 A procedural macro is worth these costs if it checks what the compiler cannot.
 For example, sqlx's query macros check SQL against the database's schema
 ([Check queries as the code compiles](#check-queries-as-the-code-compiles)).
+
+### Declare the files that a procedural macro reads
+
+If a procedural macro of the project reads a file, also generate this line, with
+the absolute path of the file:
+
+```rust
+const _: &[u8] = include_bytes!("<absolute path of the file>");
+```
+
+Otherwise, Cargo and `sccache` do not detect a change to the file. They can then
+reuse a crate that was compiled with another version of it.
 
 ## Unsafe code
 

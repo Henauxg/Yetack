@@ -17,7 +17,7 @@ The steps are those of the `implementation` skill, with these of the project's o
   Delete `docs/mockups/<topic>/` in the branch's last commit before the merge, so that `main` never holds it.
 - Run `just fmt` and `just check-fast` in the dev shell before a commit.
   `just check-fast` leaves out the docs' build, and dictation, whose C++ build takes minutes: run `just check` instead for a change to dictation.
-  So merge with `merge_loop.py <branch> --check "just check-fast"`, but for a change to dictation.
+  So merge with `merge_loop.ts <branch> --check "just check-fast"`, but for a change to dictation.
 - When a change touches both the daemon and the desktop app, run `/review fix` in two agents at once, one per side, each over the whole branch.
 - The merge is the maintainer's. Working for a contributor, stop before it and open a pull request, as [CONTRIBUTING.md](CONTRIBUTING.md) says.
 

@@ -1,13 +1,13 @@
 ---
 name: review-standard
-description: Review Rust and Python code against their coding standards (the project's copies, or those that come with this skill), for a pull request, a branch, the working tree or a path. With the `fix` argument, fix what does not comply, in passes, until the code complies. Use when asked to review Rust or Python changes against the standard, check compliance, or make code compliant.
+description: Review Rust, Python and TypeScript code against their coding standards (the project's copies, or those that come with this skill), for a pull request, a branch, the working tree or a path. With the `fix` argument, fix what does not comply, in passes, until the code complies. Use when asked to review Rust, Python or TypeScript changes against the standard, check compliance, or make code compliant.
 license: MIT, in LICENSE.txt
 ---
 
 # Review code against the coding standard
 
-This skill checks that Rust and Python code follows its coding standard. With `fix`,
-it also corrects the code. It does not check whether the code works. Use `/review`
+This skill checks that Rust, Python and TypeScript code follows its coding standard. With
+`fix`, it also corrects the code. It does not check whether the code works. Use `/review`
 for that.
 
 ## Where to find the standard
@@ -24,6 +24,9 @@ The Python standard is the `python/` folder next to the Rust one. It contains
 `README.md`, `ruff.toml`, `ty.toml` and the files that install both tools. Read and
 apply only the standards for the languages under review. The "Python code" section below
 describes the differences for Python.
+
+The TypeScript standard is the `typescript/` folder next to them. It contains `README.md`,
+`lint_rules.txt` and `compiler_options.ts`, which checks the project's compiler options.
 
 ## Arguments
 
@@ -42,14 +45,17 @@ describes the differences for Python.
 
 - Rust code: `.rs` files, and the `[lints]` section in the `Cargo.toml` of each changed
   crate.
-- Python code: `.py` files, except the files copied from dev-standards, which the
-  Python standard's `ruff.toml` excludes by name.
+- Python code: `.py` files.
+- TypeScript and JavaScript code outside of web pages, except the files copied from
+  dev-standards, which `docs/standards/dev-standards.json` lists. Also `deno.json` or
+  `deno.jsonc`, `deno.lock`, and the recipes that run Deno or Node.
 - When you review changes, judge only the changed lines and the items they belong to.
   Use the surrounding code as context, but do not report violations in it. When you
   review a path, judge all of its code.
 - Accept a deviation that the code already justifies, with
-  `#[expect(lint, reason = "...")]`, `# ruff: ignore[rule] reason` or a comment that
-  explains the decision. Check that the reason is valid.
+  `#[expect(lint, reason = "...")]`, `# ruff: ignore[rule] reason`,
+  `// deno-lint-ignore rule -- reason` or a comment that explains the decision. Check
+  that the reason is valid.
 
 ## 1. Read the standard
 
@@ -65,11 +71,10 @@ recommendations, so report them as such.
 
 ## 2. Collect the code to review
 
-`scope.py`, in the folder of the `review` skill next to this one, lists the files to
-review, the command that shows their changes, and the crates that contain them. Run it
-with `python3` (or `python`, depending on your system) and the target. Omit the target
-to review the current branch. This skill only needs the `.rs`, `.py` and `Cargo.toml`
-files.
+`scope.ts`, in the folder of the `review` skill next to this one, lists the files to
+review, the command that shows their changes, and the crates that contain them. Run
+`deno run -A --no-config <path of scope.ts> [target]`. Omit the target to review the
+current branch. This skill only needs the files listed under "What to review".
 
 A fuzz crate (`<crate>/fuzz/`) is outside the workspace, so check that one of the
 project's recipes lints it.
@@ -131,11 +136,38 @@ Follow the same steps, with these differences:
   `ruff check`, each with `--config <python standard>/ruff.toml`. Also run
   `ty check --config-file <python standard>/ty.toml` three times, with
   `--python-platform` set to `linux`, `darwin` and `win32`.
+- **New scripts and tools:** report those that the change adds in Python, because
+  `develop.md` asks for TypeScript when possible. Do not report them if the project's
+  `AGENTS.md` asks for Python, or if you can see that the user agreed to use Python.
+  In fix mode, ask for a decision instead of rewriting them.
 - **When you read the code**, start with what the tools cannot detect: dicts and tuples
   that should be a dataclass, strings that should be an `Enum`, long `try` blocks,
   mutable state, commands without a timeout, and ignores without a valid reason.
 - **After a fix**, format with `just fmt-python`, or `ruff format` with the same
   settings, and run the project's Python tests.
+- **Ask for a decision** before you change the format of a file that the code saves, or
+  the output or arguments of a script.
+
+## TypeScript code
+
+Follow the same steps, with these differences:
+
+- **The standard** is a single page. Cite a rule as
+  `typescript/README.md, "12. Start other programs safely"`.
+- **The tools:** run `just check-ts`. If the project does not have it, run
+  `deno fmt --check`, `deno lint` and `deno check` on the files under review. Run
+  `deno lint` a second time with the names in `lint_rules.txt`, separated by commas:
+  `--rules-include=<names>`. This option replaces the rules that the project's settings
+  include, so both runs are needed. Also run
+  `deno run --frozen --config <settings> --check <typescript standard>/compiler_options.ts`
+  from the project's root, where `<settings>` is its `deno.json` or `deno.jsonc`.
+- **When you read the code**, start with what the tools cannot detect: promises without an
+  `await`, `as` without a reason, a `string` that should be a union, types with optional
+  fields that should be a union, `catch` blocks that handle more than the expected error or
+  lose the original one, mutable state, programs without a time limit, and ignores without a
+  valid reason.
+- **After a fix**, format with `just fmt-ts` or `deno fmt <files>`, and run the tests of the
+  code that you changed.
 - **Ask for a decision** before you change the format of a file that the code saves, or
   the output or arguments of a script.
 
@@ -195,5 +227,6 @@ At the end, ask the user about each one, and give your recommendation.
 
 - the passes you ran and the fixes made in each one (file and line, rule);
 - what remains, and why;
-- the commands you ran and their results: formatting, Clippy, `cargo check`,
-  `cargo test`, and for Python `ruff`, `ty` and the tests.
+- the commands you ran and their results. For Rust: formatting, Clippy, `cargo check` and
+  `cargo test`. For Python: `ruff`, `ty` and the tests. For TypeScript: `just check-ts`
+  and the tests.

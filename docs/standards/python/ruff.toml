@@ -1,19 +1,6 @@
 # Every finished rule of ruff, minus those that this file turns off with the reason.
 line-length = 100
 target-version = "py311"
-# Copies of dev-standards, which checks them itself.
-extend-exclude = [
-    ".claude/skills/implementation",
-    ".claude/skills/implementation-status",
-    ".claude/skills/review",
-    ".claude/skills/review-architecture",
-    ".claude/skills/review-dev-setup",
-    ".claude/skills/review-documentation",
-    ".claude/skills/review-standard",
-    ".claude/skills/shared",
-    ".claude/skills/update-dev-standards",
-    "docs/standards",
-]
 
 [lint]
 # Only the unfinished rules named here are on. Preview also has ruff call each rule by its name.

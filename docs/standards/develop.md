@@ -5,7 +5,7 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 ## Changes
 
 - The user makes the decisions. Ask before making a design change or doing anything outside the request, and start with your recommendation.
-- Ask before you add a dependency, unless the language's standard allows it. Only the Rust standard allows some, in [rust/dependencies.md](rust/dependencies.md).
+- Ask before you add a dependency, unless the language's standard allows it. The Rust standard allows some, in [rust/dependencies.md](rust/dependencies.md), and the TypeScript standard allows Deno's standard library.
 - Create a branch and a worktree for each task, because several sessions may work at the same time. Keep the main checkout on a clean default branch, and use it only to merge and push.
 - Follow the `implementation` skill for any code change, even if the user did not type `/implementation`. It describes all the steps: branch, checks, reviews, merge and CI.
 - Add a test with each bug fix, and check that the test fails without the fix.
@@ -34,7 +34,7 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 
 ## The user's desktop
 
-- During tests and trials, do not open windows on the user's desktop or take the keyboard, unless the user asks to see the windows. Run each command that opens windows with `python docs/standards/window_tests/run_hidden_window.py <command>`, as described in [window_tests/](window_tests/README.md). If it cannot hide windows on the current system, ask the user before you show them.
+- During tests and trials, do not open windows on the user's desktop or take the keyboard, unless the user asks to see the windows. Run each command that opens windows with `deno run -A --no-config docs/standards/window_tests/run_hidden_window.ts <command>`, as described in [window_tests/](window_tests/README.md). If it cannot hide windows on the current system, ask the user before you show them.
 - On the user's computer, set `SHOW_WINDOW=1` only if the user asks for it, because it shows the windows on their desktop.
 - During tests and trials, make servers and scripts listen on `127.0.0.1`, never on `0.0.0.0`. Windows and macOS can show a firewall prompt on the user's desktop when a program listens on `0.0.0.0`. If another device must connect, ask the user first.
 - Never record, capture or watch the user's desktop without asking. Look only at the windows that you opened, and capture the window itself instead of an area of the screen.
@@ -43,5 +43,7 @@ These rules apply to every change in every project. The project's `AGENTS.md` ad
 
 - Use the recipes of the project's `justfile`, such as `just check`, instead of the commands they run.
 - Build and test with a quiet flag (`cargo -q` or the equivalent) to keep the output short. If a quiet run fails without showing the reason, run it again without the flag.
+- If you need to write a non-Rust test script or tool, use TypeScript when possible. Use Python only if the script or tool needs a library that exists only for Python, and ask the user first.
 - If the project has Python code, follow the [Python standard](python/README.md), and check the code with `ruff` and `ty` through [python.just](just/README.md#python-code).
+- Outside of web pages, write TypeScript instead of JavaScript, run it with Deno instead of Node, and follow the [TypeScript standard](typescript/README.md).
 - If the project builds an APK, follow [android.md](android.md).

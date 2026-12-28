@@ -1,10 +1,12 @@
 # Just recipes
 
-All projects use [just](https://just.systems) to run their commands, with the same recipe names, so that people and agents can use the same commands in every project. `rust.just` contains the shared recipes for Rust, and `python.just` those for Python.
+All projects use [just](https://just.systems) to run their commands, with the same recipe names, so that people and agents can use the same commands in every project. `rust.just` contains the shared recipes for Rust, `python.just` those for Python, and `typescript.just` those for TypeScript.
 
 ## Use them
 
-Install just 1.39 or later, and add this at the top of the project's `justfile`:
+Install just 1.39 or later and [Deno](https://docs.deno.com/runtime/) 2.9 or later on each computer and in CI. Some recipes run a script with Deno. To install Deno on Windows, run `winget install DenoLand.Deno`.
+
+Then add this at the top of the project's `justfile`:
 
 ```just
 import 'docs/standards/just/rust.just'
@@ -21,12 +23,13 @@ Define `default` in the project's own `justfile`, because `just` without argumen
 | Recipe | What it does | Requirements |
 | --- | --- | --- |
 | `fmt-check` | Checks the formatting | nightly rustfmt: `rustup toolchain install nightly --profile minimal --component rustfmt` |
-| `check-workspace-hack` | Checks that the crate [`workspace_hack`](../rust/build_speed.md#unify-the-features-in-a-workspace) is up to date, if the project has it. `clippy` runs it first. | `cargo-hakari`, if the project has the crate |
+| `check-migrations` | Checks the project's [sqlx migrations](../databases/sqlx.md), if it has any. `fmt-check` runs it first. | Deno, if the project sets `migrations`. uv too, if there is a new migration. |
+| `check-workspace-hack` | Checks that the crate [`workspace_hack`](../rust/build_speed.md#unify-the-features-in-a-workspace) is up to date, if the project has it. `clippy` runs it first. | Deno and `cargo-hakari`, if the project has the crate |
 | `clippy` | Runs Clippy with the [standard's lints](../rust/lints.txt) and reports unused dependencies. Warnings are errors. | Rust 1.100 or later (fails with an older version) |
 | `docs` | Builds the docs. Warnings are errors. | |
 | `test` | Runs the tests | |
 
-Two more recipes are used by `merge_loop.py`, the script that the `implementation` skill uses to merge. If the default branch changes after all the checks passed on a branch, the script merges it into the branch and runs only these recipes:
+Two more recipes are used by `merge_loop.ts`, the script that the `implementation` skill uses to merge. If the default branch changes after all the checks passed on a branch, the script merges it into the branch and runs only these recipes:
 
 | Recipe | What it does |
 | --- | --- |
@@ -35,7 +38,7 @@ Two more recipes are used by `merge_loop.py`, the script that the `implementatio
 
 CI runs the remaining tests after the push. If this is not enough for a project, replace these two recipes with ones that check more.
 
-`just update-workspace-hack` sets up the crate `workspace_hack`, or updates it after a change to the dependencies. `just fmt` formats the code, and `just update-standard` updates the project's copy of this repository.
+`just update-workspace-hack` sets up the crate `workspace_hack`, or updates it after a change to the dependencies. `just fmt` formats the code and the new migrations, and `just update-standard` updates the project's copy of this repository.
 
 ## Python code
 
@@ -75,11 +78,33 @@ If the project uses direnv with nix-direnv, also add this line to its `.envrc`, 
 watch_file docs/standards/python/tools.nix docs/standards/python/uv.lock
 ```
 
-- **Select the code to check:** `python_code := "scripts tools"`. By default, the recipes check the whole project except the files copied from this repository.
+- **Select the code to check:** `python_code := "scripts tools"`. By default, the recipes check the whole project.
 - **Tell ty where to find modules**, if the code adds their folder to `sys.path` at runtime: `ty_args := "--extra-search-path scripts/shared"`.
-- **Use custom ruff settings:** create a file that starts with `extend = "docs/standards/python/ruff.toml"`, and set `ruff_settings := "ruff.toml"`. An editor that detects this file also reports problems in the files copied from this repository. The recipe excludes them.
+- **Use custom ruff settings:** create a file that starts with `extend = "docs/standards/python/ruff.toml"`, and set `ruff_settings := "ruff.toml"`.
 
-`python.just` does not contain any `set` line. If the project does not import `rust.just`, add `set allow-duplicate-variables` and a `windows-shell` setting to its `justfile`.
+`python.just` does not contain any `set` line. If the project does not import `rust.just`, add these lines to its `justfile`:
+
+```just
+set allow-duplicate-variables
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+```
+
+## TypeScript code
+
+If the project has TypeScript code outside of web pages, import `docs/standards/just/typescript.just` in the same way. Add `check-ts` to `check` and `check-merge`, and `fmt-ts` to `fmt`.
+
+| Recipe | What it does |
+| --- | --- |
+| `check-ts` | Checks the project's compiler options, the formatting, the types, the lock file and the lint rules. The lint rules are those that Deno recommends and those in [lint_rules.txt](../typescript/lint_rules.txt). |
+| `fmt-ts` | Formats the code |
+
+Install Deno as described in [Use them](#use-them). Both recipes also need the `deno.json` that the [TypeScript standard](../typescript/README.md#3-format-lint-and-check-with-deno) shows, and at least one TypeScript file. The standard also explains how to turn off a lint rule.
+
+If the project does not import `rust.just`, add this line to its `justfile`, unless the line is already there:
+
+```just
+set windows-shell := ["powershell.exe", "-NoLogo", "-Command"]
+```
 
 ## Adapt them
 
@@ -89,7 +114,7 @@ A recipe or variable in the project's `justfile` replaces the shared one with th
 
   ```just
   # Runs every check.
-  check: check-rust check-js
+  check: check-rust check-links
   ```
 
   If the new check is fast, add it to `check-merge` too.

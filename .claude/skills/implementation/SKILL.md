@@ -23,26 +23,25 @@ when the user has a decision to make.
 
 ## The scripts
 
-Five scripts do the mechanical steps. They require Python 3.11 or later. Run them
-with `python3`, or with `python` if that is the command's name on your system.
-`<skills>` is the folder that contains this skill's folder, usually
-`.claude/skills`.
+Five scripts do the mechanical steps. They require Deno 2.9 or later. Run each one with
+`deno run -A --no-config <path of the script>`. The commands below leave out this part.
+`<skills>` is the folder that contains this skill's folder, usually `.claude/skills`.
 
-`<skills>/implementation-status/implementation_status.py` records the progress of
+`<skills>/implementation-status/implementation_status.ts` records the progress of
 the work. Run it from the plan's worktree. `/implementation-status` can then show
 the progress, even in a later conversation:
 
 ```sh
-implementation_status.py start "<the plan, in a few words>"  # once its branch exists
-implementation_status.py set implement waiting "1 of 4 points"  # after each point
-implementation_status.py set implement done "4 of 4 points"
-implementation_status.py run checks -- just check  # runs it, and records how it went
-implementation_status.py set review waiting "pass 1 is running"  # when it starts
-implementation_status.py set review waiting "pass 1: 3 bugs fixed, pass 2 is running"
-implementation_status.py set review done "3 bugs fixed"
-implementation_status.py set review-standard done "nothing to fix"
-implementation_status.py set review-documentation done "2 sentences fixed"
-implementation_status.py set merge waiting "waits for your answer"
+implementation_status.ts start "<the plan, in a few words>"  # once its branch exists
+implementation_status.ts set implement waiting "1 of 4 points"  # after each point
+implementation_status.ts set implement done "4 of 4 points"
+implementation_status.ts run checks -- just check  # runs it, and records how it went
+implementation_status.ts set review waiting "pass 1 is running"  # when it starts
+implementation_status.ts set review waiting "pass 1: 3 bugs fixed, pass 2 is running"
+implementation_status.ts set review done "3 bugs fixed"
+implementation_status.ts set review-standard done "nothing to fix"
+implementation_status.ts set review-documentation done "2 sentences fixed"
+implementation_status.ts set merge waiting "waits for your answer"
 ```
 
 - Record each review with `set <step> waiting "<pass>"` when it starts. Record it again
@@ -57,12 +56,12 @@ implementation_status.py set merge waiting "waits for your answer"
 - Run the checks with `run`, so that the table shows the results. If the change needs
   several commands, give them to `just` together, as in step 4. Use `set checks done`
   only for a known failure (step 5), such as
-  `implementation_status.py set checks done "1 known failure: <test>"`, to record
+  `implementation_status.ts set checks done "1 known failure: <test>"`, to record
   checks that already passed without `run`, or to end a failure that you recorded by
-  hand, once every check passes. `merge_loop.py` does not run the checks again on that
+  hand, once every check passes. `merge_loop.ts` does not run the checks again on that
   code.
 - A failure recorded with `set checks failed` stays until the code changes, until every
-  check passes in `merge_loop.py`, or until you record the checks as `done`. A command
+  check passes in `merge_loop.ts`, or until you record the checks as `done`. A command
   that passes with `run` does not end it, even `just check`.
 - The states are `done`, `waiting`, `failed`, and `skip` for a step that does not
   apply. Use `waiting` for a step that is running, and `waiting` or `failed` for a
@@ -71,8 +70,8 @@ implementation_status.py set merge waiting "waits for your answer"
   important step, such as testing the change in the app.
 - The script tracks the merge, the push and CI automatically.
 
-The other scripts are `merge_loop.py` and `merge.py` (step 6) and `repeat_test.py`
-(step 5) in `<skills>/implementation/`, and `<skills>/review/scope.py`, which
+The other scripts are `merge_loop.ts` and `merge.ts` (step 6) and `repeat_test.ts`
+(step 5) in `<skills>/implementation/`, and `<skills>/review/scope.ts`, which
 `/review` uses. Run a script with `--help` to see its arguments.
 
 ## 1. Read how the project works
@@ -113,7 +112,7 @@ a new dependency that `develop.md` tells you to ask about, or the way the code i
 divided into parts.
 
 Do not merge the default branch into the plan's branch during the work, unless the branch
-needs something from it. `merge_loop.py` does it just before the merge (step 6).
+needs something from it. `merge_loop.ts` does it just before the merge (step 6).
 
 If possible, try the change in the running program in addition to the tests.
 
@@ -124,14 +123,14 @@ as interface tests. Use one command, the same that you will give to `--check` in
 For example, in a project that has the recipe `test-window`:
 
 ```sh
-implementation_status.py run checks -- just check test-window
+implementation_status.ts run checks -- just check test-window
 ```
 
 When everything passes, run these reviews:
 
 1. `/review`.
-2. `/review-standard`, if the change has Rust or Python code. Start it after you
-   commit the fixes from the first review.
+2. `/review-standard`, if the change has Rust, Python, TypeScript or JavaScript code.
+   Start it after you commit the fixes from the first review.
 3. `/review-documentation`, if the change adds or edits documentation, or changes
    something that the documentation describes, such as a command, an option or a
    default value. Start it last, because the fixes of the other reviews can also
@@ -152,8 +151,8 @@ misses.
    you reject them. If a finding needs a decision, ask the user. After the fixes, run
    only the tests of the changed crates or modules and the interface tests of the
    changed screens, even if the fix mode asks for more. Run them directly, without
-   `implementation_status.py run checks`, because the table would then show the checks
-   as done. Because the code changed, `merge_loop.py` runs every check before the merge.
+   `implementation_status.ts run checks`, because the table would then show the checks
+   as done. Because the code changed, `merge_loop.ts` runs every check before the merge.
 3. **Commit, record the pass, and send the fixes back** to the same agent, with your
    reasons for the findings you rejected. The agent checks the fixes and looks for new
    problems that they cause. If that agent is no longer available, start a new one and
@@ -179,19 +178,19 @@ Sort the problems that remain after the reviews:
 
 ## 5. Check the final state
 
-`merge_loop.py` merges the default branch into the branch and runs the checks (step 6), so
+`merge_loop.ts` merges the default branch into the branch and runs the checks (step 6), so
 do not run them before you ask the user about the merge. If the code changed since every
 check passed, for example because of the review fixes, the script runs all of them. Until
 then, the table shows that the checks must run again. If only the default branch changed,
 the script runs the fewer checks that `docs/standards/just/README.md` describes.
 
-If you use `merge.py`, or if another person merges the branch, merge the default branch
+If you use `merge.ts`, or if another person merges the branch, merge the default branch
 into the branch and run every check yourself before you ask.
 
 A failure is a known failure only if it also happens on the default branch.
 
 If a Rust test seems flaky, run
-`repeat_test.py <crate> <test's whole name> --main`. It runs the test many times,
+`repeat_test.ts <crate> <test's whole name> --main`. It runs the test many times,
 alone and alongside other tests, on this branch and on the default branch.
 
 ## 6. Merge or ask
@@ -210,18 +209,18 @@ these conditions are met:
 If a condition is not met, tell the user which one, and ask as you would without
 `auto`.
 
-If all the conditions are met, run `merge_loop.py` as described below. If a check then
+If all the conditions are met, run `merge_loop.ts` as described below. If a check then
 fails, follow the steps for a script that stops. They also apply with `auto`.
 
 If a review is recorded as `failed`, say in the question what remains: each open finding,
 or the fix that was not reviewed. If the user accepts it, pass `--accept` with `review`,
-`review-standard` or `review-documentation` to `merge_loop.py`:
-`merge_loop.py <branch> --accept review`.
+`review-standard` or `review-documentation` to `merge_loop.ts`:
+`merge_loop.ts <branch> --accept review`.
 
 - Only the user can accept findings. `auto` does not accept any, and an earlier agreement
   does not cover findings that the user has not seen.
 - Before you ask, make sure that the note of the review says what remains, because the
-  table then shows it. For example, `implementation_status.py set review failed "1 low
+  table then shows it. For example, `implementation_status.ts set review failed "1 low
   finding: typo in the help text"` becomes "accepted by the user: 1 low finding: typo in
   the help text".
 - The script accepts only the review that you name. Every other step must be done. To
@@ -229,7 +228,7 @@ or the fix that was not reviewed. If the user accepts it, pass `--accept` with `
 - If you change the code afterwards, run the review again, and ask the user about any
   finding that it leaves open.
 
-Run `merge_loop.py <branch>` from the main checkout. It merges the default branch
+Run `merge_loop.ts <branch>` from the main checkout. It merges the default branch
 into the branch and runs the necessary checks. Then it squash-merges the branch,
 pushes, records the merge, and removes the branch and its worktree. If the default
 branch changes in the meantime, it starts again.
@@ -261,16 +260,26 @@ branch changes in the meantime, it starts again.
   decided or that a user of the program sees. Otherwise, ask again. If the same test,
   lint or other check fails three times, stop and ask the user. In the report, say what
   failed and how you fixed it.
-- `merge.py <branch>` merges without running any checks. Use it only for a branch with
-  a known failure. `merge_loop.py` can merge such a branch only if you recorded the
+- `merge.ts <branch>` merges without running any checks. Use it only for a branch with
+  a known failure. `merge_loop.ts` can merge such a branch only if you recorded the
   failure with `set checks done` and the code has not changed since. If the default
-  branch has changed, `merge_loop.py` runs every check again and stops at the failure.
-- If some steps are not done, `merge.py` lists them. Pass `--unfinished` only if the
-  user agreed to merge without them. Run `merge.py` in the background too, because it can
+  branch has changed, `merge_loop.ts` runs every check again and stops at the failure.
+- If some steps are not done, `merge.ts` lists them. Pass `--unfinished` only if the
+  user agreed to merge without them. Run `merge.ts` in the background too, because it can
   take several minutes to remove a large worktree.
 - The merge deletes the branch's worktree, including the files that git ignores. If
   several worktrees share a build folder, for example through `CARGO_TARGET_DIR`,
   keep that folder outside all of them.
+- Uncommitted files in the worktree or in a submodule normally stop the script before the
+  merge. After the merge, the script checks the worktree again. It keeps the worktree and
+  prints what it found in these cases:
+  - there are uncommitted files that are new, or that git's settings hid before the merge;
+  - a submodule has commits or stashes that are not on its remote, or that may not be
+    there because git cannot read the remote.
+
+  Commit and push that work, or ask the user whether to delete it. Once the work is pushed,
+  or the user agreed to delete it, remove the worktree with
+  `git worktree remove --force <folder>` and the branch with `git branch -D <branch>`.
 
 If the plan has a pull request, merge it in the same way instead of using GitHub's
 button or `gh pr merge`. Then close the pull request with a comment that gives the
