@@ -2,6 +2,8 @@
   description = "Yetack: run Claude Code agents on a server and steer them from a desktop app";
 
   inputs = {
+    # The dev shell takes ruff and ty from the submodule dev-standards. This needs Nix 2.27.
+    self.submodules = true;
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -136,12 +138,12 @@
           default = pkgs.mkShell {
             # shaderc's glslc and the Vulkan headers build dictation's GPU module, for `just run-gpu`.
             # Deno lints, checks and formats the page scripts. It also runs `just update-standard` and the
-            # other scripts copied from dev-standards. CI installs the same version.
+            # other scripts of dev-standards. CI installs the same version.
             # Python runs the scripts of experiments/voice-bench.
             nativeBuildInputs = [ nightlyRustfmt stable pkgs.pkg-config pkgs.just pkgs.shellcheck pkgs.cmake pkgs.shaderc pkgs.deno pkgs.python3 ];
             buildInputs = desktopLibraries pkgs ++ [ pkgs.vulkan-headers pkgs.vulkan-loader pkgs.spirv-headers ];
             # The ruff and ty of `just check-python`: those that uv installs do not start on NixOS.
-            PYTHON_TOOLS = "${import ./docs/standards/python/tools.nix { inherit pkgs; }}/bin";
+            PYTHON_TOOLS = "${import ./dev-standards/standards/python/tools.nix { inherit pkgs; }}/bin";
             # Settings another project's environment may export would send builds to its
             # target folder or replace this repository's clippy config. The app links the speech
             # library in the target folder, and finds it there through its run path: the compiler

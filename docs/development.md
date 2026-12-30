@@ -11,13 +11,13 @@ git submodule update --init dev-standards
 just install-dev-standards   # needs Deno 2.9 or later
 ```
 
-With Nix, run the second command in the dev shell, which has just and Deno.
+With Nix, run the second command in the dev shell, which has just and Deno. The dev shell does not start before the first command.
 Run both commands again after a pull that changes `dev-standards`, and in a worktree made with `git worktree add`. `just add-worktree <branch>` makes a worktree that is ready to use.
 `cargo` builds the app without this setup.
 
 ## Build and run
 
-Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno, Python and the WebKitGTK libraries:
+After the [setup](#set-up-a-new-clone), everything runs inside the dev shell, which needs Nix 2.27 or later and has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno, Python and the WebKitGTK libraries:
 
 ```sh
 nix develop
@@ -158,7 +158,7 @@ A script can see and act on the demo's real page:
 
 ## Updating a server's daemon
 
-[servers.md](./servers.md), "Updating the daemon", says what the app's "Update" button does for the user. The button runs [contrib/update-daemon.sh](../contrib/update-daemon.sh) on the server over SSH, for the commit the app was built from. When the app has the daemon for the server's CPU (x86_64 or aarch64), carried beside it or downloaded from its release, the update sends it, and the script installs it. Otherwise the script builds the daemon on the server, which then needs Rust, git and a checkout of this repository. A Nix build of a tree with uncommitted changes has no commit, so it offers no update. A `cargo` build takes `HEAD`, whatever the tree holds.
+[servers.md](./servers.md), "Updating the daemon", says what the app's "Update" button does for the user. The button runs [contrib/update-daemon.sh](../contrib/update-daemon.sh) on the server over SSH, for the commit the app was built from. When the app has the daemon for the server's CPU (x86_64 or aarch64), carried beside it or downloaded from its release, the update sends it, and the script installs it. Otherwise the script builds the daemon on the server, which then needs Rust, git and a checkout of this repository. On a server with Nix, the build runs in the dev shell, which needs Nix 2.27 or later. A Nix build of a tree with uncommitted changes has no commit, so it offers no update. A `cargo` build takes `HEAD`, whatever the tree holds.
 
 A build from source carries the daemons once `just linux-daemon` has run, and `just run` runs it before it starts the app. The recipe cross-builds the static daemon for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, and copies them as `yetack-x86_64-linux` and `yetack-aarch64-linux` into `target/debug` and `target/release`, beside the app. The dev shell has both targets. Outside it, add them once with `rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl`. The script checks that the daemon prints the app's release and commit, and refuses another: when you start the app another way, as with `cargo run`, run the recipe again after each commit.
 

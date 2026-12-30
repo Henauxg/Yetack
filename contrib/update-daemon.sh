@@ -299,6 +299,11 @@ build() {
     set -- cargo build --release --locked -p yetack \
         --target-dir "$target_dir" --jobs "${CARGO_BUILD_JOBS:-4}"
     if [ -f "$tree/flake.nix" ] && command -v nix >/dev/null 2>&1; then
+        # The flake asks for its submodules, which a new worktree lacks. An older commit has none.
+        if [ -f "$tree/.gitmodules" ]; then
+            git -C "$tree" submodule --quiet update --init --force </dev/null ||
+                die "cannot fetch the submodules of $sha"
+        fi
         set -- nix --extra-experimental-features 'nix-command flakes' develop --command "$@"
     fi
     # cargo stops when it cannot write its output. It writes to tee, which outlives the connection:
