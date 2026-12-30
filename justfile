@@ -1,7 +1,8 @@
 # Inside `nix develop`, or from a plain terminal: nix develop -c just <recipe>
-# The shared recipes, such as `docs` and `check-python`, are in `docs/standards/just/`. Those here replace the ones of the same name.
-import 'docs/standards/just/rust.just'
-import 'docs/standards/just/python.just'
+# The shared recipes, such as `docs` and `check-python`, are in the submodule dev-standards. Those here replace the ones of the same name.
+# If these files are missing, run `git submodule update --init dev-standards`.
+import 'dev-standards/standards/just/rust.just'
+import 'dev-standards/standards/just/python.just'
 
 # The mobile app's features and dictation's GPU module have builds of their own.
 cargo_scope := "--workspace"

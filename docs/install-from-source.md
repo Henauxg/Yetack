@@ -39,7 +39,7 @@ install -Dm644 contrib/yetack-desktop.desktop ~/.local/share/applications/yetack
 install -Dm644 crates/cockpit_desktop/assets/yetack.svg ~/.local/share/icons/hicolor/scalable/apps/yetack.svg
 ```
 
-With Nix, `nix profile install 'github:Henauxg/yetack'` does all of these steps. The command builds the latest code. Add the release's tag to the address to build that release, as in `github:Henauxg/yetack/v<version>`.
+With Nix 2.31 or later, `nix profile install 'git+https://github.com/Henauxg/yetack'` does all of these steps. The command builds the latest code. Add the release's tag to the address to build that release, as in `'git+https://github.com/Henauxg/yetack?ref=refs/tags/v<version>'`.
 
 ### Windows
 
@@ -68,4 +68,4 @@ cargo install --locked --path crates/yetack --root ~/.local
 
 This puts `yetack` in `~/.local/bin`, where [contrib/yetack.service](../contrib/yetack.service) looks for it. Copy that file to `~/.config/systemd/user/`, then follow [servers.md](./servers.md), "Install by hand", from step 2.
 
-The app's "Update" button can update this daemon later. On a Linux server with an x86_64 or ARM CPU, it sends the app's daemon for that CPU. An app built from source carries both once `just linux-daemon` has run, which `just run` does before it starts the app. Otherwise the button builds the daemon on the server, which needs Rust and this checkout: [development.md](./development.md) says how.
+The app's "Update" button can update this daemon later. On a Linux server with an x86_64 or ARM CPU, it sends the app's daemon for that CPU. An app built from source carries both once `just linux-daemon` has run, which `just run` does before it starts the app. Otherwise the button builds the daemon on the server, which needs Rust and this checkout: [development.md](./development.md) says how. The `just` commands need the [setup of a new clone](./development.md#set-up-a-new-clone).

@@ -1,5 +1,6 @@
-# The folder of clippy.toml, the linker on Windows and the debug info.
-include = ["../docs/standards/rust/cargo_config.toml"]
+# The folder of clippy.toml, the linker on Windows and the debug info. Optional, since a clone has no
+# such file before `just install-dev-standards`.
+include = [{ path = "../docs/standards/rust/cargo_config.toml", optional = true }]
 
 [env]
 # Visual Studio's build compiles transcribe.cpp's files one at a time, since many share a name

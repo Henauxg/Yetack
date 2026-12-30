@@ -24,7 +24,7 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 
 ## 1. Set the version
 
-1. On `main`, set `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml).
+1. On `main`, pull, then [set up the clone](./development.md#set-up-a-new-clone) again. If `dev-standards` is at another version, the commit of step 5 records that version. Then set `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml).
 2. Run `cargo check -q --workspace`, which writes the new version into `Cargo.lock`.
 3. If the protocol's messages changed since the last release, check that the protocol version in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
 4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set the tested version in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
@@ -82,7 +82,7 @@ To build the files on a Windows machine instead, run the workflow's steps in Pow
 
 You can also build them on your computer, for example to try a change to the packages:
 
-1. Check out the commit, and start Docker.
+1. Check out the commit, run `git submodule update --init dev-standards`, and start Docker.
 2. Download the Windows files of a run of the workflow for the same version. Take a run started by hand: a fork's pull request can run a workflow of its own that uploads an artifact of the same name.
 
    ```sh

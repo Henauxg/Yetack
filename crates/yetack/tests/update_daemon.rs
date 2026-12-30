@@ -1911,6 +1911,72 @@ fn a_retry_keeps_the_last_binary_that_worked() {
 }
 
 #[test]
+fn a_build_in_the_dev_shell_has_the_commits_submodules() {
+    let machine = Machine::new();
+    machine.start_daemon();
+    // What follows `--command` is the build. The dev shell reads this file of the submodule.
+    machine.write_program(
+        "bin/nix",
+        &format!(
+            "#!/bin/sh\n[ \"$#\" -gt 0 ] || exit 0\ncat shared/tools.nix >>'{seen}' || exit 1\nwhile [ \"$1\" != --command ]; do shift; done\nshift\nexec \"$@\"\n",
+            seen = machine.path("seen").display(),
+        ),
+    );
+    machine.git(Path::new("."), &["init", "--quiet", "shared"]);
+    let commit_tools = |folder: &str, text: &str| {
+        fs::write(machine.path(folder).join("tools.nix"), text).unwrap();
+        machine.git(Path::new(folder), &["add", "tools.nix"]);
+        machine.git(Path::new(folder), &["commit", "--quiet", "-m", text]);
+    };
+    let update = |commit: &str| {
+        machine
+            .update_command(commit)
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .output()
+            .unwrap()
+    };
+    commit_tools("shared", "one ");
+    let shared = machine.path("shared").display().to_string();
+    let author = Path::new("author");
+    let allow = "protocol.file.allow=always";
+    machine.git(
+        author,
+        &[
+            "-c",
+            allow,
+            "submodule",
+            "--quiet",
+            "add",
+            &shared,
+            "shared",
+        ],
+    );
+    fs::write(machine.path("author/flake.nix"), "{}").unwrap();
+    machine.git(author, &["add", "flake.nix"]);
+    let first = machine.commit_on_origin("Add a submodule");
+
+    assert_succeeded(&update(&first));
+
+    // The next commit has a newer version of the submodule, at a new address.
+    fs::rename(machine.path("shared"), machine.path("moved")).unwrap();
+    commit_tools("moved", "two");
+    let moved = machine.path("moved").display().to_string();
+    machine.git(
+        author,
+        &["submodule", "--quiet", "set-url", "shared", &moved],
+    );
+    machine.git(
+        author,
+        &["-c", allow, "submodule", "--quiet", "update", "--remote"],
+    );
+    machine.git(author, &["add", ".gitmodules", "shared"]);
+    let second = machine.commit_on_origin("Move the submodule");
+
+    assert_succeeded(&update(&second));
+    assert_eq!(fs::read_to_string(machine.path("seen")).unwrap(), "one two");
+}
+
+#[test]
 fn a_checkout_cloned_again_does_not_stop_the_next_update() {
     let machine = Machine::new();
     machine.start_daemon();

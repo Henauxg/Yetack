@@ -3,3 +3,8 @@
 /dist
 /.direnv
 /.envrc.local
+
+# `just install-dev-standards` copies these from the submodule dev-standards.
+/docs/standards/
+/.claude/skills/
+/.agents/skills/

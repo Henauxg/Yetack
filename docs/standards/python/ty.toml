@@ -1,7 +1,0 @@
-# Every rule that ty has, as an error, minus those that this file turns off with the reason.
-[environment]
-python-version = "3.11"
-
-[rules]
-all = "error"
-missing-override-decorator = "ignore" # `typing.override` needs Python 3.12.

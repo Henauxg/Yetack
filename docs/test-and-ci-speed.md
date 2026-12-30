@@ -15,7 +15,7 @@ A warm `just check` takes about two minutes, and each CI job about ten. These ru
 
 ## Builds
 
-- Every crate keeps only line tables in dev and test builds. `.cargo/config.toml` includes the shared settings, which set this. The workspace's `Cargo.toml` repeats the setting for the dependencies, so that a build for a debugger (`CARGO_PROFILE_DEV_DEBUG=full`) does not compile them again. Keep both.
+- Every crate keeps only line tables in dev and test builds. `.cargo/config.toml` includes the shared settings, which set this once the clone is [set up](./development.md#set-up-a-new-clone). The workspace's `Cargo.toml` repeats the setting for the dependencies, so that a build for a debugger (`CARGO_PROFILE_DEV_DEBUG=full`) does not compile them again. Keep both.
 - A heavy dependency, with C or C++ code, a procedural macro or a large tree of crates, goes behind a feature when only some builds need it, as the speech library is behind `voice`.
 - While working, test the crate you change with `cargo test -p <crate>`, and run `just check-fast` before a commit, or `just check` for a change to dictation. On a laptop, build at low priority with fewer jobs: `nice -n 19 env CARGO_BUILD_JOBS=4 cargo ...`.
 
