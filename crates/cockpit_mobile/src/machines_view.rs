@@ -23,7 +23,7 @@ pub struct MachineCard {
     /// "2 agents · 0.5.0".
     pub detail: String,
     pub note: Option<CardNote>,
-    pub action: Option<CardAction>,
+    pub buttons: CardButtons,
     /// The server answers no request when it should. The card's edge is red.
     pub down: bool,
     pub load: Option<CardLoad>,
@@ -37,6 +37,8 @@ pub enum CardTone {
     Connected,
     Waiting,
     Stopped,
+    /// The user disconnected it: grey.
+    Off,
 }
 
 impl CardTone {
@@ -45,6 +47,7 @@ impl CardTone {
             Self::Connected => "ok",
             Self::Waiting => "wait",
             Self::Stopped => "down",
+            Self::Off => "off",
         }
     }
 }
@@ -64,6 +67,15 @@ impl CardNote {
             None => self.text.clone(),
         }
     }
+}
+
+/// The buttons at a card's foot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardButtons {
+    /// The user disconnected the server.
+    Connect,
+    /// Disconnect, and what the server needs.
+    Disconnect(Option<CardAction>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,14 +156,17 @@ pub fn stop_words(needs: &NeedsUser) -> StopWords {
 }
 
 /// Whether a machine needs a look: the agents list then marks its button. A first attempt does
-/// not.
+/// not, nor does a server the user disconnected.
 pub fn needs_a_look(state: &AppState, phone: &PhoneState) -> bool {
     !phone.stops.is_empty()
         || state
             .machines
             .all()
             .any(|(_, known)| match &known.connection {
-                ConnectionState::Connecting { attempt } => *attempt > 1,
+                ConnectionState::Connecting { attempt } => {
+                    *attempt > 1 || known.retries_by_itself()
+                }
+                ConnectionState::Off => false,
                 ConnectionState::Connected | ConnectionState::Disconnected { .. } => {
                     let tone = machine_status::status(known).tone;
                     matches!(tone, Tone::Down | Tone::Notice)
@@ -194,11 +209,16 @@ fn card(phone: &PhoneState, known: &MachineState, row: MachineRow) -> MachineCar
         chip: row.chip,
         detail: parts.join(" · "),
         note: None,
-        action: None,
+        buttons: CardButtons::Disconnect(None),
         down: false,
         load,
         profiles: known.profiles.len(),
     };
+    if known.is_off() {
+        card.tone = CardTone::Off;
+        card.buttons = CardButtons::Connect;
+        return card;
+    }
     if let Some(needs) = phone.stops.get(&row.machine) {
         let words = stop_words(needs);
         card.chip = words.chip;
@@ -212,8 +232,9 @@ fn card(phone: &PhoneState, known: &MachineState, row: MachineRow) -> MachineCar
             retry: None,
         });
         // The banner over the cards settles a damaged list for every server at once.
-        card.action =
-            (!matches!(needs, NeedsUser::KnownHostsDamaged { .. })).then_some(CardAction::Settle);
+        card.buttons = CardButtons::Disconnect(
+            (!matches!(needs, NeedsUser::KnownHostsDamaged { .. })).then_some(CardAction::Settle),
+        );
         return card;
     }
     if row.tone == Tone::Fine {
@@ -235,12 +256,12 @@ fn card(phone: &PhoneState, known: &MachineState, row: MachineRow) -> MachineCar
     }
     .map(|text| CardNote {
         text,
-        retry: row
-            .note
-            .filter(|note| matches!(note, RowNote::RetryAt(_)) && gap.is_none()),
+        retry: row.note.filter(|note| {
+            matches!(note, RowNote::RetryAt(_) | RowNote::Retrying) && gap.is_none()
+        }),
     });
     card.down = row.tone == Tone::Down && gap.is_none();
-    card.action = retries(known).then_some(CardAction::Retry);
+    card.buttons = CardButtons::Disconnect(retries(known).then_some(CardAction::Retry));
     card
 }
 
@@ -280,6 +301,7 @@ fn hour_and_minute(time: SystemTime) -> Option<String> {
 mod tests {
     use std::time::Duration;
 
+    use cockpit_app::state::{LastError, disconnect};
     use cockpit_client::ssh_key::PublicKey;
 
     use super::*;
@@ -315,7 +337,8 @@ mod tests {
         let kestrel = named(&cards, "kestrel");
         assert_eq!(kestrel.tone, CardTone::Connected);
         assert_eq!(kestrel.detail, "2 agents · 0.5.0");
-        assert_eq!((&kestrel.note, kestrel.action), (&None, None));
+        assert_eq!(kestrel.note, None);
+        assert_eq!(kestrel.buttons, CardButtons::Disconnect(None));
         assert_eq!(kestrel.profiles, 5);
         let load = kestrel.load.as_ref().unwrap();
         assert_eq!(
@@ -324,7 +347,10 @@ mod tests {
         );
         let moth = named(&cards, "moth");
         assert!(moth.down && moth.load.is_none());
-        assert_eq!(moth.action, Some(CardAction::Retry));
+        assert_eq!(
+            moth.buttons,
+            CardButtons::Disconnect(Some(CardAction::Retry))
+        );
         assert_eq!(moth.profiles, 0);
         let heron = named(&cards, "heron");
         assert_eq!(heron.detail, "0.4.2");
@@ -349,6 +375,16 @@ mod tests {
             "The daemon closed the connection. Retrying in 6 s."
         );
         assert_eq!(atlas.load, None);
+
+        let known = state.machines.get_mut(ATLAS).unwrap();
+        known.connecting(2, LastError::Keep);
+        let trying = super::cards(&state, &phone);
+        let trying = named(&trying, "atlas");
+        assert_eq!(
+            trying.note.as_ref().unwrap().text(now),
+            "The daemon closed the connection. Retrying now."
+        );
+        assert_eq!((trying.chip, trying.buttons), (atlas.chip, atlas.buttons));
     }
 
     #[test]
@@ -367,8 +403,56 @@ mod tests {
         assert_eq!(atlas.chip, "Host key changed");
         assert_eq!(atlas.tone, CardTone::Stopped);
         assert!(atlas.down);
-        assert_eq!(atlas.action, Some(CardAction::Settle));
+        assert_eq!(
+            atlas.buttons,
+            CardButtons::Disconnect(Some(CardAction::Settle))
+        );
         assert_eq!(atlas.note.as_ref().unwrap().retry, None);
+    }
+
+    #[test]
+    fn a_disconnected_server_is_grey_and_only_offers_to_connect() {
+        let (mut state, mut phone) = demo::agents();
+        let atlas = |state: &AppState, phone: &PhoneState| {
+            let cards = cards(state, phone);
+            named(&cards, "atlas").clone()
+        };
+        assert_ne!(atlas(&state, &phone).buttons, CardButtons::Connect);
+        phone.stopped(ATLAS, NeedsUser::SignTimeout);
+
+        assert!(disconnect::disconnect(&mut state, ATLAS));
+        phone.disconnected(ATLAS, /* was_connected */ true);
+
+        let shown = atlas(&state, &phone);
+        assert_eq!(shown.buttons, CardButtons::Connect);
+        assert!(!shown.down);
+        assert_eq!((shown.chip, shown.tone), ("Disconnected", CardTone::Off));
+        assert_eq!(shown.note, None);
+        assert_eq!(shown.load, None);
+        assert!(shown.detail.contains("last seen"), "{}", shown.detail);
+    }
+
+    #[test]
+    fn a_retry_keeps_the_mark_and_a_disconnected_server_has_none() {
+        let (mut state, phone) = demo::agents();
+        let others: Vec<MachineId> = state
+            .machines
+            .all()
+            .map(|(machine, _)| machine)
+            .filter(|&machine| machine != ATLAS)
+            .collect();
+        for machine in others {
+            state.machines.remove(machine);
+        }
+        let known = state.machines.get_mut(ATLAS).unwrap();
+        known.lost("unreachable".to_owned(), Some(Instant::now()));
+        known.connecting(1, LastError::Keep);
+        let retrying = needs_a_look(&state, &phone);
+
+        assert!(disconnect::disconnect(&mut state, ATLAS));
+
+        assert!(retrying);
+        assert!(!needs_a_look(&state, &phone));
     }
 
     #[test]
@@ -381,7 +465,7 @@ mod tests {
         let atlas = named(&cards, "atlas");
         assert_eq!(atlas.chip, "Not connected");
         assert_eq!(atlas.tone, CardTone::Waiting);
-        assert_eq!(atlas.action, None);
+        assert_eq!(atlas.buttons, CardButtons::Disconnect(None));
         assert_eq!(
             atlas.note.as_ref().unwrap().text(Instant::now()),
             "It waits for the list of host keys."

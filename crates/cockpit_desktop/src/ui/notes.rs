@@ -195,6 +195,7 @@ fn NoteRow(note: Note, leaving: bool, age: Duration) -> Element {
                             onclick: move |_| match action {
                                 NoteAction::UndoClose => cockpit.change(actions::undo_close),
                                 NoteAction::ReopenFiles => cockpit.update(reopen_files::undo),
+                                NoteAction::Connect(machine) => cockpit.connect_machine(machine),
                             },
                             "Undo"
                         }

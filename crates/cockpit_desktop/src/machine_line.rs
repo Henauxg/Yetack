@@ -127,16 +127,40 @@ pub fn rows(state: &AppState, local: &LocalDaemon) -> Vec<MachineRow<LineAction>
     rows
 }
 
-/// Whether the window says that the app lost `known`'s daemon and retries on its own. While this
-/// computer shows its screen, the app waits for a choice.
+/// Whether the window says that the app lost `known`'s daemon and retries on its own, which holds
+/// while a retry runs. While this computer shows its screen, the app waits for a choice.
 pub fn lost_connection(known: &MachineState) -> bool {
-    matches!(
+    let waits = matches!(
         known.connection,
         ConnectionState::Disconnected {
             retry_at: Some(_),
             ..
         }
-    )
+    );
+    waits || known.retries_by_itself()
+}
+
+/// What the window says over a chat whose machine does not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChatBanner {
+    /// The app lost the machine's daemon, and retries on its own.
+    Lost,
+    /// The user disconnected the machine, which has this name.
+    Off(MachineId, String),
+}
+
+/// The tones a line of the strip can have. Each has its dot in the strip's row, which shrinks while
+/// no line has it.
+pub const STRIP_TONES: [Tone; 4] = [Tone::Down, Tone::Notice, Tone::Busy, Tone::Quiet];
+
+/// The banner over the selected agent's chat.
+pub fn chat_banner(state: &AppState) -> Option<ChatBanner> {
+    let machine = state.selected_machine()?;
+    let known = state.machines.get(machine)?;
+    if known.is_off() {
+        return Some(ChatBanner::Off(machine, known.daemon.machine.clone()));
+    }
+    lost_connection(known).then_some(ChatBanner::Lost)
 }
 
 #[cfg(test)]
@@ -147,7 +171,8 @@ mod tests {
     use cockpit_app::prefs::GroupBy;
     use cockpit_app::state::daemon_update::UpdateLink;
     use cockpit_app::state::update_offer::{GapKind, VersionGap};
-    use cockpit_protocol::PROTOCOL_VERSION;
+    use cockpit_app::state::{AgentEntry, LastError, summary};
+    use cockpit_protocol::{AgentStatus, AgentSummary, PROTOCOL_VERSION};
 
     use super::*;
     use crate::reach_label::ReachLabel;
@@ -241,7 +266,9 @@ mod tests {
         state.prefs.sidebar.group_by = GroupBy::Project;
         ask(&mut state, &mut local, "no socket", Absence::NothingRuns);
 
-        let lines: Vec<(Vec<MachineId>, &str)> = strip_lines(&state, &local)
+        let strip = strip_lines(&state, &local);
+        let has_dots = strip.iter().all(|line| STRIP_TONES.contains(&line.tone));
+        let lines: Vec<(Vec<MachineId>, &str)> = strip
             .into_iter()
             .map(|strip| (strip.machines, strip.line.text))
             .collect();
@@ -253,6 +280,7 @@ mod tests {
                 (vec![server], "Connecting…")
             ]
         );
+        assert!(has_dots);
     }
 
     #[test]
@@ -285,6 +313,31 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_says_that_its_server_is_disconnected_rather_than_retried() {
+        let mut state = local::new_state(&ReachLabel::socket());
+        let server = MachineId::new(1);
+        let mut devbox = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        devbox.lost("timed out".to_owned(), Some(Instant::now()));
+        state.machines.insert(server, devbox);
+        let agent = summary(1, AgentStatus::Idle);
+        let agent = AgentSummary {
+            id: server.app_agent(agent.id),
+            ..agent
+        };
+        state.ui.selected = Some(agent.id);
+        state.agents.insert(agent.id, AgentEntry::new(agent));
+        let lost = chat_banner(&state);
+
+        state.machines.get_mut(server).unwrap().connection = ConnectionState::Off;
+
+        assert_eq!(lost, Some(ChatBanner::Lost));
+        assert_eq!(
+            chat_banner(&state),
+            Some(ChatBanner::Off(server, "devbox".to_owned()))
+        );
+    }
+
+    #[test]
     fn the_window_says_it_retries_only_when_it_does() {
         let mut state = local::new_state(&ReachLabel::socket());
         let mut local = LocalDaemon::default();
@@ -297,5 +350,10 @@ mod tests {
 
         assert!(!on_the_screen);
         assert!(lost_connection(local::this(&state)));
+        local::this_mut(&mut state).connecting(2, LastError::Keep);
+        assert!(
+            lost_connection(local::this(&state)),
+            "the banner does not come and go with each retry"
+        );
     }
 }

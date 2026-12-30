@@ -12,7 +12,8 @@ use cockpit_app::state::machine_load::LoadView;
 use cockpit_app::state::product::Product;
 use cockpit_app::state::terminals::{self, DockedTerminal};
 use cockpit_app::state::{
-    self, AppState, ConnectionState, Drafts, Outgoing, Purpose, move_progress,
+    self, AppState, ConnectionState, Drafts, MachineState, Outgoing, Purpose, disconnect, machines,
+    move_progress,
 };
 use cockpit_app::terminal_page::OutputPart;
 use cockpit_client::ssh_key::{HashAlg, PublicKey};
@@ -43,8 +44,10 @@ const THIS_DEVICE: &str = "this phone";
 
 /// What the screens ask of the connections' task.
 enum ToLinks {
-    /// Connects to a server just added.
+    /// Connects to a server just added, or that the user connects again.
     Connect(MachineId),
+    /// Ends the connection to a server the user disconnected.
+    Disconnect(MachineId),
     Server(MachineId, Command),
     /// Empties the known hosts file, from the screen of this server's stop.
     ForgetAllHostKeys(MachineId),
@@ -241,7 +244,33 @@ impl Phone {
 
     /// Tries a server again now.
     pub fn retry(&self, machine: MachineId) {
+        self.update(|state, _| machines::ask_attempt(state, machine));
         self.link.send(ToLinks::Server(machine, Command::Retry));
+    }
+
+    /// Stops trying `machine` until the user connects it again, even after a restart of the app.
+    pub fn disconnect(&self, machine: MachineId) {
+        let mut ends = false;
+        self.update(|state, phone| {
+            let known = state.machines.get(machine);
+            let was_connected = known.is_some_and(MachineState::is_connected);
+            ends = disconnect::disconnect(state, machine);
+            if ends {
+                phone.disconnected(machine, was_connected);
+            }
+        });
+        if ends {
+            self.link.send(ToLinks::Disconnect(machine));
+        }
+    }
+
+    /// Reaches a server the user disconnected.
+    pub fn connect(&self, machine: MachineId) {
+        let mut starts = false;
+        self.update(|state, _| starts = disconnect::connect(state, machine));
+        if starts {
+            self.link.send(ToLinks::Connect(machine));
+        }
     }
 
     /// The user confirmed `key`, which `machine`'s host presented.
@@ -434,10 +463,10 @@ pub fn use_phone(startup: Startup) -> Phone {
                 }
                 Run::Demo(samples) => {
                     let demo = Demo::new(samples, feed);
-                    let answering = answer_still(state, drafts, Some(demo), requests);
+                    let answering = answer_still(state, phone, drafts, Some(demo), requests);
                     tokio::join!(answering, measure_still(phone));
                 }
-                Run::Still => answer_still(state, drafts, None, requests).await,
+                Run::Still => answer_still(state, phone, drafts, None, requests).await,
             }
         }
     });
@@ -646,6 +675,7 @@ impl Demo {
 /// follow a failure are not sent: the state would ask again at once.
 async fn answer_still(
     mut state: Signal<AppState>,
+    phone: Signal<PhoneState>,
     mut drafts: Signal<Drafts>,
     mut demo: Option<Demo>,
     mut requests: UnboundedReceiver<ToLinks>,
@@ -653,8 +683,19 @@ async fn answer_still(
     use futures_util::StreamExt;
 
     while let Some(request) = requests.next().await {
-        let ToLinks::Send(outgoing) = request else {
-            continue;
+        let outgoing = match request {
+            ToLinks::Send(outgoing) => outgoing,
+            ToLinks::Connect(machine) | ToLinks::Server(machine, Command::Retry)
+                if demo.is_some() =>
+            {
+                spawn(demo::play_attempt(state, phone, machine));
+                continue;
+            }
+            ToLinks::Connect(_)
+            | ToLinks::Disconnect(_)
+            | ToLinks::Server(_, _)
+            | ToLinks::ForgetAllHostKeys(_)
+            | ToLinks::InFront => continue,
         };
         let mut queue = VecDeque::from([*outgoing]);
         while let Some(mut outgoing) = queue.pop_front() {
@@ -783,6 +824,7 @@ impl Links {
                     Some(key) => self.connect(machine, &key),
                     None => self.stop_without_key(),
                 },
+                ToLinks::Disconnect(machine) => self.disconnect(machine),
                 ToLinks::ForgetAllHostKeys(machine) => self.forget_all_host_keys(machine).await,
                 ToLinks::Server(_, _) if self.key.is_none() => self.open_key().await,
                 ToLinks::Server(machine, command) => self.send(machine, command),
@@ -792,7 +834,27 @@ impl Links {
         }
     }
 
-    /// Opens the phone's key, then connects to every server with it.
+    /// The servers the user did not disconnect.
+    fn wanted(&self) -> Vec<MachineId> {
+        let state = self.state.peek();
+        let phone = self.phone.peek();
+        let servers = phone.servers.keys().copied();
+        servers.filter(|&machine| !state.is_off(machine)).collect()
+    }
+
+    fn connect_wanted(&mut self, key: &PhoneKey) {
+        for machine in self.wanted() {
+            self.phone.write().resumed(machine);
+            self.connect(machine, key);
+        }
+    }
+
+    /// The server's task ends with its commands.
+    fn disconnect(&mut self, machine: MachineId) {
+        self.servers.remove(&machine);
+    }
+
+    /// Opens the phone's key, then connects to every wanted server with it.
     async fn open_key(&mut self) {
         use crate::key::KeyStore;
 
@@ -808,11 +870,7 @@ impl Links {
             Ok(key) => {
                 self.phone.write().key = KeyState::Ready(key.clone());
                 self.key = Some(key.clone());
-                let machines: Vec<MachineId> = self.phone.peek().servers.keys().copied().collect();
-                for machine in machines {
-                    self.phone.write().resumed(machine);
-                    self.connect(machine, &key);
-                }
+                self.connect_wanted(&key);
             }
             Err(error) => {
                 tracing::error!("cannot open the key: {error}");
@@ -822,18 +880,14 @@ impl Links {
         }
     }
 
-    /// Every server waits for the key.
+    /// Every wanted server waits for the key.
     fn stop_without_key(&mut self) {
         let KeyState::Failed(error) = self.phone.peek().key.clone() else {
             return;
         };
-        let machines: Vec<MachineId> = self.phone.peek().servers.keys().copied().collect();
-        for machine in machines {
+        for machine in self.wanted() {
             if let Some(known) = self.state.write().machines.get_mut(machine) {
-                known.connection = ConnectionState::Disconnected {
-                    error: error.clone(),
-                    retry_at: Some(Instant::now()),
-                };
+                known.lost(error.clone(), Some(Instant::now()));
             }
             self.phone
                 .write()
@@ -861,6 +915,7 @@ impl Links {
         self.servers.insert(machine, commands);
         let listener = ServerListener {
             machine,
+            state: self.state,
             phone: self.phone,
             storage: self.storage.clone(),
         };
@@ -938,12 +993,17 @@ impl Links {
 /// Puts what a server's connection says in the state.
 struct ServerListener {
     machine: MachineId,
+    state: Signal<AppState>,
     phone: Signal<PhoneState>,
     storage: Storage,
 }
 
 impl Listener for ServerListener {
     fn stopped(&self, needs: NeedsUser) {
+        // The user disconnected the server while its last attempt ended.
+        if self.state.peek().is_off(self.machine) {
+            return;
+        }
         let mut phone = self.phone;
         phone.write().stopped(self.machine, needs);
     }
@@ -1058,12 +1118,17 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use cockpit_app::state::{Loadable, actions};
     use cockpit_protocol::{AgentDetails, PermissionMode, TranscriptItem};
     use dioxus::dioxus_core::NoOpMutations;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
 
     use super::*;
     use crate::app_lock::LockAfter;
+    use crate::key::KeyStore;
     use crate::page_images::PageImages;
 
     #[expect(non_snake_case, reason = "a component")]
@@ -1114,12 +1179,17 @@ mod tests {
 
     /// An app on the files of `folder`, whose one server refuses every connection.
     fn live(folder: &std::path::Path) -> (VirtualDom, Phone) {
+        live_on_port(folder, 1)
+    }
+
+    /// The app with one server, at `port` of this computer.
+    fn live_on_port(folder: &std::path::Path, port: u16) -> (VirtualDom, Phone) {
         let storage = Storage::open(folder.to_owned()).unwrap();
         let mut state = AppState::new();
         let refusing = Server {
             name: "atlas".to_owned(),
             host: "127.0.0.1".to_owned(),
-            port: 1,
+            port,
             user: "ops".to_owned(),
             remote_command: "/opt/yetack/bin/yetack".to_owned(),
             confirmed: None,
@@ -1261,6 +1331,74 @@ mod tests {
         dom.in_scope(ScopeId::APP, || phone.behind());
 
         assert_eq!(saved(), Some(true), "saved at once as the app goes behind");
+    }
+
+    /// The server says nothing, so an attempt lasts until the app gives it up: `SETUP_TIMEOUT` of
+    /// `cockpit_client` is longer than this test waits.
+    #[tokio::test]
+    async fn disconnect_ends_the_attempt_under_way_and_connect_starts_another() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        let (started, ended) = (Cell::new(0_u32), Cell::new(0_u32));
+        let accepting = async {
+            loop {
+                let (mut attempt, _) = server.accept().await.unwrap();
+                started.set(started.get() + 1);
+                // The app may close the connection with a reset, which is an error here.
+                let _ = attempt.read_to_end(&mut Vec::new()).await;
+                ended.set(ended.get() + 1);
+            }
+        };
+        let atlas = MachineId::new(1);
+        let (mut dom, phone) = live_on_port(temp.path(), port);
+
+        let test = async {
+            testing::run_until(&mut dom, || started.get() == 1).await;
+            assert_eq!(ended.get(), 0);
+
+            dom.in_scope(ScopeId::APP, || phone.disconnect(atlas));
+            testing::run_until(&mut dom, || ended.get() == 1).await;
+            assert_eq!(started.get(), 1);
+
+            dom.in_scope(ScopeId::APP, || phone.connect(atlas));
+            testing::run_until(&mut dom, || started.get() == 2).await;
+        };
+        tokio::select! {
+            () = test => {}
+            () = accepting => {}
+        }
+    }
+
+    #[test]
+    fn a_disconnected_server_has_no_connection_until_the_user_connects_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dom, phone) = live(temp.path());
+        let atlas = MachineId::new(1);
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        let platform = Platform::new().unwrap();
+        let key = platform.key_store(storage.folder()).open().unwrap();
+        let mut state = phone.state;
+
+        let connected = dom.in_scope(ScopeId::APP, || {
+            let feed = TerminalFeed::default();
+            let mut links = Links::new(state, phone.phone, phone.drafts, feed, storage, platform);
+            let mut after = Vec::new();
+            links.connect_wanted(&key);
+            after.push(links.servers.contains_key(&atlas));
+            assert!(disconnect::disconnect(&mut state.write(), atlas));
+            links.disconnect(atlas);
+            after.push(links.servers.contains_key(&atlas));
+            // As the app starts again.
+            links.connect_wanted(&key);
+            after.push(links.servers.contains_key(&atlas));
+            assert!(disconnect::connect(&mut state.write(), atlas));
+            links.connect_wanted(&key);
+            after.push(links.servers.contains_key(&atlas));
+            after
+        });
+
+        assert_eq!(connected, [true, false, false, true]);
     }
 
     #[tokio::test]

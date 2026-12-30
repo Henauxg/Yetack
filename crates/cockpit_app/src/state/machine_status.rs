@@ -3,15 +3,22 @@
 //! Without machine panels, the sidebar shows these lines in a strip at the top of its list, where
 //! the machines that say the same share one line.
 
+use std::collections::BTreeMap;
+
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::daemon_start::{self, DaemonStart};
 use super::daemon_update::{self, DaemonUpdate, LineProgress, UpdateLink};
+use super::disconnect;
 use super::machine_sources::{ListedState, MachineStop};
 use super::machines::MachineName;
 use super::server_setup::{InstallStep, SetupStage};
 use super::update_offer::GapKind;
+use crate::format;
 use crate::machine::MachineId;
 use crate::prefs::GroupBy;
+
+/// The line of a machine while its first attempt runs, or one the user asked for.
+const CONNECTING: &str = "Connecting…";
 
 /// How a machine's state shows: the color of its chip, and of the mark before its line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +54,10 @@ pub enum StatusAction {
     /// Opens the update's screens, under the link's label.
     Update(UpdateLink),
     Retry,
+    /// Stops trying the machine until the user connects it again.
+    Disconnect,
+    /// Reaches a machine the user disconnected.
+    Connect,
     /// Starts the daemon over SSH on a server where none runs.
     StartDaemon,
     /// Runs the source's start command for a machine it lists as stopped.
@@ -62,6 +73,8 @@ impl StatusAction {
         match self {
             Self::Update(link) => link.label(),
             Self::Retry => "Retry now",
+            Self::Disconnect => "Disconnect",
+            Self::Connect => "Connect",
             Self::StartDaemon => "Start the daemon",
             Self::StartMachine => "Start",
             Self::InstallDaemon => "Install yetack",
@@ -72,7 +85,25 @@ impl StatusAction {
     pub fn button_label(self) -> &'static str {
         match self {
             Self::InstallDaemon => "Install",
-            Self::Update(_) | Self::Retry | Self::StartDaemon | Self::StartMachine => self.label(),
+            Self::Update(_)
+            | Self::Retry
+            | Self::Disconnect
+            | Self::Connect
+            | Self::StartDaemon
+            | Self::StartMachine => self.label(),
+        }
+    }
+
+    /// The link's tooltip, where its text leaves out something to know first.
+    pub fn title(self) -> Option<&'static str> {
+        match self {
+            Self::Disconnect => Some("Stop trying to reach it. Its agents keep running there."),
+            Self::Update(_)
+            | Self::Retry
+            | Self::Connect
+            | Self::StartDaemon
+            | Self::StartMachine
+            | Self::InstallDaemon => None,
         }
     }
 }
@@ -233,6 +264,9 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             }),
         });
     }
+    if known.is_off() {
+        return None;
+    }
     let setup = from.setup.as_ref()?;
     let (tone, chip, text, error, actions) = match &setup.stage {
         SetupStage::Looking => (
@@ -272,7 +306,7 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
             "Not connected",
             "Not connected.",
             Some(message.clone()),
-            vec![StatusAction::InstallDaemon],
+            vec![StatusAction::InstallDaemon, StatusAction::Disconnect],
         ),
         SetupStage::Failed { message, .. } => (
             Tone::Down,
@@ -295,77 +329,93 @@ fn source_status(known: &MachineState) -> Option<MachineStatus> {
     })
 }
 
-/// The error on the row under the line of a machine whose attempt to connect failed. The line
-/// keeps it while the next attempt runs.
-pub(super) fn failed_attempt_error(known: &MachineState) -> Option<String> {
-    match known.connection {
-        ConnectionState::Disconnected { .. } => connection_status(known).line?.error,
-        ConnectionState::Connecting { .. } | ConnectionState::Connected => None,
+fn connection_status(known: &MachineState) -> MachineStatus {
+    let status = |tone, chip, line| MachineStatus { tone, chip, line };
+    match (&known.connection, known.failure()) {
+        (ConnectionState::Connected, _) => status(Tone::Fine, "Connected", None),
+        (ConnectionState::Off, _) => status(
+            Tone::Quiet,
+            "Disconnected",
+            simple_line("Disconnected.", None, vec![StatusAction::Connect]),
+        ),
+        (ConnectionState::Connecting { .. }, Some(error)) if known.retries_by_itself() => {
+            failed_status(known, error)
+        }
+        (ConnectionState::Connecting { .. }, failure) => {
+            // The row under the line stays, so that it does not fold shut and open.
+            let error = failure.and_then(|error| failed_status(known, error).line?.error);
+            status(
+                Tone::Notice,
+                "Connecting",
+                simple_line(CONNECTING, error, Vec::new()),
+            )
+        }
+        (ConnectionState::Disconnected { error, .. }, _) => failed_status(known, error),
     }
 }
 
-fn connection_status(known: &MachineState) -> MachineStatus {
+/// What the app says of a machine whose last attempt failed with `error`.
+fn failed_status(known: &MachineState, error: &str) -> MachineStatus {
     let status = |tone, chip, line| MachineStatus { tone, chip, line };
-    let line = |text, error, actions| {
-        Some(StatusLine {
-            text,
-            progress: None,
-            error,
-            tooltip: None,
-            detail: None,
-            actions,
-        })
-    };
-    match &known.connection {
-        ConnectionState::Connected => status(Tone::Fine, "Connected", None),
-        ConnectionState::Connecting { .. } => status(
-            Tone::Notice,
-            "Connecting",
-            line("Connecting…", known.retry_error.clone(), Vec::new()),
-        ),
-        // The server answers SSH, and its bridge says no daemon listens.
-        ConnectionState::Disconnected { error, .. } if daemon_start::no_daemon_runs(known) => {
-            match &known.start {
-                DaemonStart::Starting => status(
-                    Tone::Notice,
-                    "Starting",
-                    line("Starting the daemon…", None, Vec::new()),
-                ),
-                DaemonStart::Failed(message) => status(
-                    Tone::Down,
-                    "Not running",
-                    line(
-                        "The daemon did not start.",
-                        Some(message.clone()),
-                        vec![StatusAction::StartDaemon, StatusAction::Retry],
-                    ),
-                ),
-                // The bridge's words ask whether the daemon runs, which the line already says.
-                DaemonStart::Idle => status(
-                    Tone::Down,
-                    "Not running",
-                    line(
-                        "No daemon runs there.",
-                        None,
-                        vec![StatusAction::StartDaemon, StatusAction::Retry],
-                    )
-                    .map(|line| StatusLine {
-                        tooltip: Some(error.clone()),
-                        ..line
-                    }),
-                ),
-            }
+    let with_disconnect = |mut actions: Vec<StatusAction>| {
+        if disconnect::offered(known) {
+            actions.push(StatusAction::Disconnect);
         }
-        ConnectionState::Disconnected { error, .. } => status(
+        actions
+    };
+    if !daemon_start::no_daemon_runs(known) {
+        return status(
             Tone::Down,
             "Not connected",
-            line(
+            simple_line(
                 "Not connected.",
-                Some(error.clone()),
-                vec![StatusAction::Retry],
+                Some(error.to_owned()),
+                with_disconnect(vec![StatusAction::Retry]),
+            ),
+        );
+    }
+    // The server answers SSH, and its bridge says no daemon listens.
+    let start_or_retry = || with_disconnect(vec![StatusAction::StartDaemon, StatusAction::Retry]);
+    match &known.start {
+        DaemonStart::Starting => status(
+            Tone::Notice,
+            "Starting",
+            simple_line("Starting the daemon…", None, Vec::new()),
+        ),
+        DaemonStart::Failed(message) => status(
+            Tone::Down,
+            "Not running",
+            simple_line(
+                "The daemon did not start.",
+                Some(message.clone()),
+                start_or_retry(),
             ),
         ),
+        // The bridge's words ask whether the daemon runs, which the line already says.
+        DaemonStart::Idle => status(
+            Tone::Down,
+            "Not running",
+            simple_line("No daemon runs there.", None, start_or_retry()).map(|line| StatusLine {
+                tooltip: Some(error.to_owned()),
+                ..line
+            }),
+        ),
     }
+}
+
+fn simple_line(
+    text: &'static str,
+    error: Option<String>,
+    actions: Vec<StatusAction>,
+) -> Option<StatusLine> {
+    Some(StatusLine {
+        text,
+        progress: None,
+        error,
+        tooltip: None,
+        detail: None,
+        actions,
+    })
 }
 
 /// The chip of a machine whose daemon does not run the app's build, or whose update reads the
@@ -397,6 +447,7 @@ pub enum StripAction<A = StatusAction> {
     /// does for one.
     UpdateAll,
     RetryAll,
+    DisconnectAll,
     /// Opens the Machines page.
     Details,
 }
@@ -407,7 +458,19 @@ impl<A: LineLink> StripAction<A> {
             Self::Machine(action) => action.label(),
             Self::UpdateAll => "Update all",
             Self::RetryAll => "Retry all",
+            Self::DisconnectAll => "Disconnect all",
             Self::Details => "Details",
+        }
+    }
+
+    /// The link's tooltip, where its text leaves out something to know first.
+    pub fn title(self) -> Option<&'static str> {
+        match self {
+            Self::Machine(action) => action.shared().and_then(StatusAction::title),
+            Self::DisconnectAll => {
+                Some("Stop trying to reach them. Their agents keep running there.")
+            }
+            Self::UpdateAll | Self::RetryAll | Self::Details => None,
         }
     }
 }
@@ -442,8 +505,9 @@ impl<A: LineLink> StripLine<A> {
         }
     }
 
-    /// The links after the text: the machine's own. A line of several offers "Update all" and
-    /// "Retry all" where each machine's line offers Update and "Retry now", then "Details".
+    /// The links after the text: the machine's own. A line of several offers "Update all", "Retry
+    /// all" and "Disconnect all" where each machine's line offers Update, "Retry now" and
+    /// Disconnect, then "Details".
     pub fn actions(&self) -> Vec<StripAction<A>> {
         if self.machines.len() < 2 {
             return self
@@ -460,6 +524,7 @@ impl<A: LineLink> StripLine<A> {
             .filter_map(|action| match action.shared() {
                 Some(StatusAction::Update(UpdateLink::Update)) => Some(StripAction::UpdateAll),
                 Some(StatusAction::Retry) => Some(StripAction::RetryAll),
+                Some(StatusAction::Disconnect) => Some(StripAction::DisconnectAll),
                 _ => None,
             })
             .collect();
@@ -475,7 +540,11 @@ fn merges<A: LineLink>(line: &StatusLine<A>) -> bool {
         && line.actions.iter().all(|action| {
             matches!(
                 action.shared(),
-                Some(StatusAction::Update(UpdateLink::Update) | StatusAction::Retry)
+                Some(
+                    StatusAction::Update(UpdateLink::Update)
+                        | StatusAction::Retry
+                        | StatusAction::Disconnect
+                )
             )
         })
 }
@@ -483,8 +552,8 @@ fn merges<A: LineLink>(line: &StatusLine<A>) -> bool {
 /// The strip's lines, in the machines' order, from what `status` says of each. None while the
 /// sidebar groups by machine: each panel says it there.
 ///
-/// - A source machine that its list gives as not running has no line. The Machines page shows
-///   its state.
+/// - A source machine that its list gives as not running has no line, nor does a machine the user
+///   disconnected. The Machines page shows their state.
 /// - The lines of two machines or more with the same text and links make one line, in the place
 ///   of the first. It says "Older version." for "Runs an older version.", to fit beside
 ///   "3 machines".
@@ -497,7 +566,7 @@ pub fn strip_lines<A: LineLink>(
     }
     let mut lines: Vec<StripLine<A>> = Vec::new();
     for (machine, known) in state.machines.all() {
-        if known.source.as_ref().is_some_and(|from| !from.running()) {
+        if known.is_off() || known.source.as_ref().is_some_and(|from| !from.running()) {
             continue;
         }
         let MachineStatus { tone, line, .. } = status(machine, known);
@@ -539,6 +608,90 @@ pub fn strip_lines<A: LineLink>(
     lines
 }
 
+/// What the row above the strip's lines says, which is all that shows while they are folded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StripSummary {
+    /// "3 machines", above the lines.
+    pub count: String,
+    /// "2 not connected, 1 to update", in place of the lines.
+    pub needs: String,
+    /// The tones of the lines, each once.
+    pub tones: Vec<Tone>,
+}
+
+/// What a machine of the strip needs, in the order the summary says them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
+    Connection,
+    Update,
+    Setup,
+    /// It connects.
+    Attempt,
+    /// Work under way, such as an update, which asks nothing of the user.
+    Work,
+}
+
+impl Need {
+    fn of<A: LineLink>(shown: &StripLine<A>) -> Self {
+        let update = shown
+            .line
+            .actions
+            .iter()
+            .find_map(|action| match action.shared() {
+                Some(StatusAction::Update(link)) => Some(link),
+                _ => None,
+            });
+        match (shown.tone, update) {
+            (Tone::Busy, _) => Self::Work,
+            (_, Some(UpdateLink::Update)) => Self::Update,
+            (Tone::Down, _) => Self::Connection,
+            (_, Some(UpdateLink::Details | UpdateLink::Show)) => Self::Update,
+            (_, None) if shown.line.text == CONNECTING => Self::Attempt,
+            (_, None) if shown.line.actions.is_empty() => Self::Work,
+            (_, None) => Self::Setup,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::Connection => "not connected",
+            Self::Update => "to update",
+            Self::Setup => "to set up",
+            Self::Attempt => "connecting",
+            Self::Work => "in progress",
+        }
+    }
+}
+
+pub fn strip_summary<A: LineLink>(lines: &[StripLine<A>]) -> StripSummary {
+    let mut needs: BTreeMap<Need, usize> = BTreeMap::new();
+    let mut tones = Vec::new();
+    let mut machines = 0;
+    for shown in lines {
+        let count = shown.machines.len();
+        machines += count;
+        *needs.entry(Need::of(shown)).or_default() += count;
+        if !tones.contains(&shown.tone) {
+            tones.push(shown.tone);
+        }
+    }
+    let needs: Vec<String> = needs
+        .into_iter()
+        .map(|(need, count)| format!("{count} {}", need.words()))
+        .collect();
+    StripSummary {
+        count: format::count(machines, "machine", "machines"),
+        needs: needs.join(", "),
+        tones,
+    }
+}
+
+/// Folds the strip's lines into its summary, or shows them again.
+pub fn toggle_strip(state: &mut AppState) {
+    let folded = &mut state.prefs.sidebar.strip_folded;
+    *folded = !*folded;
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
@@ -547,9 +700,12 @@ mod tests {
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
+    use crate::machine_config::MachineConfig;
+    use crate::state::app_state::LastError;
     use crate::state::daemon_probe::DaemonProbe;
     use crate::state::fixtures::{MACHINE, here, state_on, the_machine, the_machine_mut};
     use crate::state::machine_sources::SourceMachine;
+    use crate::state::machines;
     use crate::state::update_offer::{ProgramBuild, VersionGap};
     use crate::state::update_plan::{BusyAgents, CarriedDaemons, ServerPlan, UpdatePlan};
 
@@ -1043,6 +1199,166 @@ mod tests {
         );
         let stopped = status(state.machines.get(MachineId::new(5)).unwrap());
         assert_eq!(stopped.chip, "Stopped");
+    }
+
+    /// Gives `machine` a config, as the machines have that the user added.
+    fn configured(state: &mut AppState, machine: u16) {
+        let known = state.machines.get_mut(MachineId::new(machine)).unwrap();
+        known.server = Some(MachineConfig {
+            name: known.daemon.machine.clone(),
+            host: format!("dev@{}", known.daemon.machine),
+            remote_command: "/opt/yetack".to_owned(),
+            source_dir: None,
+        });
+    }
+
+    #[test]
+    fn a_retry_by_itself_changes_nothing_and_one_the_user_asks_for_says_it_connects() {
+        let mut state = strip_with(&[]);
+        let gpu_box = MachineId::new(2);
+        let shown = |state: &AppState| status(state.machines.get(gpu_box).unwrap());
+        let attempt = |state: &mut AppState| {
+            let known = state.machines.get_mut(gpu_box).unwrap();
+            known.connecting(1, LastError::Keep);
+        };
+        let waiting = shown(&state);
+
+        attempt(&mut state);
+        let by_itself = shown(&state);
+        machines::ask_attempt(&mut state, gpu_box);
+        let asked = shown(&state);
+        let known = state.machines.get_mut(gpu_box).unwrap();
+        known.lost("ssh: connection refused".to_owned(), Some(Instant::now()));
+        let failed_again = shown(&state);
+        attempt(&mut state);
+        let next = shown(&state);
+
+        assert_eq!(by_itself, waiting);
+        assert_eq!(asked.chip, "Connecting");
+        assert_eq!(
+            asked.line.map(|line| (line.text, line.error)),
+            Some(("Connecting…", Some("ssh: connection refused".to_owned()))),
+            "the row under the line stays"
+        );
+        assert_eq!((&failed_again, &next), (&waiting, &waiting));
+    }
+
+    #[test]
+    fn an_attempt_after_a_stop_that_waited_for_the_user_says_it_connects() {
+        let mut state = strip_with(&[]);
+        let known = state.machines.get_mut(MachineId::new(2)).unwrap();
+        known.lost("the key is refused".to_owned(), None);
+
+        known.connecting(1, LastError::Keep);
+
+        assert_eq!(status(known).chip, "Connecting");
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_offers_to_disconnect_and_a_disconnected_one_to_connect() {
+        let mut state = strip_with(&[("rrwj6", false)]);
+        configured(&mut state, 2);
+        configured(&mut state, 4);
+        let gpu_box = MachineId::new(2);
+
+        let failing = line(&state, 2).map(|line| line.actions);
+        let merged = strip(&state).first().map(StripLine::actions);
+        assert!(disconnect::disconnect(&mut state, gpu_box));
+        let off = status(state.machines.get(gpu_box).unwrap());
+        let left: Vec<Vec<MachineId>> = strip(&state)
+            .into_iter()
+            .map(|strip| strip.machines)
+            .collect();
+
+        assert_eq!(
+            failing,
+            Some(vec![StatusAction::Retry, StatusAction::Disconnect])
+        );
+        assert_eq!(
+            merged,
+            Some(vec![
+                StripAction::RetryAll,
+                StripAction::DisconnectAll,
+                StripAction::Details
+            ])
+        );
+        assert_eq!((off.tone, off.chip), (Tone::Quiet, "Disconnected"));
+        assert_eq!(
+            off.line.map(|line| line.actions),
+            Some(vec![StatusAction::Connect])
+        );
+        assert_eq!(
+            left,
+            [vec![MachineId::new(3)], vec![MachineId::new(4)]],
+            "a disconnected machine has no line"
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_the_machines_by_what_they_need_and_shows_each_tone_once() {
+        let mut state = strip_with(&[("c3bxu", true), ("rrwj6", false)]);
+        let all = strip_summary(&strip(&state));
+        let gpu_box = state.machines.get_mut(MachineId::new(2)).unwrap();
+        gpu_box.connection = ConnectionState::Connecting { attempt: 1 };
+        daemon_update::start(&mut state, MachineId::new(3));
+
+        let busy = strip_summary(&strip(&state));
+
+        assert_eq!(all.count, "4 machines");
+        assert_eq!(all.needs, "2 not connected, 2 to update");
+        assert_eq!(all.tones.first(), Some(&Tone::Down));
+        assert_eq!(
+            busy.needs,
+            "1 not connected, 1 to update, 1 connecting, 1 in progress"
+        );
+        assert!(busy.tones.contains(&Tone::Busy));
+        assert_eq!(
+            busy.tones
+                .iter()
+                .filter(|tone| **tone == Tone::Down)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_summary_counts_a_daemon_that_starts_as_work_in_progress() {
+        let mut state = strip_with(&[]);
+        let gpu_box = state.machines.get_mut(MachineId::new(2)).unwrap();
+        gpu_box.connection = down(cockpit_protocol::NOT_SERVING_HINT);
+        gpu_box.start = DaemonStart::Starting;
+        configured(&mut state, 2);
+
+        let summary = strip_summary(&strip(&state));
+
+        assert_eq!(summary.needs, "1 to update, 1 in progress");
+    }
+
+    #[test]
+    fn the_strip_folds_and_unfolds() {
+        let mut state = four_machines();
+
+        toggle_strip(&mut state);
+        let folded = state.prefs.sidebar.strip_folded;
+        toggle_strip(&mut state);
+
+        assert!(folded);
+        assert!(!state.prefs.sidebar.strip_folded);
+    }
+
+    /// Connect starts a new session, so the app forgets the versions that the last one reported.
+    #[test]
+    fn a_server_of_an_older_version_offers_no_update_from_its_disconnect_to_its_next_answer() {
+        let mut state = four_machines();
+        let lab = MachineId::new(3);
+        configured(&mut state, 3);
+        assert!(disconnect::disconnect(&mut state, lab));
+        let off = line(&state, 3).map(|line| (line.text, line.actions));
+
+        assert!(disconnect::connect(&mut state, lab));
+
+        assert_eq!(off, Some(("Disconnected.", vec![StatusAction::Connect])));
+        assert_eq!(line(&state, 3).map(|line| line.text), Some(CONNECTING));
     }
 
     /// The row under a line shows the list's own word only where the line cannot say it.

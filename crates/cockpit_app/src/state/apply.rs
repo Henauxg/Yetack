@@ -67,6 +67,10 @@ fn apply_session_update(
     let Some(known) = state.machines.get_mut(machine) else {
         return Vec::new();
     };
+    if known.is_off() {
+        // The session sent this before it ended.
+        return Vec::new();
+    }
     match update {
         SessionUpdate::Connecting { attempt } => {
             // The task that runs the session marked its first attempt already: what comes here
@@ -88,7 +92,8 @@ fn apply_session_update(
             harnesses,
         }) => {
             known.connection = ConnectionState::Connected;
-            known.retry_error = None;
+            known.last_failure = None;
+            known.attempt_asked = false;
             known.agent_tools = agent_tools;
             known.daemon_id = Some(daemon_id);
             known.harnesses = harnesses;
@@ -123,11 +128,8 @@ fn apply_session_update(
             Vec::new()
         }
         SessionUpdate::Disconnected { error, retry_in } => {
-            known.caught_up = false;
-            known.connection = ConnectionState::Disconnected {
-                error: error_chain(&error),
-                retry_at: Some(now.checked_add(retry_in).unwrap_or(now)),
-            };
+            let retry_at = now.checked_add(retry_in).unwrap_or(now);
+            known.lost(error_chain(&error), Some(retry_at));
             Vec::new()
         }
         SessionUpdate::Event(record) => {
@@ -751,11 +753,7 @@ pub fn next_finish_due(state: &AppState, machine: MachineId) -> Option<Instant> 
 /// `machine`'s connection stopped on `error` until the user acts: nothing tries again by itself.
 pub fn stop_for_user(state: &mut AppState, machine: MachineId, error: &SessionError) {
     if let Some(known) = state.machines.get_mut(machine) {
-        known.caught_up = false;
-        known.connection = ConnectionState::Disconnected {
-            error: error_chain(error),
-            retry_at: None,
-        };
+        known.lost(error_chain(error), None);
     }
 }
 

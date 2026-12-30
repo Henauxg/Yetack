@@ -5,7 +5,7 @@
 
 use cockpit_protocol::NOT_SERVING_HINT;
 
-use super::app_state::{AppState, ConnectionState, MachineState};
+use super::app_state::{AppState, MachineState};
 use super::server_setup::{BootStart, InstallReport, Starter};
 use crate::machine::MachineId;
 use crate::machine_config::MachineConfig;
@@ -31,10 +31,9 @@ pub struct StartRun {
 /// said so as it failed.
 pub fn no_daemon_runs(known: &MachineState) -> bool {
     known.server.is_some()
-        && matches!(
-            &known.connection,
-            ConnectionState::Disconnected { error, .. } if error.contains(NOT_SERVING_HINT)
-        )
+        && known
+            .failure()
+            .is_some_and(|error| error.contains(NOT_SERVING_HINT))
 }
 
 /// "Start the daemon": only on a server where no daemon runs, one start at a time.
@@ -151,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::daemon_label::DaemonLabel;
-    use crate::state::{Drafts, machine_status, machines};
+    use crate::state::{ConnectionState, Drafts, machine_status, machines};
 
     fn server(error: &str) -> AppState {
         let mut state = crate::state::fixtures::state_with(Vec::new());
@@ -199,7 +198,7 @@ mod tests {
     /// While the app tries again, the line keeps the row it had: none under "No daemon runs
     /// there.", and what a failed start said under "The daemon did not start.".
     #[test]
-    fn a_retry_where_no_daemon_runs_keeps_the_row_the_line_had() {
+    fn a_retry_where_no_daemon_runs_keeps_the_line_and_one_the_user_asked_for_keeps_its_row() {
         let no_daemon = format!(
             "cannot connect to /home/someone/.local/state/yetack/yetack.sock: {NOT_SERVING_HINT}"
         );
@@ -221,10 +220,19 @@ mod tests {
         let mut failed = server(&no_daemon);
         start(&mut failed, lab());
         started(&mut failed, lab(), Err("yetack: not found".to_owned()));
+        let mut asked = failed.clone();
+        machines::ask_attempt(&mut asked, lab());
 
-        assert_eq!(retried(&mut idle), Some(("Connecting…", None)));
+        assert_eq!(retried(&mut idle), Some(("No daemon runs there.", None)));
         assert_eq!(
             retried(&mut failed),
+            Some((
+                "The daemon did not start.",
+                Some("yetack: not found".to_owned())
+            ))
+        );
+        assert_eq!(
+            retried(&mut asked),
             Some(("Connecting…", Some("yetack: not found".to_owned())))
         );
     }

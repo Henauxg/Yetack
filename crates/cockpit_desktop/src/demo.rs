@@ -45,8 +45,9 @@ use cockpit_app::state::update_plan::{
     CarriedDaemons, DaemonSource, SendProgress, ServerPlan, ServicePlan, UpdatePlan, UpdateStep,
 };
 use cockpit_app::state::{
-    AgentEntry, AppState, Block, ConnectionState, Drafts, Loadable, MachineState, Popover,
-    Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop, terminals,
+    AgentEntry, AppState, Block, ConnectionState, Drafts, LastError, Loadable, MachineState,
+    Popover, Utf16Offset, ViewMode, actions, machines, quotes, resume, sending, source_stop,
+    terminals,
 };
 use cockpit_app::terminal_page::{FIT_SETTLE_MS, OutputPart};
 use cockpit_client::RequestError;
@@ -871,6 +872,37 @@ pub async fn play_start(mut state: Signal<AppState>, machine: MachineId, run: St
     daemon_start::offer_boot_start(&mut state, machine, &run, report);
 }
 
+/// What the server of an older version fails with.
+fn older_error() -> String {
+    format!("the daemon refused the connection: {REFUSED_FOR_OLDER}")
+}
+
+/// Plays an attempt to connect that the user asked for: the servers in trouble fail again, and the
+/// other machines answer.
+pub async fn play_attempt(mut state: Signal<AppState>, machine: MachineId) {
+    if let Some(known) = state.write().machines.get_mut(machine) {
+        known.connecting(1, LastError::Keep);
+    }
+    tokio::time::sleep(UPDATE_LINE_PAUSE * 3).await;
+    if let Some(known) = state.write().machines.get_mut(machine) {
+        attempt_ended(known, machine);
+    }
+}
+
+/// The attempt's end, unless the user disconnected the machine meanwhile.
+fn attempt_ended(known: &mut MachineState, machine: MachineId) {
+    let retry_at = Some(Instant::now() + DEMO_RETRY);
+    match machine {
+        _ if known.is_off() => {}
+        DOWN_SERVER => known.lost(DOWN_ERROR.to_owned(), retry_at),
+        OLDER_SERVER => known.lost(older_error(), retry_at),
+        _ => {
+            known.connection = ConnectionState::Connected;
+            known.caught_up = true;
+        }
+    }
+}
+
 /// Plays a source machine's Start: the list gives it as starting, then as running, and the app
 /// connects to its daemon.
 pub async fn play_source_start(mut state: Signal<AppState>, machine: MachineId) {
@@ -1012,6 +1044,7 @@ const DOWN_HOST: &str = "gpu-box";
 /// The server of an older version, in `MachinesScene::Trouble`.
 const OLDER_SERVER: MachineId = MachineId::new(5);
 const OLDER_HOST: &str = "lab";
+const DOWN_ERROR: &str = "ssh: connect to host gpu-box port 22: Connection refused";
 /// The source of `MachinesScene::Cloud`.
 const CLOUD_SOURCE: &str = "Coder";
 /// The number of the source's first machine, after the servers of `MachinesScene::Trouble`.
@@ -1087,13 +1120,10 @@ pub fn show_machines(state: &mut AppState, desktop: &mut DesktopState, scene: Ma
             )];
             insert_server(state, SystemTime::now(), OLDER_SERVER, OLDER_HOST, agents);
             if let Some(server) = state.machines.get_mut(DOWN_SERVER) {
-                server.connection =
-                    not_answering("ssh: connect to host gpu-box port 22: Connection refused");
+                server.connection = not_answering(DOWN_ERROR);
             }
             if let Some(server) = state.machines.get_mut(OLDER_SERVER) {
-                server.connection = not_answering(&format!(
-                    "the daemon refused the connection: {REFUSED_FOR_OLDER}"
-                ));
+                server.connection = not_answering(&older_error());
                 server.version_gap = Some(older_gap());
                 server.update_plan = Some(update_plan());
             }

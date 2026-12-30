@@ -182,6 +182,8 @@ pub struct AgentRow {
     pub context: Option<ContextShare>,
     /// The machine, when nothing above the row says it.
     pub machine: Option<String>,
+    /// The user disconnected its machine: the row is greyed.
+    pub away: bool,
 }
 
 /// The share of the context window in use.
@@ -270,6 +272,7 @@ impl AgentRow {
             badge: agent_badge::of(state, summary),
             context: summary.context_percent.map(ContextShare::new),
             machine: row_machine(state, entry),
+            away: state.is_off(MachineId::of(id)),
         }
     }
 }

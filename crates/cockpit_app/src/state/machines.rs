@@ -10,6 +10,7 @@ use cockpit_protocol::{AgentId, PROGRAM};
 use super::app_state::{AppState, ConnectionState, MachineState};
 use super::apply::forget_agent;
 use super::daemon_update::{self, DaemonUpdate};
+use super::disconnect;
 use super::drafts::Drafts;
 use super::folder_field::FieldOwner;
 use super::harnesses::HarnessNote;
@@ -205,6 +206,8 @@ pub struct ServerRow {
     pub host: String,
     /// Whether its form can open (`can_edit`).
     pub editable: bool,
+    /// The user disconnected it: the menu offers Connect in place of Disconnect.
+    pub off: bool,
 }
 
 /// The page's rows, in the machines' order. `status` is what the app says of a machine, as the
@@ -258,6 +261,7 @@ pub fn rows<A: LineLink>(
                     .map(|config| ServerRow {
                         host: config.host.clone(),
                         editable: can_edit(known),
+                        off: known.is_off(),
                     }),
                 harness_note: harnesses::list_note(known),
                 harness_update: harnesses::available(state, known),
@@ -285,6 +289,10 @@ fn place(known: &MachineState) -> String {
 pub enum RowNote {
     /// The app tries the machine again then.
     RetryAt(Instant),
+    /// An attempt the app makes by itself runs.
+    Retrying,
+    /// The user disconnected the machine.
+    Off,
     /// The app has tried this many times since the machine last answered.
     Attempt(u32),
     /// A line whose text the app gives.
@@ -304,10 +312,12 @@ impl RowNote {
         }
         match &known.connection {
             ConnectionState::Disconnected { retry_at, .. } => retry_at.map(Self::RetryAt),
+            ConnectionState::Connecting { .. } if known.retries_by_itself() => Some(Self::Retrying),
             ConnectionState::Connecting { attempt } if *attempt > 1 => {
                 Some(Self::Attempt(*attempt))
             }
             ConnectionState::Connecting { .. } | ConnectionState::Connected => None,
+            ConnectionState::Off => Some(Self::Off),
         }
     }
 
@@ -318,6 +328,8 @@ impl RowNote {
                 "Retrying in {}.",
                 format::duration(retry_at.saturating_duration_since(now))
             ),
+            Self::Retrying => "Retrying now.".to_owned(),
+            Self::Off => "The app does not try to reach it.".to_owned(),
             Self::Attempt(attempt) => format!("Attempt {attempt}."),
             Self::Text(text) => text.to_owned(),
             Self::StopsWhenIdle => "Stops once its agents are idle.".to_owned(),
@@ -335,6 +347,10 @@ pub enum MachineChange {
     Remove(MachineId),
     /// Tries a machine that does not answer again now.
     Retry(MachineId),
+    /// Stops trying the machine, which `disconnect` already marked.
+    Disconnect(MachineId),
+    /// Reaches the machine again, which `disconnect` already marked.
+    Connect(MachineId),
     /// The machine sources as the Machines page left them: the app saves them, lists their
     /// machines again, and drops the machines of a source that went.
     Sources(Vec<MachineSourceConfig>),
@@ -363,6 +379,16 @@ pub struct NewServer {
 pub fn added(state: &mut AppState, machine: MachineId, server: &NewServer) {
     if let Some(command) = &server.claude_command {
         claude_command::send(state, machine, Some(command.clone()), 1);
+    }
+}
+
+/// The user asks for a new attempt: until it ends, `machine` says that it connects.
+pub fn ask_attempt(state: &mut AppState, machine: MachineId) {
+    if let Some(known) = state.machines.get_mut(machine)
+        && !known.is_connected()
+        && !known.is_off()
+    {
+        known.attempt_asked = true;
     }
 }
 
@@ -685,6 +711,7 @@ pub fn forget(state: &mut AppState, drafts: &mut Drafts, machine: MachineId) {
     state.ui.closing.retain(|agent| !on_machine(agent));
     state.ui.closed.take_if(|closed| on_machine(&closed.agent));
     state.ui.folded_machines.remove(&machine);
+    disconnect::drop_note(state, machine);
     state.ui.dialog.take_if(|dialog| {
         matches!(dialog, Dialog::ConfirmUpdate(shown) | Dialog::ConfirmStop(shown) if *shown == machine)
     });
@@ -731,7 +758,7 @@ mod tests {
     use crate::state::profiles::{ProfilesPage, ProfilesView};
     use crate::state::update_offer::{GapKind, ProgramBuild, VersionGap};
     use crate::state::update_plan::{CarriedDaemons, ServerPlan, UpdatePlan};
-    use crate::state::{AgentEntry, MachineState, machine_status};
+    use crate::state::{AgentEntry, LastError, MachineState, machine_status};
 
     fn typed(state: &mut AppState, name: &str, host: &str, remote_command: &str) {
         open_machines(state);
@@ -1279,6 +1306,10 @@ mod tests {
 
         assert!(!can_edit(state.machines.get(devbox).unwrap()));
         assert!(
+            !disconnect::disconnect(&mut state, devbox),
+            "the app follows the update through its connection"
+        );
+        assert!(
             state
                 .ui
                 .pages
@@ -1516,6 +1547,40 @@ mod tests {
         );
         assert_eq!(actions, [None, None, Some(StatusAction::Retry)]);
         assert_eq!(notes, [None, None, Some("Retrying in 8 s.".to_owned()),]);
+    }
+
+    #[test]
+    fn a_row_says_that_the_app_retries_without_a_new_chip_and_that_it_no_longer_tries() {
+        let now = Instant::now();
+        let mut state = page_state(now);
+        let gpu_box = MachineId::new(2);
+        let shown = |state: &AppState| {
+            let row = rows(state, shared_status).remove(2);
+            (row.chip, row.action, row.note.map(|note| note.text(now)))
+        };
+
+        let known = state.machines.get_mut(gpu_box).unwrap();
+        known.connecting(1, LastError::Keep);
+        let retrying = shown(&state);
+        assert!(disconnect::disconnect(&mut state, gpu_box));
+        let off = shown(&state);
+
+        assert_eq!(
+            retrying,
+            (
+                "Not connected",
+                Some(StatusAction::Retry),
+                Some("Retrying now.".to_owned())
+            )
+        );
+        assert_eq!(
+            off,
+            (
+                "Disconnected",
+                Some(StatusAction::Connect),
+                Some("The app does not try to reach it.".to_owned())
+            )
+        );
     }
 
     #[test]

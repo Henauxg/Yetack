@@ -88,6 +88,9 @@ pub struct Prefs {
     /// The machine sources whose cards the Machines page folds, by name.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub folded_sources: BTreeSet<String>,
+    /// The machines the user disconnected, by name: the app does not try them.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disconnected: BTreeSet<String>,
 }
 
 /// The projects the user kept, and the agents moved to a project by hand. A repository no kept
@@ -761,6 +764,9 @@ pub struct SidebarPrefs {
     pub first_mark: FirstMark,
     #[serde(skip_serializing_if = "BadgeContent::is_default")]
     pub badge: BadgeContent,
+    /// The machines with something to say, above the agents, fold into one row.
+    #[serde(skip_serializing_if = "is_false")]
+    pub strip_folded: bool,
 }
 
 /// The sidebar's width, in pixels, until it is moved.
@@ -1418,7 +1424,7 @@ pub fn is_share(share: f64) -> bool {
 impl Prefs {
     /// Moves what the preferences keep under a server's name to its new name: its profiles' colors,
     /// order and letters, its agents' notification levels, projects, files panes, cleared folders,
-    /// open files, terminal places and places in the sidebar.
+    /// open files, terminal places and places in the sidebar, and whether the user disconnected it.
     /// What the new name held, left by a server removed earlier, goes.
     pub fn rename_machine(&mut self, old: &str, new: &str) {
         fn moved<V>(map: &mut BTreeMap<String, V>, old: &str, new: &str) {
@@ -1439,6 +1445,10 @@ impl Prefs {
         moved(&mut self.files_pane.cleared, old, new);
         moved(&mut self.file_view.agents, old, new);
         moved(&mut self.terminal.agents, old, new);
+        self.disconnected.remove(new);
+        if self.disconnected.remove(old) {
+            self.disconnected.insert(new.to_owned());
+        }
         self.agent_order.retain(|key| key.machine != new);
         for key in &mut self.agent_order {
             if key.machine == old {
@@ -1458,6 +1468,7 @@ impl Prefs {
         self.files_pane.forget_machine(machine);
         self.file_view.forget_machine(machine);
         self.terminal.forget_machine(machine);
+        self.disconnected.remove(machine);
         self.agent_order.retain(|key| key.machine != machine);
     }
 
@@ -1536,7 +1547,8 @@ mod tests {
     "group_by": "project",
     "project_split": "by_machine",
     "first_mark": "kept",
-    "badge": "both"
+    "badge": "both",
+    "strip_folded": true
   },
   "files_pane": {
     "new_agents": "open",
@@ -1638,6 +1650,9 @@ mod tests {
   },
   "folded_sources": [
     "Cloud"
+  ],
+  "disconnected": [
+    "lab"
   ]
 }
 "#;
@@ -1694,6 +1709,7 @@ mod tests {
                     project_split: ProjectSplit::ByMachine,
                     first_mark: FirstMark::Kept,
                     badge: BadgeContent::Both,
+                    strip_folded: true,
                 },
                 terminal: TerminalPrefs::default(),
                 files_pane: FilesPanePrefs {
@@ -1780,6 +1796,7 @@ mod tests {
                     ),
                 },
                 folded_sources: BTreeSet::from(["Cloud".to_owned()]),
+                disconnected: BTreeSet::from(["lab".to_owned()]),
             }
         );
         assert_eq!(serde_json::to_string_pretty(&prefs).unwrap() + "\n", text);
@@ -1979,6 +1996,7 @@ mod tests {
             .file_view
             .agents
             .insert(name.clone(), BTreeMap::from([(agent, files)]));
+        prefs.disconnected.insert(name.clone());
         prefs.agent_order.push(AgentKey {
             machine: name,
             agent,

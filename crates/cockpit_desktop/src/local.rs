@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::update_offer::OlderDaemon;
 use cockpit_app::state::update_plan::UpdatePlan;
-use cockpit_app::state::{AppState, ConnectionState, MachineState};
+use cockpit_app::state::{AppState, LastError, MachineState};
 
 use crate::config::DaemonConfig;
 use crate::desktop_state::{DesktopDialog, DesktopState};
@@ -94,7 +94,7 @@ pub fn reached(
     set_label(state, &mut desktop.local, daemon);
     let this = this_mut(state);
     this.update_plan = plan;
-    this.connection = ConnectionState::Connecting { attempt: 1 };
+    this.connecting(1, LastError::Forget);
     desktop.local.screen = None;
     if this.update.is_none() {
         close_question(desktop);
@@ -125,6 +125,7 @@ pub fn older_daemon(place: ReachPlace) -> OlderDaemon {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state::ConnectionState;
     use cockpit_app::state::daemon_update::DaemonUpdate;
     use cockpit_app::state::update_offer::{self, GapKind};
     use cockpit_app::state::update_plan::BusyAgents;

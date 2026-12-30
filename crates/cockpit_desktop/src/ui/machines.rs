@@ -93,6 +93,8 @@ pub fn run_action(cockpit: Cockpit, machine: MachineId, action: LineAction) {
     match action {
         StatusAction::Update(_) => cockpit.update(|state| daemon_update::open(state, machine)),
         StatusAction::Retry => cockpit.retry_machine(machine),
+        StatusAction::Disconnect => cockpit.disconnect_machine(machine),
+        StatusAction::Connect => cockpit.connect_machine(machine),
         StatusAction::StartDaemon => cockpit.start_daemon(machine),
         StatusAction::StartMachine => {
             cockpit.change_machines(MachineChange::StartSourceMachine(machine));
@@ -115,6 +117,11 @@ pub fn run_strip_action(cockpit: Cockpit, machines: &[MachineId], action: StripA
         StripAction::RetryAll => {
             for &machine in machines {
                 cockpit.retry_machine(machine);
+            }
+        }
+        StripAction::DisconnectAll => {
+            for &machine in machines {
+                cockpit.disconnect_machine(machine);
             }
         }
         StripAction::Details => cockpit.update(machines::open_list),
@@ -500,21 +507,35 @@ struct OpenMenu {
 /// The rows of a server's menu, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServerItem {
+    /// Disconnect, or Connect for a server the user disconnected.
+    Connection,
     Edit,
     CopyHost,
     Remove,
 }
 
-const SERVER_ITEMS: [ServerItem; 3] = [ServerItem::Edit, ServerItem::CopyHost, ServerItem::Remove];
+const SERVER_ITEMS: [ServerItem; 4] = [
+    ServerItem::Connection,
+    ServerItem::Edit,
+    ServerItem::CopyHost,
+    ServerItem::Remove,
+];
 
 impl ServerItem {
     fn row(self, server: &ServerRow) -> FlatRow {
         let (label, key) = match self {
+            Self::Connection if server.off => (StatusAction::Connect.label(), 'n'),
+            Self::Connection => (StatusAction::Disconnect.label(), 'd'),
             Self::Edit => ("Edit the server", 'e'),
             Self::CopyHost => ("Copy the SSH host", 'c'),
             Self::Remove => ("Remove from the app", 'r'),
         };
         let title = match self {
+            Self::Connection if server.off => "Try to reach the server again",
+            Self::Connection if server.editable => {
+                "Stop trying to reach the server. Its agents keep running there."
+            }
+            Self::Connection => "The app follows the server's update: disconnect once it ends",
             Self::Edit if server.editable => "Change how the app reaches the server, or its name",
             Self::Edit => "Its update runs with the server's config: edit it once the update ends",
             Self::CopyHost => server.host.as_str(),
@@ -523,7 +544,11 @@ impl ServerItem {
         FlatRow {
             label: label.into(),
             key,
-            enabled: self != Self::Edit || server.editable,
+            enabled: match self {
+                Self::Connection => server.off || server.editable,
+                Self::Edit => server.editable,
+                Self::CopyHost | Self::Remove => true,
+            },
             title: title.to_owned(),
             divided: self == Self::Remove,
             danger: self == Self::Remove,
@@ -557,8 +582,16 @@ fn ServerMenu(open: Option<OpenMenu>) -> Element {
                     focus_back: None,
                     class: "server-menu",
                     on_pick: {
-                        let host = server.host.clone();
+                        let (host, off) = (server.host.clone(), server.off);
                         move |index: usize| match SERVER_ITEMS.get(index) {
+                            Some(ServerItem::Connection) => {
+                                cockpit.update(machines::close_menu);
+                                if off {
+                                    cockpit.connect_machine(machine);
+                                } else {
+                                    cockpit.disconnect_machine(machine);
+                                }
+                            }
                             Some(ServerItem::Edit) => {
                                 cockpit.update(|state| machines::start_edit(state, machine));
                             }
@@ -1261,6 +1294,8 @@ pub fn MachineEditView(name: String, agents: usize, edit: MachineEdit) -> Elemen
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use cockpit_app::daemon_label::DaemonLabel;
     use cockpit_app::state::{MachineState, machine_picker};
 
@@ -1327,10 +1362,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_menu_of_a_server_whose_update_runs_cannot_edit_it() {
+    fn only_the_menu_of_a_server_whose_update_runs_cannot_disconnect_or_edit_it() {
         let server = |editable| ServerRow {
             host: "dev@devbox".to_owned(),
             editable,
+            off: false,
         };
         let enabled = |server: &ServerRow| -> Vec<bool> {
             SERVER_ITEMS
@@ -1339,7 +1375,26 @@ mod tests {
                 .collect()
         };
 
-        assert_eq!(enabled(&server(true)), [true, true, true]);
-        assert_eq!(enabled(&server(false)), [false, true, true]);
+        assert_eq!(enabled(&server(true)), [true, true, true, true]);
+        assert_eq!(enabled(&server(false)), [false, false, true, true]);
+    }
+
+    #[test]
+    fn the_menu_of_a_disconnected_server_connects_it_and_each_row_has_its_own_key() {
+        let rows = |off| {
+            let server = ServerRow {
+                host: "dev@devbox".to_owned(),
+                editable: true,
+                off,
+            };
+            SERVER_ITEMS.map(|item| item.row(&server))
+        };
+
+        for (off, label) in [(false, "Disconnect"), (true, "Connect")] {
+            let rows = rows(off);
+            let keys: BTreeSet<char> = rows.iter().map(|row| row.key).collect();
+            assert_eq!(rows.first().map(|row| row.label.as_ref()), Some(label));
+            assert_eq!(keys.len(), rows.len());
+        }
     }
 }

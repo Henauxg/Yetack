@@ -14,8 +14,9 @@ use cockpit_app::state::projects::{self, ProjectKey};
 use cockpit_app::state::resume::{self, FolderState, Refusal};
 use cockpit_app::state::update_offer::{GapKind, ProgramBuild, VersionGap};
 use cockpit_app::state::{
-    AgentEntry, Alert, AlertKind, AppState, Block, ConnectionState, Drafts, FormMenu, MachineState,
-    NewAgentTab, RelocateAction, actions, apply_response, code_sign_in, model_servers, relocate,
+    AgentEntry, Alert, AlertKind, AppState, Block, ConnectionState, Drafts, FormMenu, LastError,
+    MachineState, NewAgentTab, RelocateAction, actions, apply_response, code_sign_in,
+    model_servers, relocate,
 };
 use cockpit_client::ssh_key::public::{EcdsaPublicKey, Ed25519PublicKey, KeyData};
 use cockpit_client::ssh_key::{HashAlg, PublicKey, Signature};
@@ -28,6 +29,7 @@ use cockpit_protocol::{
     ReleaseVersion, Repository, ResourceUse, ServerLoad, SessionId, SessionUse, SignInWait,
     TaskProgress, TerminalId, Timestamp, TranscriptItem,
 };
+use dioxus::prelude::{Signal, WritableExt};
 use p256::ecdsa::VerifyingKey;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
@@ -713,6 +715,44 @@ fn made_up_phone_key() -> PublicKey {
     )
 }
 
+/// How long the demo takes to connect.
+const ATTEMPT_TIME: Duration = Duration::from_millis(1200);
+
+/// Plays an attempt to connect that the user asked for: moth and heron fail again, and the other
+/// servers answer.
+pub async fn play_attempt(
+    mut state: Signal<AppState>,
+    mut phone: Signal<PhoneState>,
+    machine: MachineId,
+) {
+    if let Some(known) = state.write().machines.get_mut(machine) {
+        known.connecting(1, LastError::Keep);
+    }
+    tokio::time::sleep(ATTEMPT_TIME).await;
+    let mut state = state.write();
+    let Some(known) = state
+        .machines
+        .get_mut(machine)
+        .filter(|known| !known.is_off())
+    else {
+        return;
+    };
+    let retry_at = Some(Instant::now() + DEMO_RETRY);
+    match machine {
+        MOTH => known.lost(MOTH_ERROR.to_owned(), retry_at),
+        HERON => known.lost(String::new(), retry_at),
+        _ => {
+            known.connection = ConnectionState::Connected;
+            known.caught_up = true;
+            phone.write().connected(machine);
+        }
+    }
+}
+
+/// How long the demo's servers that do not answer wait before their next attempt.
+const DEMO_RETRY: Duration = Duration::from_secs(20);
+const MOTH_ERROR: &str = "cannot connect to moth.example.org port 22: connection timed out";
+
 /// The servers, their agents and their loads, as the mockups show them.
 pub fn agents() -> (AppState, PhoneState) {
     let mut state = AppState::new();
@@ -735,8 +775,8 @@ pub fn agents() -> (AppState, PhoneState) {
     connect(&mut state, &mut phone, ATLAS, load(37.4, 48, 160, 256));
     if let Some(known) = state.machines.get_mut(MOTH) {
         known.connection = ConnectionState::Disconnected {
-            error: "cannot connect to moth.example.org port 22: connection timed out".to_owned(),
-            retry_at: Some(Instant::now() + Duration::from_secs(20)),
+            error: MOTH_ERROR.to_owned(),
+            retry_at: Some(Instant::now() + DEMO_RETRY),
         };
         phone
             .last_seen

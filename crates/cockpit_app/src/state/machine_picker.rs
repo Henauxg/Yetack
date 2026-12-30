@@ -103,6 +103,9 @@ fn blocked(known: &MachineState) -> Option<&'static str> {
     if known.is_connected() {
         return None;
     }
+    if known.is_off() {
+        return Some("disconnected");
+    }
     Some(match known.version_gap.as_ref().map(|gap| gap.kind) {
         Some(GapKind::OlderProtocol) => "older version",
         Some(GapKind::NewerProtocol) => "newer version",
@@ -325,6 +328,19 @@ mod tests {
                 (group.heading.clone(), rows)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_disconnected_machine_says_so_before_its_version() {
+        let mut state = machines();
+        for (_, known) in state.machines.all_mut() {
+            known.connection = ConnectionState::Off;
+        }
+
+        let options = all_options(&state);
+        let lab = options.iter().find(|option| option.name.name == "lab");
+
+        assert_eq!(lab.and_then(|lab| lab.blocked), Some("disconnected"));
     }
 
     fn row(name: &str, blocked: Option<&'static str>) -> Shown {

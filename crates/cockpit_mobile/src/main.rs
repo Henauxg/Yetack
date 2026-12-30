@@ -63,8 +63,7 @@ mod waiting_view;
 use std::path::PathBuf;
 
 use cockpit_app::prefs::Prefs;
-use cockpit_app::state;
-use cockpit_app::state::AppState;
+use cockpit_app::state::{self, AppState, disconnect};
 use tracing_subscriber::EnvFilter;
 
 use crate::app_lock::{AppLock, LockSettings};
@@ -140,6 +139,9 @@ fn start(
             let mut phone = PhoneState::with_servers(&mut state, servers);
             if let Some(prefs) = saved_prefs(&storage) {
                 state.prefs = prefs;
+            }
+            for &machine in phone.servers.keys() {
+                disconnect::restore(&mut state, machine);
             }
             if reopens_page {
                 let page = storage.open_page().unwrap_or_else(|error| {
@@ -229,6 +231,43 @@ mod tests {
 
         std::fs::write(temp.path().join("open_page.json"), "damaged").unwrap();
         assert_eq!(reopening(true), None, "the app starts all the same");
+    }
+
+    #[test]
+    fn a_disconnected_server_stays_so_when_the_app_starts_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "host": format!("{name}.example.org"),
+                "port": 22,
+                "user": "ops",
+                "remote_command": "/opt/yetack/bin/yetack",
+            })
+        };
+        let servers = serde_json::json!({ "servers": [server("atlas"), server("moth")] });
+        std::fs::write(temp.path().join("servers.json"), servers.to_string()).unwrap();
+        let started = || {
+            let folder = Some(temp.path().to_owned());
+            let (state, ..) = start(
+                &Platform::new().unwrap(),
+                folder,
+                /* reopens_page */ false,
+            );
+            state
+        };
+        let off = |state: &AppState| -> Vec<bool> {
+            let machines = state.machines.all();
+            machines.map(|(_, known)| known.is_off()).collect()
+        };
+        let mut first = started();
+        assert_eq!(off(&first), [false, false]);
+
+        assert!(disconnect::disconnect(&mut first, MachineId::new(1)));
+        let storage = Storage::open(temp.path().to_owned()).unwrap();
+        storage.save_prefs(&first.prefs).unwrap();
+
+        assert_eq!(off(&started()), [true, false]);
     }
 
     #[test]

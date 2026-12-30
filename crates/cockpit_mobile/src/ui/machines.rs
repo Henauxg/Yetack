@@ -4,12 +4,15 @@ use std::time::Instant;
 
 use cockpit_app::machine::MachineId;
 use cockpit_app::state::machine_load::LoadLevel;
+use cockpit_app::state::machine_status::StatusAction;
 use dioxus::prelude::*;
 
 use super::icons::{Icon, IconKind};
 use super::parts::{AppBar, Button, ButtonKind, Callout, CalloutTone, Empty, Lead, TapButton};
 use super::presence::{Shown, use_presence};
-use crate::machines_view::{self, CardAction, CardLoad, CardNote, LoadLine, MachineCard};
+use crate::machines_view::{
+    self, CardAction, CardButtons, CardLoad, CardNote, LoadLine, MachineCard,
+};
 use crate::phone::{Clock, Phone};
 use crate::phone_state::{PhoneState, Screen};
 
@@ -86,7 +89,6 @@ fn MachineCardView(card: MachineCard) -> Element {
     // What a card no longer says folds shut before it goes.
     let load = use_presence(card.load);
     let note = use_presence(card.note);
-    let action = use_presence(card.action);
     rsx! {
         article { class: if card.down { "machine-card down" } else { "machine-card" },
             div { class: "mc-head",
@@ -122,11 +124,7 @@ fn MachineCardView(card: MachineCard) -> Element {
                     NoteView { note: note.value }
                 }
             }
-            Fold { open: is_open(action.as_ref()),
-                if let Some(action) = action {
-                    ActionView { machine, action: action.value }
-                }
-            }
+            CardFoot { machine, buttons: card.buttons }
         }
     }
 }
@@ -136,11 +134,43 @@ fn is_open<T>(shown: Option<&Shown<T>>) -> bool {
 }
 
 #[component]
-fn ActionView(machine: MachineId, action: CardAction) -> Element {
+fn CardFoot(machine: MachineId, buttons: CardButtons) -> Element {
     let phone: Phone = use_context();
     rsx! {
         div { class: "mc-foot",
-            match action {
+            match buttons {
+                CardButtons::Connect => rsx! {
+                    Button {
+                        kind: ButtonKind::Quiet,
+                        onclick: move |()| phone.connect(machine),
+                        {StatusAction::Connect.label()}
+                    }
+                },
+                CardButtons::Disconnect(action) => rsx! {
+                    Button {
+                        kind: ButtonKind::Quiet,
+                        onclick: move |()| phone.disconnect(machine),
+                        {StatusAction::Disconnect.label()}
+                    }
+                    CardActionView { machine, action }
+                },
+            }
+        }
+    }
+}
+
+/// What the server needs, which fades out as it goes.
+#[component]
+fn CardActionView(machine: MachineId, action: Option<CardAction>) -> Element {
+    let phone: Phone = use_context();
+    let Some(shown) = use_presence(action) else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: if shown.leaving { "mc-action leaving" } else { "mc-action" },
+            inert: shown.leaving.then_some(true),
+            match shown.value {
                 CardAction::Retry => rsx! {
                     Button {
                         kind: ButtonKind::Quiet,

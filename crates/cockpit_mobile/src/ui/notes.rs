@@ -84,6 +84,7 @@ fn undo(
     match action {
         Some(NoteAction::UndoClose) => phone.change(|state, _| actions::undo_close(state)),
         Some(NoteAction::ReopenFiles) => phone.update(|state, _| reopen_files::undo(state)),
+        Some(NoteAction::Connect(machine)) => phone.connect(machine),
         None => {}
     }
     spawn(async move {

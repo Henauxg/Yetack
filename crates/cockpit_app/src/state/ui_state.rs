@@ -14,6 +14,7 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use super::app_state::{self, Loadable};
 use super::blocks_view::ChatRoom;
+use super::disconnect::DisconnectedNote;
 use super::docks::{AgentLayout, Dock, MAIN_DOCKS, PopoutId, TabKey};
 use super::find::FindFocus;
 use super::folder_field::FieldOwner;
@@ -1102,6 +1103,8 @@ pub struct UiState {
     pub closed: Option<ClosedAgent>,
     /// The dock whose files closed last, while a note offers them back.
     pub closed_dock: Option<ClosedDock>,
+    /// The machines disconnected a moment ago, each while its note offers to undo it.
+    pub disconnected: Vec<DisconnectedNote>,
     pub reopening: Option<Reopening>,
     /// The agents whose chat shows its find (Ctrl+F). Each agent keeps its own.
     pub chat_finds: BTreeSet<AgentId>,
@@ -1169,6 +1172,7 @@ impl Default for UiState {
             closing: BTreeSet::new(),
             closed: None,
             closed_dock: None,
+            disconnected: Vec::new(),
             reopening: None,
             chat_finds: BTreeSet::new(),
             find_focus: FindFocus::default(),

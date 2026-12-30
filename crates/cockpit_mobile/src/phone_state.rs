@@ -819,6 +819,15 @@ impl PhoneState {
             .retain(|screen| *screen != Screen::Stop(machine));
     }
 
+    /// The user disconnected `machine`: nothing there waits for them.
+    pub fn disconnected(&mut self, machine: MachineId, was_connected: bool) {
+        self.resumed(machine);
+        self.added.take_if(|added| *added == machine);
+        if was_connected {
+            self.last_seen.insert(machine, SystemTime::now());
+        }
+    }
+
     pub fn connected(&mut self, machine: MachineId) {
         self.last_seen.remove(&machine);
         self.added.take_if(|added| *added == machine);

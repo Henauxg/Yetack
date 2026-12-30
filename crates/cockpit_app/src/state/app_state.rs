@@ -47,7 +47,7 @@ use super::transfer::{RunId, TransferRun};
 use super::ui_state::{Popover, SelectionRule, UiState};
 use super::update_offer::{ProgramBuild, VersionGap};
 use super::update_plan::UpdatePlan;
-use super::{file_edits, grouping, machine_status, past_sessions, projects, tool_shape};
+use super::{file_edits, grouping, past_sessions, projects, tool_shape};
 use crate::daemon_label::DaemonLabel;
 use crate::format;
 use crate::machine::MachineId;
@@ -218,6 +218,8 @@ pub enum ConnectionState {
         /// When the app tries again. `None` when it does not try again by itself.
         retry_at: Option<Instant>,
     },
+    /// The user disconnected the machine: the app does not try it until they connect it again.
+    Off,
 }
 
 /// A folder where an agent ran, for the new agent page.
@@ -569,10 +571,12 @@ pub enum LastError {
 pub struct MachineState {
     pub daemon: DaemonLabel,
     pub connection: ConnectionState,
-    /// The error the last attempt failed with, while the next one runs: the line under the
-    /// machine keeps it, so its row does not fold shut and open on each retry. `None` once
-    /// connected.
-    pub retry_error: Option<String>,
+    /// The error the last attempt failed with, while the next one runs. `None` once connected.
+    pub last_failure: Option<String>,
+    /// The user asked for the attempt that runs or comes next, as "Retry now" does. The machine
+    /// then says that it connects. An attempt the app makes by itself keeps the words of the
+    /// failure before it, so that the machine's line does not change at each one.
+    pub attempt_asked: bool,
     /// The release the daemon said it runs, at its last connection.
     pub daemon_version: Option<ReleaseVersion>,
     /// The commit the daemon said its program was built from, at its last connection. `None`
@@ -698,7 +702,8 @@ impl MachineState {
         Self {
             daemon,
             connection: ConnectionState::Connecting { attempt: 1 },
-            retry_error: None,
+            last_failure: None,
+            attempt_asked: false,
             daemon_version: None,
             daemon_commit: None,
             replayed_through: None,
@@ -752,19 +757,53 @@ impl MachineState {
         self.connection == ConnectionState::Connected
     }
 
-    /// An attempt to connect begins. A retry keeps the error under the machine's line that the
-    /// last attempt failed with, so that its row does not fold shut and open on each attempt. A
-    /// first attempt, such as with a new config, shows none.
+    /// Whether the user disconnected the machine.
+    pub fn is_off(&self) -> bool {
+        self.connection == ConnectionState::Off
+    }
+
+    /// An attempt to connect begins. A retry keeps the error the last attempt failed with. A
+    /// first attempt, such as with a new config, has none.
     pub fn connecting(&mut self, attempt: u32, last_error: LastError) {
-        match last_error {
-            LastError::Forget => self.retry_error = None,
-            LastError::Keep => {
-                if matches!(self.connection, ConnectionState::Disconnected { .. }) {
-                    self.retry_error = machine_status::failed_attempt_error(self);
-                }
+        if self.is_off() {
+            return;
+        }
+        match (last_error, &self.connection) {
+            (LastError::Forget, _) => self.last_failure = None,
+            (LastError::Keep, ConnectionState::Disconnected { error, retry_at }) => {
+                self.last_failure = Some(error.clone());
+                // The app planned no attempt: this one follows what the user did.
+                self.attempt_asked |= retry_at.is_none();
             }
+            (LastError::Keep, _) => {}
         }
         self.connection = ConnectionState::Connecting { attempt };
+    }
+
+    /// The connection ended, or an attempt failed. The app tries again at `retry_at`.
+    pub fn lost(&mut self, error: String, retry_at: Option<Instant>) {
+        if self.is_off() {
+            return;
+        }
+        self.caught_up = false;
+        self.attempt_asked = false;
+        self.connection = ConnectionState::Disconnected { error, retry_at };
+    }
+
+    /// The error of the last attempt, until the machine answers.
+    pub fn failure(&self) -> Option<&str> {
+        match &self.connection {
+            ConnectionState::Disconnected { error, .. } => Some(error),
+            ConnectionState::Connecting { .. } => self.last_failure.as_deref(),
+            ConnectionState::Connected | ConnectionState::Off => None,
+        }
+    }
+
+    /// Whether the attempt that runs is one the app makes by itself after a failure.
+    pub fn retries_by_itself(&self) -> bool {
+        matches!(self.connection, ConnectionState::Connecting { .. })
+            && self.last_failure.is_some()
+            && !self.attempt_asked
     }
 }
 
@@ -997,6 +1036,11 @@ impl AppState {
         self.machines
             .get(MachineId::of(agent))
             .is_some_and(|machine| machine.agent_tools)
+    }
+
+    /// Whether the user disconnected `machine`.
+    pub fn is_off(&self, machine: MachineId) -> bool {
+        self.machines.get(machine).is_some_and(MachineState::is_off)
     }
 
     /// Whether the app is connected to the daemon of the machine `agent` is on.

@@ -252,6 +252,7 @@ mod tests {
                     project_split: ProjectSplit::OneList,
                     first_mark: FirstMark::Kept,
                     badge: BadgeContent::Logo,
+                    strip_folded: false,
                 },
                 terminal: TerminalPrefs::default(),
                 files_pane: FilesPanePrefs {
@@ -268,6 +269,7 @@ mod tests {
                 agent_order: Vec::new(),
                 projects: ProjectsPrefs::default(),
                 folded_sources: BTreeSet::new(),
+                disconnected: BTreeSet::new(),
             },
             desktop: DesktopPrefs {
                 updates: UpdatePrefs {
@@ -317,6 +319,7 @@ mod tests {
                     project_split: ProjectSplit::OneList,
                     first_mark: FirstMark::Kept,
                     badge: BadgeContent::Logo,
+                    strip_folded: false,
                 },
                 files_pane: FilesPanePrefs {
                     new_agents: PaneState::Open,

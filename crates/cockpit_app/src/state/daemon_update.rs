@@ -259,9 +259,14 @@ impl DaemonUpdate {
 /// a restart is done ends the update's screen, so the machine's own one says why, unless this
 /// computer's restarted service is refused for an older protocol: another program restarted the
 /// old daemon. A daemon that is now newer ends a failure's screen, whose "Update again" would move
-/// it backwards, and a wait for idle agents.
+/// it backwards, and a wait for idle agents. An attempt that ends once the user disconnected the
+/// machine changes nothing.
 pub fn attempt_failed(state: &mut AppState, machine: MachineId, gap: Option<VersionGap>) {
-    let Some(known) = state.machines.get_mut(machine) else {
+    let Some(known) = state
+        .machines
+        .get_mut(machine)
+        .filter(|known| !known.is_off())
+    else {
         return;
     };
     known.version_gap = gap;
@@ -640,6 +645,16 @@ pub fn start_now(state: &mut AppState, machine: MachineId) -> Option<UpdateRun> 
 pub fn cancel_wait(state: &mut AppState, machine: MachineId) {
     if let Some(known) = state.machines.get_mut(machine) {
         known.update.take_if(|update| update.is_waiting());
+    }
+    close_empty_dialog(state, machine);
+}
+
+/// Forgets what the last session said of `machine`'s version, with an update that waits or failed:
+/// the next session compares the versions again. Must not be called while an update runs.
+pub(super) fn forget_version(state: &mut AppState, machine: MachineId) {
+    if let Some(known) = state.machines.get_mut(machine) {
+        known.update = None;
+        known.version_gap = None;
     }
     close_empty_dialog(state, machine);
 }

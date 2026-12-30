@@ -40,7 +40,8 @@ label.icon-button,
   transition-timing-function: var(--ease);
 }
 
-/* Rows sit in scrolling lists, which would cut a ring drawn outside them. */
+/* Rows sit in scrolling lists, which would cut a ring drawn outside them, as the clip of a part
+   that folds does. */
 .agent-row:focus-visible,
 .switcher-row:focus-visible,
 .menu-item:focus-visible,
@@ -48,6 +49,8 @@ label.icon-button,
 .mcp-row:focus-visible,
 .block-head:focus-visible,
 .machine-head:focus-visible,
+.machine-strip-head:focus-visible,
+.machine-connect .link-button:focus-visible,
 .message-link:focus-visible,
 .folder-option:focus-visible,
 .session-row:focus-visible,
@@ -388,6 +391,7 @@ label.icon-button,
 }
 
 .agent-row:active,
+.machine-strip-head:active,
 .switcher-row:active,
 .menu-item:active,
 .palette-item:active,
@@ -722,12 +726,14 @@ html.splitting .sidebar {
 
 .machine-trouble-fold,
 .machine-strip,
+.connection-banner-fold,
 .refresh-failure {
   animation: line-fold-in var(--motion-in) var(--ease-out) backwards;
 }
 
 .machine-trouble-fold.leaving,
 .machine-strip.leaving,
+.connection-banner-fold.leaving,
 .refresh-failure.leaving {
   animation: line-fold-out var(--motion-out) var(--ease-in) forwards;
 }
@@ -746,6 +752,32 @@ html.splitting .sidebar {
     grid-template-rows: 0fr;
     margin-top: calc(-1 * var(--fold-gap, 0px));
     margin-bottom: 0;
+    opacity: 0;
+  }
+}
+
+.machine-connect {
+  animation: width-fold-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.machine-connect.leaving {
+  animation: width-fold-out var(--motion-out) var(--ease-in) forwards;
+}
+
+.machine-group.off .machine-count {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+@keyframes width-fold-in {
+  from {
+    grid-template-columns: 0fr;
+    opacity: 0;
+  }
+}
+
+@keyframes width-fold-out {
+  to {
+    grid-template-columns: 0fr;
     opacity: 0;
   }
 }

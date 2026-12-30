@@ -2,6 +2,7 @@
 //! closes that can be undone.
 
 use super::ui_state::{NoteKind, UiState};
+use crate::machine::MachineId;
 
 /// What a note offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,6 +11,8 @@ pub enum NoteAction {
     UndoClose,
     /// `reopen_files::undo`.
     ReopenFiles,
+    /// Connects the machine again, through the app's connection tasks.
+    Connect(MachineId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +43,13 @@ pub fn listed(ui: &UiState) -> Vec<Note> {
         kind: NoteKind::Info,
         action: Some(NoteAction::ReopenFiles),
     });
-    let mut notes: Vec<Note> = told.chain(agent).chain(files).collect();
+    let machines = ui.disconnected.iter().map(|gone| Note {
+        id: gone.note,
+        text: format!("Disconnected from {}", gone.name),
+        kind: NoteKind::Info,
+        action: Some(NoteAction::Connect(gone.machine)),
+    });
+    let mut notes: Vec<Note> = told.chain(agent).chain(files).chain(machines).collect();
     notes.sort_by_key(|note| note.id);
     notes
 }
@@ -49,6 +58,7 @@ pub fn dismiss(ui: &mut UiState, id: u32) {
     ui.dismiss(id);
     ui.expire_closed(id);
     ui.closed_dock.take_if(|closed| closed.id == id);
+    ui.disconnected.retain(|gone| gone.note != id);
 }
 
 #[cfg(test)]

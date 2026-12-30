@@ -4,12 +4,15 @@ use std::time::{Duration, Instant};
 
 use cockpit_app::perf;
 use cockpit_app::prefs::Dock;
+use cockpit_app::state::machine_status::StatusAction;
 use cockpit_app::state::{blocks_view, daemon_update, file_tree, pages, sending};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::bridge::use_bridge;
 use crate::connection::{Cockpit, Startup, use_clock, use_cockpit, use_local};
+use crate::local;
+use crate::machine_line::{self, ChatBanner};
 use crate::perf_box::PerfBox;
 use crate::ui::app_update::use_release_checks;
 use crate::ui::blocks::{CHAT_STAGE_ID, FloatingBlocks, use_chat_room};
@@ -50,7 +53,6 @@ use crate::ui::tooltip::use_tooltips;
 use crate::ui::transcript::{TranscriptView, use_call_detail, use_undrawn_rows};
 use crate::ui::zoom::use_kept_zooms;
 use crate::voice_desk::use_voice;
-use crate::{local, machine_line};
 
 #[component]
 pub fn App() -> Element {
@@ -165,9 +167,6 @@ pub fn App() -> Element {
         };
     }
     let closes_on_click = state.ui.popover_closes_on_click();
-    let disconnected = state
-        .selected_machine_state()
-        .is_some_and(machine_line::lost_connection);
     let share = state.prefs.file_view.share();
     let sidebar_width = state.prefs.sidebar.width();
     let files_width = state.prefs.files_pane.width();
@@ -184,11 +183,7 @@ pub fn App() -> Element {
             SidebarSplitter { width: sidebar_width }
             main { class: center_class,
                 Header {}
-                if disconnected {
-                    div { class: "connection-banner",
-                        "Not connected to the daemon. The app retries on its own; what you see may be out of date."
-                    }
-                }
+                ConnectionBanner {}
                 ChatFindBar {}
                 div { id: CHAT_STAGE_ID, class: "chat-stage",
                     div { class: "chat-area",
@@ -326,6 +321,46 @@ fn use_held_release(cockpit: Cockpit) {
             }
         }
     });
+}
+
+/// The line over the chat while the selected agent's machine does not answer. It folds open and
+/// shut, so the chat moves with it.
+#[component]
+fn ConnectionBanner() -> Element {
+    let cockpit: Cockpit = use_context();
+    let banner = use_memo(move || machine_line::chat_banner(&cockpit.state.read()));
+    let Some(shown) = use_presence(banner()) else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: if shown.leaving { "connection-banner-fold leaving" } else { "connection-banner-fold" },
+            inert: shown.leaving.then_some(true),
+            div { class: "connection-banner-clip",
+                match shown.value {
+                    ChatBanner::Lost => rsx! {
+                        div { class: "connection-banner",
+                            "Not connected to the daemon. The app retries on its own; what you see may be out of date."
+                        }
+                    },
+                    ChatBanner::Off(machine, name) => rsx! {
+                        div { class: "connection-banner off",
+                            span { class: "connection-banner-text",
+                                "Disconnected from "
+                                b { "{name}" }
+                                ". What you see may be out of date."
+                            }
+                            button {
+                                class: "link-button",
+                                onclick: move |_| cockpit.connect_machine(machine),
+                                {StatusAction::Connect.label()}
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

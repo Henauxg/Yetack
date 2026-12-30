@@ -80,9 +80,24 @@ loginctl enable-linger "$USER"
 
 On some servers, this command needs `sudo`. After an install, the app checks linger and says when it is off.
 
+## Disconnect a server
+
+When a server does not answer, the app keeps trying to reach it. **Disconnect** stops that, for example for a server you will not use for a while. The app does not try the server again until you press **Connect**, even after a restart of the app. Its agents keep running there, and the server keeps its settings in the app. Each app has its own choice: the phone still reaches a server that you disconnected on the desktop.
+
+On the desktop:
+
+- **Disconnect** is on the line of a server that does not answer, in the sidebar. It is also in the ⋯ menu of the server's own page, which its row in the Machines page opens. A machine from a command has no such menu, so you can disconnect it only from its line.
+- **Connect** is on the server's row in the Machines page and in the same ⋯ menu. It is also over the chat of an agent of that server, and in the header of the server's panel when the sidebar groups the agents by machine.
+
+On the phone, both are on the server's card in the Machines screen.
+
+Just after you disconnect a server, a note offers **Undo**, which connects it again.
+
+You can also hide the lines of the machines in the desktop's sidebar without disconnecting any. When the sidebar groups the agents by machine, fold the machine's panel. Otherwise, click the row above the lines, at the top of the sidebar. The row then sums them up, as in "1 not connected, 1 to update", and stays folded until you click it again.
+
 ## Updating the daemon
 
-The app and the daemon must speak the same protocol. If the protocols differ, the machine's row in the sidebar says "Runs an older version".
+The app and the daemon must speak the same protocol. If the protocols differ, the machine's line in the sidebar says "Runs an older version", unless you folded it. The machine's row in the Machines page says "Older version".
 
 For a server, the app's "Update" button sends the app's own daemon to the server, checks it there, then restarts the daemon. The server needs no Rust and no checkout of this repository. The update runs beside the window, and the sidebar shows its progress under the server.
 

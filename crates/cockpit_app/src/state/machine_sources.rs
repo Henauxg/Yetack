@@ -795,10 +795,11 @@ pub struct SourceCard {
     pub failure: Option<ListFailure>,
     /// Its machines, in the order the app added them.
     pub machines: Vec<MachineId>,
-    /// How many machines answer, do not run, and are being set up.
+    /// How many machines answer, do not run, are being set up, and were disconnected by the user.
     pub connected: usize,
     pub not_running: usize,
     pub setting_up: usize,
+    pub disconnected: usize,
 }
 
 pub fn cards(state: &AppState) -> Vec<SourceCard> {
@@ -839,6 +840,9 @@ pub fn cards(state: &AppState) -> Vec<SourceCard> {
                             })
                     })
                 }),
+                disconnected: count(&|known| {
+                    known.is_off() && known.source.as_ref().is_some_and(SourceMachine::running)
+                }),
             }
         })
         .collect()
@@ -848,6 +852,7 @@ pub fn cards(state: &AppState) -> Vec<SourceCard> {
 mod tests {
     use super::*;
     use crate::daemon_label::DaemonLabel;
+    use crate::state::app_state::ConnectionState;
     use crate::state::fixtures::state_with;
     use crate::state::folder_field::FieldOwner;
     use crate::state::pages::{self, PageKey};
@@ -896,6 +901,34 @@ mod tests {
             setup: None,
         });
         state.machines.insert(MachineId::new(number), known);
+    }
+
+    #[test]
+    fn a_card_counts_a_disconnected_machine_once() {
+        let mut state = state_with(Vec::new());
+        state.machines.sources = vec![SourceState::new(cloud())];
+        for (number, name) in (1..).zip(["a1", "b2", "c3"]) {
+            with_cloud_machine(&mut state, number, name);
+        }
+        let connections = [
+            ConnectionState::Connected,
+            ConnectionState::Off,
+            ConnectionState::Off,
+        ];
+        for (number, connection) in (1..).zip(connections) {
+            let known = state.machines.get_mut(MachineId::new(number)).unwrap();
+            known.connection = connection;
+        }
+        let stopped = state.machines.get_mut(MachineId::new(3)).unwrap();
+        stopped.source.as_mut().unwrap().state = Some(ListedState::Stopped.to_string());
+
+        let cards = cards(&state);
+
+        let counts: Vec<_> = cards
+            .iter()
+            .map(|card| (card.connected, card.not_running, card.disconnected))
+            .collect();
+        assert_eq!(counts, [(1, 1, 1)]);
     }
 
     #[test]

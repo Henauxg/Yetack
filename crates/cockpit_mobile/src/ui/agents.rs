@@ -90,6 +90,8 @@ enum NoAgentsReason {
     NotConnected,
     /// A server stopped until the user acts, and none is connected.
     WaitsForUser,
+    /// The user disconnected every server.
+    Disconnected,
     /// The servers that answer run none.
     NoneRuns,
 }
@@ -106,6 +108,8 @@ impl NoAgentsReason {
             Self::WaitsForUser
         } else if machines_view::needs_a_look(state, phone) {
             Self::NotConnected
+        } else if state.machines.all().all(|(_, known)| known.is_off()) {
+            Self::Disconnected
         } else {
             Self::Connecting
         }
@@ -157,6 +161,14 @@ fn NoAgents() -> Element {
                 icon: IconKind::Warning,
                 title: "Not connected",
                 text: "A server waits for you before it connects. Machines says why.",
+                {machines}
+            }
+        },
+        NoAgentsReason::Disconnected => rsx! {
+            Empty {
+                icon: IconKind::Server,
+                title: "Disconnected",
+                text: "The agents show once you connect a server again.",
                 {machines}
             }
         },
@@ -336,6 +348,7 @@ fn AgentRowView(row: AgentRow) -> Element {
         (row.opened, " selected"),
         (row.unread, " unread"),
         (row.exited, " exited"),
+        (row.away, " away"),
     ] {
         if on {
             class.push_str(name);
@@ -506,6 +519,19 @@ mod tests {
         assert_eq!(
             NoAgentsReason::of(&state, &phone),
             NoAgentsReason::NotConnected
+        );
+    }
+
+    #[test]
+    fn a_phone_disconnected_from_every_server_says_so() {
+        let (mut state, phone) = none_connected();
+        for (_, known) in state.machines.all_mut() {
+            known.connection = ConnectionState::Off;
+        }
+
+        assert_eq!(
+            NoAgentsReason::of(&state, &phone),
+            NoAgentsReason::Disconnected
         );
     }
 

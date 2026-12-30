@@ -16,7 +16,7 @@ use cockpit_app::state::machine_load::{LOAD_POLL, LoadView, ShownLoad};
 use cockpit_app::state::machine_sources::{
     self, ListedState, SourceMachine, SourceState, SourceStep,
 };
-use cockpit_app::state::machines::{self, Adding, MachineChange};
+use cockpit_app::state::machines::{self, Adding, MachineChange, NewServer};
 use cockpit_app::state::product::Product;
 use cockpit_app::state::server_setup::{self, InstallReport, SetupRun};
 use cockpit_app::state::source_stop::{self, StopRun};
@@ -26,8 +26,8 @@ use cockpit_app::state::update_plan::{
     UpdateRun, UpdateStep,
 };
 use cockpit_app::state::{
-    self, AgentEntry, Alert, AppState, ConnectionState, Drafts, LastError, MachineState, Outgoing,
-    Purpose, TitlePlace, Utf16Offset, actions, field_palette, file_reread, notification_levels,
+    self, AgentEntry, Alert, AppState, Drafts, LastError, MachineState, Outgoing, Purpose,
+    TitlePlace, Utf16Offset, actions, disconnect, field_palette, file_reread, notification_levels,
     past_sessions, terminals,
 };
 use cockpit_app::{format, sample};
@@ -362,10 +362,30 @@ impl Cockpit {
     /// again too: the user may have updated it by hand.
     pub fn retry_machine(&self, machine: MachineId) {
         let mut signal = self.state;
-        daemon_update::forget_probe(&mut signal.write(), machine);
+        {
+            let mut state = signal.write();
+            daemon_update::forget_probe(&mut state, machine);
+            machines::ask_attempt(&mut state, machine);
+        }
         let retry = self.change_desktop(|desktop| retry_message(&mut desktop.local, machine));
         if let Some(retry) = retry {
             self.daemon.send(retry);
+        }
+    }
+
+    /// Stops trying `machine` until the user connects it again, even after a restart of the app.
+    pub fn disconnect_machine(&self, machine: MachineId) {
+        let mut signal = self.state;
+        if disconnect::disconnect(&mut signal.write(), machine) {
+            self.change_machines(MachineChange::Disconnect(machine));
+        }
+    }
+
+    /// Reaches a machine the user disconnected.
+    pub fn connect_machine(&self, machine: MachineId) {
+        let mut signal = self.state;
+        if disconnect::connect(&mut signal.write(), machine) {
+            self.change_machines(MachineChange::Connect(machine));
         }
     }
 
@@ -777,15 +797,9 @@ async fn route(
             ToDaemon::Choose(_) => local::THIS,
             ToDaemon::Machines(MachineChange::Retry(machine)) => *machine,
             ToDaemon::Machines(MachineChange::Add(server)) => {
-                let Some(machine) = servers.next_machine() else {
-                    state.write().ui.report(
-                        "No more servers can be added until the app starts again.".to_owned(),
-                    );
-                    continue;
-                };
-                servers.start(state, drafts, load, notify, machine, server.config.clone());
-                machines::added(&mut state.write(), machine, server);
-                servers.save(state, &config_file);
+                if servers.add(state, drafts, load, notify, server) {
+                    servers.save(state, &config_file);
+                }
                 continue;
             }
             ToDaemon::Machines(MachineChange::Edit(machine, remote)) => {
@@ -800,9 +814,19 @@ async fn route(
                 servers.configs.retain(|(id, _)| *id != machine);
                 // This computer stays, whatever a change says.
                 if machine != local::THIS {
-                    machines::forget(&mut state.write(), &mut drafts.write(), machine);
+                    let mut state = state.write();
+                    disconnect::removed(&mut state, machine);
+                    machines::forget(&mut state, &mut drafts.write(), machine);
                 }
                 servers.save(state, &config_file);
+                continue;
+            }
+            ToDaemon::Machines(MachineChange::Disconnect(machine)) => {
+                servers.disconnect(load, *machine);
+                continue;
+            }
+            ToDaemon::Machines(MachineChange::Connect(machine)) => {
+                servers.connect(state, drafts, load, notify, *machine);
                 continue;
             }
             ToDaemon::SaveStart(next) => {
@@ -1072,7 +1096,12 @@ impl Servers {
                         stop: None,
                         setup: None,
                     });
-                    state.write().machines.insert(machine, known);
+                    {
+                        let mut state = state.write();
+                        state.machines.insert(machine, known);
+                        // One that does not run says that it is disconnected too.
+                        disconnect::restore(&mut state, machine);
+                    }
                     if listed.running() {
                         self.reach_source_machine(state, drafts, load, notify, machine);
                     }
@@ -1116,11 +1145,10 @@ impl Servers {
                     if ended && !running {
                         // The ended task writes nothing more: the machine no longer answers.
                         if let Some(known) = state.write().machines.get_mut(machine) {
-                            known.caught_up = false;
-                            known.connection = ConnectionState::Disconnected {
-                                error: format!("{} lists it as not running.", config.name),
-                                retry_at: Some(Instant::now()),
-                            };
+                            known.lost(
+                                format!("{} lists it as not running.", config.name),
+                                Some(Instant::now()),
+                            );
                         }
                     }
                     if running && !self.tasks.contains_key(&machine) {
@@ -1144,8 +1172,42 @@ impl Servers {
         }
     }
 
+    /// Stops trying `machine`: its task ends with its requests.
+    fn disconnect(&mut self, load: Signal<ShownLoad>, machine: MachineId) {
+        self.tasks.remove(&machine);
+        // The task was what measured the machine's load.
+        if load.peek().machine == machine {
+            show_load(load, machine, LoadView::Waiting);
+        }
+    }
+
+    /// Reaches a machine that the user connected again. A source machine that does not run waits
+    /// for its source to list it as running.
+    fn connect(
+        &mut self,
+        state: Signal<AppState>,
+        drafts: Signal<Drafts>,
+        load: Signal<ShownLoad>,
+        notify: bool,
+        machine: MachineId,
+    ) {
+        let (server, running) = {
+            let state = state.peek();
+            let Some(known) = state.machines.get(machine) else {
+                return;
+            };
+            let running = known.source.as_ref().map(SourceMachine::running);
+            (known.server.clone(), running)
+        };
+        match (server, running) {
+            (Some(remote), None) => self.spawn_task(state, drafts, load, notify, machine, remote),
+            (_, Some(true)) => self.reach_source_machine(state, drafts, load, notify, machine),
+            (_, Some(false)) | (None, None) => {}
+        }
+    }
+
     /// Reaches a running source machine: through its daemon's path, else after the search for
-    /// `yetack` there, which may install it.
+    /// `yetack` there, which may install it. One the user disconnected stays so.
     fn reach_source_machine(
         &mut self,
         mut state: Signal<AppState>,
@@ -1162,6 +1224,9 @@ impl Servers {
         let Some(remote) = remote else {
             return;
         };
+        if disconnect::restore(&mut state.write(), machine) {
+            return;
+        }
         if remote.remote_command.is_empty() {
             let run = server_setup::start_on_source_machine(&mut state.write(), machine);
             if let Some(run) = run {
@@ -1261,6 +1326,31 @@ impl Servers {
         Some(MachineId::new(self.next)).filter(|machine| *machine <= MachineId::LAST)
     }
 
+    /// Adds a server the user described, and reaches it. False when the app has no number left for
+    /// it.
+    #[must_use]
+    fn add(
+        &mut self,
+        mut state: Signal<AppState>,
+        drafts: Signal<Drafts>,
+        load: Signal<ShownLoad>,
+        notify: bool,
+        server: &NewServer,
+    ) -> bool {
+        let Some(machine) = self.next_machine() else {
+            state
+                .write()
+                .ui
+                .report("No more servers can be added until the app starts again.".to_owned());
+            return false;
+        };
+        disconnect::added(&mut state.write(), &server.config.name);
+        self.start(state, drafts, load, notify, machine, server.config.clone());
+        machines::added(&mut state.write(), machine, server);
+        true
+    }
+
+    /// Adds a server to the app, and reaches it unless the user disconnected it.
     fn start(
         &mut self,
         mut state: Signal<AppState>,
@@ -1276,13 +1366,16 @@ impl Servers {
             .machines
             .get_or_insert(machine, || MachineState::new(label))
             .server = Some(remote.clone());
-        self.spawn_task(state, drafts, load, notify, machine, remote.clone());
+        if !disconnect::restore(&mut state.write(), machine) {
+            self.spawn_task(state, drafts, load, notify, machine, remote.clone());
+        }
         self.configs.push((machine, remote));
         self.next = self.next.max(machine.get().saturating_add(1));
     }
 
     /// Reaches the server with its new config: its task ends with its requests, and a new one
-    /// connects. A new name takes the preferences the old one had.
+    /// connects, unless the user disconnected the server. A new name takes the preferences the old
+    /// one had.
     fn restart(
         &mut self,
         mut state: Signal<AppState>,
@@ -1297,8 +1390,14 @@ impl Servers {
         };
         config.clone_from(&remote);
         self.tasks.remove(&machine);
-        machines::apply_edit(&mut state.write(), machine, &remote);
-        self.spawn_task(state, drafts, load, notify, machine, remote);
+        let off = {
+            let mut state = state.write();
+            machines::apply_edit(&mut state, machine, &remote);
+            disconnect::restore(&mut state, machine)
+        };
+        if !off {
+            self.spawn_task(state, drafts, load, notify, machine, remote);
+        }
     }
 
     /// Starts the task that connects to the server and carries its requests.
@@ -1517,6 +1616,7 @@ async fn run_update(
     if !retry_now {
         return;
     }
+    machines::ask_attempt(&mut state.write(), machine);
     let retry = retry_message(&mut desktop.write().local, machine);
     if let Some(retry) = retry {
         // The window closed: nothing tries the machine again.
@@ -1541,8 +1641,11 @@ async fn start_daemon(
     {
         let mut state = state.write();
         daemon_start::started(&mut state, machine, result);
-        if ran && let Some(retry) = retry_message(&mut desktop.write().local, machine) {
-            let _ = retries.send(retry);
+        if ran {
+            machines::ask_attempt(&mut state, machine);
+            if let Some(retry) = retry_message(&mut desktop.write().local, machine) {
+                let _ = retries.send(retry);
+            }
         }
     }
     if !ran {
@@ -1790,10 +1893,7 @@ async fn run_remote(
         {
             let mut state = state.write();
             if let Some(known) = state.machines.get_mut(machine) {
-                known.connection = ConnectionState::Disconnected {
-                    error,
-                    retry_at: Some(retry_at),
-                };
+                known.lost(error, Some(retry_at));
             }
             daemon_update::attempt_failed(&mut state, machine, gap);
             // A waiting update, and the update of a source machine that updates by itself, start
@@ -1921,6 +2021,12 @@ async fn run_demo(
                         if let Some(run) = run {
                             spawn(play_demo_update(state, desktop, machine, run.plan));
                         }
+                        continue;
+                    }
+                    Some(ToDaemon::Machines(
+                        MachineChange::Connect(machine) | MachineChange::Retry(machine),
+                    )) => {
+                        spawn(demo::play_attempt(state, machine));
                         continue;
                     }
                     Some(ToDaemon::Machines(MachineChange::StartSourceMachine(machine))) => {
@@ -2449,7 +2555,9 @@ mod tests {
     use cockpit_app::state::actions::Direction;
     use cockpit_app::state::folder_field::FieldOwner;
     use cockpit_app::state::pages::{self, PageKey};
-    use cockpit_app::state::{Dialog, NewAgentTab, SettingsTab, settings, state_with, summary};
+    use cockpit_app::state::{
+        ConnectionState, Dialog, NewAgentTab, SettingsTab, settings, state_with, summary,
+    };
     use cockpit_protocol::AgentStatus;
     use dioxus::dioxus_core::{NoOpMutations, current_scope_id};
 
@@ -2988,6 +3096,128 @@ mod tests {
                 .is_some_and(MachineState::is_connected)
         });
         assert!(!connected);
+    }
+
+    fn devbox_config() -> MachineConfig {
+        MachineConfig {
+            name: "devbox".to_owned(),
+            host: "dev@devbox".to_owned(),
+            remote_command: "/opt/yetack/bin/yetack".to_owned(),
+            source_dir: None,
+        }
+    }
+
+    /// Whether the app has a connection task for the machine, and whether the machine shows as
+    /// disconnected.
+    fn reached(servers: &Servers, cockpit: Cockpit, machine: MachineId) -> (bool, bool) {
+        let state = cockpit.state.peek();
+        let known = state.machines.get(machine);
+        (
+            servers.tasks.contains_key(&machine),
+            known.is_some_and(MachineState::is_off),
+        )
+    }
+
+    /// `cockpit`'s window, where the user disconnected a machine called `name` before.
+    fn once_disconnected(name: &str) -> (VirtualDom, Cockpit, Servers) {
+        let (dom, cockpit) = window();
+        let (servers, _retried) = servers_with(cockpit, local::THIS, mpsc::unbounded_channel().0);
+        let mut state = cockpit.state;
+        dom.in_runtime(|| state.write().prefs.disconnected.insert(name.to_owned()));
+        (dom, cockpit, servers)
+    }
+
+    #[test]
+    fn a_disconnected_server_is_not_reached_at_the_start_nor_after_an_edit() {
+        let (dom, cockpit, mut servers) = once_disconnected("devbox");
+        let Cockpit {
+            state,
+            drafts,
+            load,
+            ..
+        } = cockpit;
+        let devbox = MachineId::new(1);
+
+        let (started, edited, connected) = dom.in_scope(ScopeId::APP, || {
+            servers.start(state, drafts, load, false, devbox, devbox_config());
+            let started = reached(&servers, cockpit, devbox);
+            let moved = MachineConfig {
+                host: "dev@devbox.lab.example".to_owned(),
+                ..devbox_config()
+            };
+            servers.restart(state, drafts, load, false, devbox, moved);
+            let edited = reached(&servers, cockpit, devbox);
+            let mut written = state;
+            assert!(disconnect::connect(&mut written.write(), devbox));
+            servers.connect(state, drafts, load, false, devbox);
+            (started, edited, reached(&servers, cockpit, devbox))
+        });
+
+        assert_eq!(started, (false, true));
+        assert_eq!(edited, (false, true));
+        assert_eq!(connected, (true, false));
+    }
+
+    #[test]
+    fn a_server_added_under_the_name_of_a_disconnected_machine_is_reached() {
+        let (dom, cockpit, mut servers) = once_disconnected("devbox");
+        let machine = MachineId::new(servers.next);
+        let server = NewServer {
+            config: devbox_config(),
+            claude_command: None,
+        };
+
+        let added = dom.in_scope(ScopeId::APP, || {
+            assert!(servers.add(cockpit.state, cockpit.drafts, cockpit.load, false, &server));
+            reached(&servers, cockpit, machine)
+        });
+
+        assert_eq!(added, (true, false));
+    }
+
+    #[test]
+    fn a_disconnected_source_machine_stays_so_whatever_its_source_lists() {
+        let (dom, cockpit, mut servers) = once_disconnected("a1");
+        let machine = MachineId::new(servers.next);
+        let source = lab_source("lab-machines");
+        let mut state = cockpit.state;
+
+        let shown: Vec<(bool, bool)> = dom.in_scope(ScopeId::APP, || {
+            state.write().machines.sources = vec![SourceState::new(source.clone())];
+            ["stopped", "running", "running"]
+                .into_iter()
+                .map(|listed_as| {
+                    let list = Listed {
+                        config: source.clone(),
+                        machines: vec![listed("a1", listed_as)],
+                    };
+                    servers.apply_list(state, cockpit.drafts, cockpit.load, false, list);
+                    reached(&servers, cockpit, machine)
+                })
+                .collect()
+        });
+
+        assert_eq!(shown, [(false, true); 3]);
+    }
+
+    #[test]
+    fn a_disconnect_ends_the_servers_task_and_its_load_is_no_longer_known() {
+        let (dom, cockpit) = window();
+        let devbox = MachineId::new(1);
+        let (task, mut requests) = mpsc::unbounded_channel();
+        let (mut servers, _retried) = servers_with(cockpit, devbox, task);
+
+        let view = dom.in_runtime(|| {
+            show_load(cockpit.load, devbox, LoadView::Unknown(None));
+            servers.disconnect(cockpit.load, devbox);
+            cockpit.load.peek().of(devbox).clone()
+        });
+
+        assert_eq!(
+            requests.try_recv().err(),
+            Some(mpsc::error::TryRecvError::Disconnected)
+        );
+        assert_eq!(view, LoadView::Waiting);
     }
 
     #[test]

@@ -10,7 +10,9 @@ use cockpit_app::machine::MachineId;
 use cockpit_app::prefs::{NotificationLevel, ProfileColor, SidebarPrefs};
 use cockpit_app::state::agent_badge::{self, AgentBadge};
 use cockpit_app::state::grouping::GroupKey;
-use cockpit_app::state::machine_status::{StatusLine, StripAction, Tone};
+use cockpit_app::state::machine_status::{
+    self, StatusAction, StatusLine, StripAction, StripSummary, Tone,
+};
 use cockpit_app::state::machines::MachineName;
 use cockpit_app::state::profiles::{self, SignInLine};
 use cockpit_app::state::projects::ProjectKey;
@@ -27,7 +29,7 @@ use crate::APP_NAME;
 use crate::bridge::{self, ROW_TITLE_FIELD_ID};
 use crate::connection::{Clock, Cockpit, use_local};
 use crate::local::LocalDaemon;
-use crate::machine_line::{self, LineAction};
+use crate::machine_line::{self, LineAction, STRIP_TONES};
 use crate::ui::app_update::ReleaseNotice;
 use crate::ui::branch_card::CardHover;
 use crate::ui::grouping::GroupButton;
@@ -75,6 +77,8 @@ struct AgentRow {
     machine: Option<RowMachine>,
     /// The agent's override of the app's notifications, `None` when it follows the app.
     notifications: Option<NotificationLevel>,
+    /// The user disconnected its machine: the row is greyed.
+    away: bool,
     /// The shortcut that closes the selected agent, for the close button's tooltip.
     close_keys: String,
 }
@@ -109,6 +113,7 @@ impl AgentRow {
             machine: grouping::machine_shown_on_row(state, entry.id())
                 .and_then(|machine| RowMachine::new(state, machine)),
             notifications: notification_levels::agent_override(state, entry.id()),
+            away: state.is_off(MachineId::of(entry.id())),
             close_keys: state.prefs.keys.shown(Command::CloseAgent),
             edit,
         }
@@ -404,11 +409,31 @@ struct MachineGroup {
     needs_you: usize,
     /// The machine's agents marked to handle, which a folded header still shows.
     to_handle: usize,
-    /// What the panel says while the machine does not answer or has an update to show.
+    /// What the panel says while the machine does not answer or has an update to show. A folded
+    /// panel hides it.
     line: Option<ShownLine>,
-    /// It answers no request: its panel's edge turns red.
-    down: bool,
+    look: PanelLook,
     rows: Vec<AgentRow>,
+}
+
+/// What a machine's panel shows of its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelLook {
+    Plain,
+    /// The machine answers no request: the panel's edge turns red.
+    Down,
+    /// The user disconnected the machine, which the header says in place of a line, with Connect.
+    Off,
+}
+
+impl PanelLook {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Plain => "machine-group",
+            Self::Down => "machine-group down",
+            Self::Off => "machine-group off",
+        }
+    }
 }
 
 /// The machine as a header or a machine line names it: "Local" with a laptop, or its name with a
@@ -441,14 +466,16 @@ impl MachineGroup {
             needs_you += usize::from(entry.summary.status == AgentStatus::NeedsYou);
             to_handle += usize::from(entry.summary.mark.is_to_handle());
         }
-        let status = state
-            .machines
-            .get(machine)
-            .map(|known| machine_line::status(local, machine, known));
-        let down = status
-            .as_ref()
-            .is_some_and(|status| status.tone == Tone::Down);
-        let line = status.and_then(|status| {
+        let known = state.machines.get(machine);
+        let folded = state.ui.folded_machines.contains(&machine);
+        let status = known.map(|known| machine_line::status(local, machine, known));
+        let look = match &status {
+            _ if state.is_off(machine) => PanelLook::Off,
+            Some(status) if status.tone == Tone::Down => PanelLook::Down,
+            Some(_) | None => PanelLook::Plain,
+        };
+        let says_line = !folded && look != PanelLook::Off;
+        let line = status.filter(|_| says_line).and_then(|status| {
             let line = status.line?;
             Some(ShownLine {
                 name: None,
@@ -469,17 +496,15 @@ impl MachineGroup {
             key: format!("{machine:?}"),
             name,
             icon,
-            source: state
-                .machines
-                .get(machine)
+            source: known
                 .and_then(|known| known.source.as_ref())
                 .map(|from| from.source.clone()),
-            folded: state.ui.folded_machines.contains(&machine),
+            folded,
             count,
             needs_you,
             to_handle,
             line,
-            down,
+            look,
             rows,
         }
     }
@@ -498,48 +523,81 @@ fn MachineGroupView(group: MachineGroup) -> Element {
         needs_you,
         to_handle,
         line,
-        down,
+        look,
         rows,
         ..
     } = group;
+    let off = look == PanelLook::Off;
     let fold_label = if folded {
         format!("Show the agents of {name}")
     } else {
         format!("Fold the agents of {name}")
     };
     rsx! {
-        div { class: if down { "machine-group down" } else { "machine-group" },
-            button {
-                id: head_id(machine),
-                class: "machine-head",
-                "data-head-machine": "{machine.get()}",
-                aria_expanded: !folded,
-                title: "{fold_label}",
-                onclick: move |_| cockpit.update(|state| actions::toggle_machine(state, machine)),
-                Icon {
-                    kind: if folded { IconKind::ChevronRight } else { IconKind::ChevronDown },
-                    size: 13,
-                }
-                span { class: "machine-icon", Icon { kind: icon, size: 14 } }
-                span { class: "machine-name", "{name}" }
-                if let Some(source) = source {
-                    span { class: "machine-source", title: "{source}", "{source}" }
-                }
-                if folded && needs_you > 0 {
-                    span { class: "machine-needs-you", title: "Agents that wait for you", "{needs_you}" }
-                }
-                if folded && to_handle > 0 {
-                    span { class: "machine-to-handle", title: "Agents marked to handle",
-                        Icon { kind: IconKind::Flag, size: 11 }
-                        "{to_handle}"
+        div { class: look.class(),
+            div { class: "machine-head-row",
+                button {
+                    id: head_id(machine),
+                    class: "machine-head",
+                    "data-head-machine": "{machine.get()}",
+                    aria_expanded: !folded,
+                    title: "{fold_label}",
+                    onclick: move |_| cockpit.update(|state| actions::toggle_machine(state, machine)),
+                    Icon {
+                        kind: if folded { IconKind::ChevronRight } else { IconKind::ChevronDown },
+                        size: 13,
+                    }
+                    span { class: "machine-icon", Icon { kind: icon, size: 14 } }
+                    span { class: "machine-name", "{name}" }
+                    if let Some(source) = source {
+                        span { class: "machine-source", title: "{source}", "{source}" }
+                    }
+                    if folded && !off && needs_you > 0 {
+                        span { class: "machine-needs-you", title: "Agents that wait for you", "{needs_you}" }
+                    }
+                    if folded && !off && to_handle > 0 {
+                        span { class: "machine-to-handle", title: "Agents marked to handle",
+                            Icon { kind: IconKind::Flag, size: 11 }
+                            "{to_handle}"
+                        }
+                    }
+                    if off {
+                        span { class: "machine-count", title: "Disconnected", "Disconnected" }
+                    } else {
+                        span { class: "machine-count", "{count}" }
                     }
                 }
-                span { class: "machine-count", "{count}" }
+                // Beside the header: a button cannot hold another.
+                ConnectLink { machine, name: name.clone(), off }
             }
             MachineLineView { line }
             if !folded {
                 for row in rows {
                     AgentRowView { key: "{row.id.get()}", row }
+                }
+            }
+        }
+    }
+}
+
+/// The header's "Connect" while the user keeps the machine disconnected. It opens and closes by its
+/// width, so the header's text moves with it.
+#[component]
+fn ConnectLink(machine: MachineId, name: String, off: bool) -> Element {
+    let cockpit: Cockpit = use_context();
+    let Some(shown) = use_presence(off.then_some(())) else {
+        return rsx! {};
+    };
+    rsx! {
+        div {
+            class: if shown.leaving { "machine-connect leaving" } else { "machine-connect" },
+            inert: shown.leaving.then_some(true),
+            div { class: "machine-connect-clip",
+                button {
+                    class: "link-button",
+                    title: "Try to reach {name} again",
+                    onclick: move |_| cockpit.connect_machine(machine),
+                    {StatusAction::Connect.label()}
                 }
             }
         }
@@ -695,6 +753,7 @@ fn MachineLineView(line: Option<ShownLine>) -> Element {
                                 button {
                                     key: "{action.label()}",
                                     class: "link-button",
+                                    title: action.title(),
                                     onclick: {
                                         let machines = machines.clone();
                                         move |_| run_strip_action(cockpit, &machines, action)
@@ -724,8 +783,8 @@ fn MachineLineView(line: Option<ShownLine>) -> Element {
 }
 
 /// The machines with something to say, at the top of a sidebar without machine panels: a line
-/// each, as its panel would say it, or one line for the machines that say the same. Gone while
-/// every machine answers.
+/// each, as its panel would say it, or one line for the machines that say the same. A row above
+/// them folds them into their summary. Gone while every machine answers.
 #[component]
 fn MachineStrip() -> Element {
     let cockpit: Cockpit = use_context();
@@ -735,10 +794,16 @@ fn MachineStrip() -> Element {
     // A place per machine the app knows, so that each line leaves on its own. A line of several
     // machines takes the place of the first.
     let machines: Vec<MachineId> = state.machines.all().map(|(machine, _)| machine).collect();
-    let shown = use_presence((!lines.is_empty()).then_some(()));
+    let shown = use_presence((!lines.is_empty()).then(|| machine_status::strip_summary(&lines)));
     let Some(shown) = shown else {
         return rsx! {};
     };
+    let folded = state.prefs.sidebar.strip_folded;
+    let StripSummary {
+        count,
+        needs,
+        tones,
+    } = shown.value;
     let mut line_of = |machine: MachineId| {
         let at = lines
             .iter()
@@ -764,8 +829,33 @@ fn MachineStrip() -> Element {
             role: "status",
             div { class: "machine-strip-clip",
                 div { class: "machine-strip-box",
-                    for (machine, line) in strip {
-                        MachineLineView { key: "{machine.get()}", line }
+                    button {
+                        class: "machine-strip-head",
+                        aria_expanded: !folded,
+                        title: if folded { "Show the machines" } else { "Fold the machines" },
+                        onclick: move |_| cockpit.update(machine_status::toggle_strip),
+                        Icon { kind: IconKind::ChevronDown, size: 13 }
+                        span { class: "machine-strip-dots", aria_hidden: true,
+                            for tone in STRIP_TONES {
+                                span {
+                                    key: "{tone.class()}",
+                                    class: "machine-strip-dot {tone.class()}",
+                                    class: if !tones.contains(&tone) { "gone" },
+                                }
+                            }
+                        }
+                        span { class: "machine-strip-text",
+                            if folded { "{needs}" } else { "{count}" }
+                        }
+                    }
+                    div {
+                        class: if folded { "machine-strip-lines folded" } else { "machine-strip-lines" },
+                        inert: folded.then_some(true),
+                        div { class: "machine-strip-clip",
+                            for (machine, line) in strip {
+                                MachineLineView { key: "{machine.get()}", line }
+                            }
+                        }
                     }
                 }
             }
@@ -1156,6 +1246,9 @@ fn AgentRowView(row: AgentRow) -> Element {
     if row.mark.is_to_handle() {
         classes.push(TO_HANDLE_CLASS);
     }
+    if row.away {
+        classes.push("away");
+    }
     if let Some(TitleEdit {
         title, select_all, ..
     }) = row.edit.clone()
@@ -1437,9 +1530,10 @@ fn SidebarFoot() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use cockpit_app::state::summary;
+    use cockpit_app::daemon_label::DaemonLabel;
+    use cockpit_app::state::{ConnectionState, MachineState, summary};
 
     use super::*;
 
@@ -1461,6 +1555,30 @@ mod tests {
             empty_list_text(sidebar, 2, &keys),
             "The filter hides every agent."
         );
+    }
+
+    #[test]
+    fn a_folded_panel_hides_its_line_and_a_disconnected_one_is_not_red() {
+        let server = MachineId::new(1);
+        let mut state = AppState::new();
+        let mut devbox = MachineState::new(DaemonLabel::ssh("devbox".to_owned()));
+        devbox.lost("timed out".to_owned(), Some(Instant::now()));
+        state.machines.insert(server, devbox);
+        let shown = |state: &AppState| {
+            let group = MachineGroup::new(state, &LocalDaemon::default(), server, Vec::new());
+            (group.line.is_some(), group.look)
+        };
+
+        let open = shown(&state);
+        state.ui.folded_machines.insert(server);
+        let folded = shown(&state);
+        state.ui.folded_machines.clear();
+        state.machines.get_mut(server).unwrap().connection = ConnectionState::Off;
+        let off = shown(&state);
+
+        assert_eq!(open, (true, PanelLook::Down));
+        assert_eq!(folded, (false, PanelLook::Down), "the red edge stays");
+        assert_eq!(off, (false, PanelLook::Off), "the header says it");
     }
 
     #[test]

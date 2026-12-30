@@ -812,8 +812,38 @@
   background: var(--part);
 }
 
-.connection-banner {
+.connection-banner-fold {
   flex: none;
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.connection-banner-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The user disconnected the machine: nothing failed. */
+.connection-banner.off {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--dim);
+}
+
+.connection-banner-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.connection-banner-text b {
+  font-weight: 600;
+  color: var(--text-soft);
+}
+
+.connection-banner {
   padding: 6px 20px;
   border-bottom: 1px solid #52302e;
   background: rgba(244, 112, 103, 0.08);

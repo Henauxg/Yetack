@@ -616,6 +616,11 @@ b {
 .agent-row.selected {
   background: var(--hover);
 }
+/* The user disconnected its machine. */
+.agent-row.away > .status-dot,
+.agent-row.away > .row-main {
+  opacity: 0.45;
+}
 .agent-row:active {
   background: var(--pressed);
 }
@@ -1400,6 +1405,14 @@ b {
   border-top: 1px solid var(--line-divider);
 }
 
+.mc-action {
+  animation: fade-in var(--motion-in) var(--ease-out) backwards;
+}
+
+.mc-action.leaving {
+  animation: fade-out var(--motion-out) var(--ease-in) forwards;
+}
+
 .conn {
   flex: none;
   display: inline-flex;
@@ -1425,6 +1438,9 @@ b {
 }
 .conn.down {
   color: var(--red);
+}
+.conn.off {
+  color: var(--dim);
 }
 
 /* A menu from the bottom. */

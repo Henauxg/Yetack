@@ -265,7 +265,7 @@ mod tests {
             self.recorder.note(match known.connection {
                 ConnectionState::Connecting { attempt } => Heard::Connecting(attempt),
                 ConnectionState::Connected => Heard::Connected,
-                ConnectionState::Disconnected { .. } => Heard::Disconnected,
+                ConnectionState::Disconnected { .. } | ConnectionState::Off => Heard::Disconnected,
             });
         }
 

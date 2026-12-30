@@ -185,6 +185,9 @@ fn card_detail(card: &SourceCard, now: Instant) -> String {
         if card.setting_up > 0 {
             states.push(format!("{} being set up", card.setting_up));
         }
+        if card.disconnected > 0 {
+            states.push(format!("{} disconnected", card.disconnected));
+        }
         if states.is_empty() {
             parts.push(machines);
         } else {
