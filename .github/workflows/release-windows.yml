@@ -20,6 +20,8 @@ env:
   REF: ${{ inputs.ref }}
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # As in the settings of dev-standards, which this workflow does not install.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
   # The app updates itself from later releases (app_update.rs).
   YETACK_PACKAGE: zip
   VULKAN_SDK_VERSION: 1.4.370.0

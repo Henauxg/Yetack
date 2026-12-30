@@ -2,6 +2,19 @@
 
 Read [AGENTS.md](../AGENTS.md) first: it says how to develop, and points to the architecture and the coding standard.
 
+## Set up a new clone
+
+Some of the `just` commands and the coding standards come from the git submodule [dev-standards](https://github.com/Henauxg/dev-standards). `just` does not start without it. In a new clone, run:
+
+```sh
+git submodule update --init dev-standards
+just install-dev-standards   # needs Deno 2.9 or later
+```
+
+With Nix, run the second command in the dev shell, which has just and Deno.
+Run both commands again after a pull that changes `dev-standards`, and in a worktree made with `git worktree add`. `just add-worktree <branch>` makes a worktree that is ready to use.
+`cargo` builds the app without this setup.
+
 ## Build and run
 
 Everything runs inside the dev shell, which has stable Rust, nightly rustfmt, clippy, just, shellcheck, Deno, Python and the WebKitGTK libraries:
@@ -23,7 +36,7 @@ To see the values of variables in a debugger, build with `CARGO_PROFILE_DEV_DEBU
 The coding standard's settings apply on their own. The workspace lints set clippy, together with the shared settings, which `.cargo/config.toml` includes. The root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one. The recipes give clippy the rest of the standard's lints, so run `just clippy` or `just clippy-fast` rather than a plain `cargo clippy`.
 The Python scripts in `experiments/voice-bench/scripts/` follow [the Python standard](./standards/python/README.md). `just check-python` checks them with ruff and ty, on the computer and in CI. The dev shell has both tools. Outside it, `just check-python`, `just check`, `just check-fast`, `just check-merge` and `just fmt` need [uv](https://docs.astral.sh/uv/) 0.9.17 or later (`winget install astral-sh.uv` on Windows). uv installs ruff and ty in `.python-tools`, which git ignores, on the first run in a checkout.
 
-The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them and the style sheets, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). The scripts copied from dev-standards, such as those of the `implementation` skill and of `just update-standard`, run with Deno too. Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `crates/cockpit_app/page_scripts/page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
+The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them and the style sheets, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). The scripts of dev-standards, such as those of the `implementation` skill and of `just update-standard`, run with Deno too. Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `crates/cockpit_app/page_scripts/page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
 
 `just test-js` runs the page scripts' tests with Deno, and `just check` and CI run it too. A test is a `*_test.js` file beside the script it tests, which the root `deno.json` finds. A page script's pure logic goes in a file of its own that uses no `dioxus`, and the Rust code joins it in front of the script that calls it, with `concat!` of the two `include_str!`s, so that the page still gets one script; `page_scripts.d.ts` declares its functions for the type check, as for `ui/find_stops.js`. A page script is no module, since Dioxus runs it whole, so a test loads its top-level functions with `loadPageScript` from `crates/cockpit_app/page_scripts/testing.js`, which also has an `assertEquals`. The tests import no `node:` module, whose types would change the page scripts' timers in the type check, and no package, which would need the network. They may read the files under `crates/` and nothing else. A test of code that may hang, as ghostty-web's WebAssembly, runs it in a `Worker` and stops the worker on a timeout, as `terminal_page/osc8_filter_test.js` does.
 
@@ -81,6 +94,7 @@ AR_aarch64_linux_android=<llvm>/llvm-ar \
 
 CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request, and a newer push to the same branch cancels the older one's run.
 It runs without Nix, on Linux and on Windows: it lints with `just clippy`, as `just check` does, and tests the workspace and the mobile app's window with plain cargo.
+The three jobs that lint first [set up the clone](#set-up-a-new-clone). The builds of the APK and of a release do not need the setup.
 Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android` with `just clippy-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
 Its Windows job is the only real Windows test.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
@@ -93,7 +107,7 @@ On the first of each month, Dependabot opens pull requests that update the actio
 
 `flake.lock` also decides the version of Deno. When `deno --version` changes in the dev shell, put the new version in `ci.yml` in the same pull request.
 
-`ci.yml` also names the versions of just and uv that it installs. Dependabot updates the action that installs them, but not those versions: change them by hand, to versions that the pinned action has the hashes of. Three jobs install just, and the Linux job installs uv.
+`ci.yml` also names the versions of just and uv that it installs. Dependabot updates the action that installs them, but not those versions: change them by hand, to versions that the pinned action has the hashes of. Three jobs install just and Deno, and the Linux job installs uv.
 
 Dependabot leaves Dioxus alone, since it comes from a fork whose hash `flake.nix` also names. CI takes the latest stable Rust by itself.
 
@@ -139,7 +153,7 @@ A script can see and act on the demo's real page:
   Wine has no git, cannot open the app's window, show toasts or read symbolic links back. The desktop's GNU test binary needs `WebView2Loader.dll` next to it.
 - The disk allowance is small. Use `CARGO_INCREMENTAL=0`, delete `target/*/incremental` and old targets, and never copy the app's binary around.
 - To check the screen, run the demo (`yetack-desktop --demo`) under Xvfb with openbox, wmctrl and xdotool, and take screenshots with `import -window root`. Close the window with wmctrl, because xdotool's close aborts GTK.
-- An agent started with `isolation: "worktree"` gets a worktree of `main`, so its first step is to check out the working branch.
+- An agent started with `isolation: "worktree"` gets a worktree of `main`, so its first step is to check out the working branch. Its next one is to [set up the clone](#set-up-a-new-clone), since a new worktree lacks the copies too.
 - Deleting a branch on GitHub returns 403 from these sessions, so the user deletes old branches.
 
 ## Updating a server's daemon

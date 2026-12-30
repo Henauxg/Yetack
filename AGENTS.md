@@ -1,6 +1,7 @@
 # Yetack
 
 Before anything else, read @docs/standards/develop.md and follow it.
+If `docs/standards/` is missing, first run `git submodule update --init dev-standards`, then `just install-dev-standards`.
 
 Yetack runs Claude Code agents on a server and lets you steer them from a desktop app.
 Read [README.md](README.md) for what it does and [docs/architecture.md](docs/architecture.md) for how the code is split and why, before changing anything.
@@ -31,6 +32,7 @@ The steps are those of the `implementation` skill, with these of the project's o
 - Rust code follows [docs/standards/rust/](docs/standards/rust/README.md).
   Every crate is application code.
 - Python code follows [docs/standards/python/](docs/standards/python/README.md).
+- `docs/standards/` and the skills in `.claude/skills/` and `.agents/skills/` are copies from the git submodule [dev-standards](https://github.com/Henauxg/dev-standards). `just install-dev-standards` makes them, and git ignores them. To change one, change it in that repository first.
 - The trust model that the reviews check against is in docs/architecture.md, "Security".
 - `just check-docs` checks that the files the docs name exist.
 - A prompt never goes to `claude` as a command-line argument: other users of the machine can read arguments.
