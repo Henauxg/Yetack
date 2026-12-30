@@ -24,7 +24,7 @@ The release builds in Ubuntu 24.04, which has `libxdo.so.3`. Newer distributions
 
 ## 1. Set the version
 
-1. On `main`, pull. If the pull changed `dev-standards`, [set up the clone](./development.md#set-up-a-new-clone) again: otherwise, the commit of step 5 puts the old version back. Then set `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml).
+1. On `main`, pull, then [set up the clone](./development.md#set-up-a-new-clone) again. If `dev-standards` is at another version, the commit of step 5 records that version. Then set `version` under `[workspace.package]` in [Cargo.toml](../Cargo.toml).
 2. Run `cargo check -q --workspace`, which writes the new version into `Cargo.lock`.
 3. If the protocol's messages changed since the last release, check that the protocol version in [crates/cockpit_protocol/src/session.rs](../crates/cockpit_protocol/src/session.rs) changed too.
 4. Check the release against the current Claude Code. Update Claude Code (`claude update`), then run the app from this checkout. Start an agent, and take it through a turn with a command, an approval, a question, a plan, a message sent while it works, and a stop. When each shows as it should, set the tested version in [crates/cockpit_app/src/state/claude_code_version.rs](../crates/cockpit_app/src/state/claude_code_version.rs) to the version `claude --version` prints. The app shows a note on each agent whose Claude Code is newer than that version.
