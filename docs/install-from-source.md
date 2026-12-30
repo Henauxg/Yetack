@@ -39,7 +39,7 @@ install -Dm644 contrib/yetack-desktop.desktop ~/.local/share/applications/yetack
 install -Dm644 crates/cockpit_desktop/assets/yetack.svg ~/.local/share/icons/hicolor/scalable/apps/yetack.svg
 ```
 
-With Nix 2.27 or later, `nix profile install 'git+https://github.com/Henauxg/yetack'` does all of these steps. The command builds the latest code. Add the release's tag to the address to build that release, as in `'git+https://github.com/Henauxg/yetack?ref=refs/tags/v<version>'`.
+With Nix 2.31 or later, `nix profile install 'git+https://github.com/Henauxg/yetack'` does all of these steps. The command builds the latest code. Add the release's tag to the address to build that release, as in `'git+https://github.com/Henauxg/yetack?ref=refs/tags/v<version>'`.
 
 ### Windows
 
