@@ -1923,10 +1923,10 @@ fn a_build_in_the_dev_shell_has_the_commits_submodules() {
         ),
     );
     machine.git(Path::new("."), &["init", "--quiet", "shared"]);
-    let shared_version = |text: &str| {
-        fs::write(machine.path("shared/tools.nix"), text).unwrap();
-        machine.git(Path::new("shared"), &["add", "tools.nix"]);
-        machine.git(Path::new("shared"), &["commit", "--quiet", "-m", text]);
+    let commit_tools = |folder: &str, text: &str| {
+        fs::write(machine.path(folder).join("tools.nix"), text).unwrap();
+        machine.git(Path::new(folder), &["add", "tools.nix"]);
+        machine.git(Path::new(folder), &["commit", "--quiet", "-m", text]);
     };
     let update = |commit: &str| {
         machine
@@ -1935,7 +1935,7 @@ fn a_build_in_the_dev_shell_has_the_commits_submodules() {
             .output()
             .unwrap()
     };
-    shared_version("one ");
+    commit_tools("shared", "one ");
     let shared = machine.path("shared").display().to_string();
     let author = Path::new("author");
     let allow = "protocol.file.allow=always";
@@ -1957,12 +1957,19 @@ fn a_build_in_the_dev_shell_has_the_commits_submodules() {
 
     assert_succeeded(&update(&first));
 
-    shared_version("two");
+    // The next commit has a newer version of the submodule, at a new address.
+    fs::rename(machine.path("shared"), machine.path("moved")).unwrap();
+    commit_tools("moved", "two");
+    let moved = machine.path("moved").display().to_string();
+    machine.git(
+        author,
+        &["submodule", "--quiet", "set-url", "shared", &moved],
+    );
     machine.git(
         author,
         &["-c", allow, "submodule", "--quiet", "update", "--remote"],
     );
-    machine.git(author, &["add", "shared"]);
+    machine.git(author, &["add", ".gitmodules", "shared"]);
     let second = machine.commit_on_origin("Move the submodule");
 
     assert_succeeded(&update(&second));
