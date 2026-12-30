@@ -4,7 +4,7 @@ Read [AGENTS.md](AGENTS.md) first: it says how to develop, and lists the coding 
 
 ## Pull requests
 
-1. Fork the repository, and branch from `main`: `feat/<topic>`, `fix/<topic>` or `docs/<topic>`.
+1. Fork the repository, and branch from `main`: `feat/<topic>`, `fix/<topic>` or `docs/<topic>`. Then [set up the clone](docs/development.md#set-up-a-new-clone).
 2. Follow "How to develop" in [AGENTS.md](AGENTS.md) up to the merge. The squash-merge into `main` and the push are the maintainer's.
 3. Open a pull request against `main`. CI builds and tests it on Linux and Windows.
 4. Write its title as a commit subject: plain English, in the imperative, saying what the change does. Its description lists the main points. The maintainer squash-merges it, so the title and the description become the commit on `main`.

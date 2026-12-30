@@ -1,4 +1,5 @@
-# The folder of clippy.toml, the linker on Windows and the debug info.
+# The folder of clippy.toml, the linker on Windows and the debug info. Optional, since a clone has no
+# such file before `just install-dev-standards`.
 include = [{ path = "../docs/standards/rust/cargo_config.toml", optional = true }]
 
 [env]

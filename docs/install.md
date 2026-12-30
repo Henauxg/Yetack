@@ -21,9 +21,9 @@ The script then checks that the app finds every library it needs. When one is mi
 
 ## With Nix
 
-The repository is a Nix flake. It needs Nix 2.31 or later: an older one builds an app that records the wrong commit, and then offers needless updates of a server's daemon. Nix builds the app from the release's source on your computer, which takes a few minutes. The app, its menu entry and its icon then come with your Nix setup.
+The repository is a Nix flake. It needs Nix 2.31 or later. With Nix 2.27 to 2.30, the app records the wrong commit, and offers updates that a server's daemon does not need. An older Nix cannot build a release after 0.7.0. Nix builds the app from the release's source on your computer, which takes a few minutes. The app, its menu entry and its icon then come with your Nix setup.
 
-To try the app, add it to your user profile. If your Nix does not know `nix profile add`, write `install` in place of `add`.
+To try the app, add it to your user profile.
 
 ```sh
 nix profile add 'git+https://github.com/Henauxg/yetack?ref=refs/tags/v<version>'

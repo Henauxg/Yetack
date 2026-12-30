@@ -13,7 +13,7 @@ just install-dev-standards   # needs Deno 2.9 or later
 
 With Nix, run the second command in the dev shell, which has just and Deno. The dev shell does not start before the first command.
 Run both commands again after a pull that changes `dev-standards`, and in a worktree made with `git worktree add`. `just add-worktree <branch>` makes a worktree that is ready to use.
-`cargo` builds the app without this setup.
+`cargo` builds the app without this setup, but also without the shared settings: a dev build then has the full debug info of the workspace's crates, and a Windows build uses Visual Studio's linker.
 
 ## Build and run
 
@@ -33,7 +33,7 @@ With [direnv](https://direnv.net), run `direnv allow` once in the checkout: the 
 The recipes run cargo with quiet flags, so the output stays short. [standards/just/](./standards/just/README.md) holds those that all projects share, and the rules for the others.
 For a quick build without the tests, run `cargo check -q --workspace --all-targets`.
 To see the values of variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=full`, as [build_speed.md](./standards/rust/build_speed.md#set-them-up) describes. In this workspace, the first such build compiles only the workspace's own crates again.
-The coding standard's settings apply on their own. The workspace lints set clippy, together with the shared settings, which `.cargo/config.toml` includes. The root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one. The recipes give clippy the rest of the standard's lints, so run `just clippy` or `just clippy-fast` rather than a plain `cargo clippy`.
+After the setup, the coding standard's settings apply on their own. The workspace lints set clippy, together with the shared settings, which `.cargo/config.toml` includes. The root `rustfmt.toml` sets rustfmt, which must be the dev shell's nightly one. The recipes give clippy the rest of the standard's lints, so run `just clippy` or `just clippy-fast` rather than a plain `cargo clippy`.
 The Python scripts in `experiments/voice-bench/scripts/` follow [the Python standard](./standards/python/README.md). `just check-python` checks them with ruff and ty, on the computer and in CI. The dev shell has both tools. Outside it, `just check-python`, `just check`, `just check-fast`, `just check-merge` and `just fmt` need [uv](https://docs.astral.sh/uv/) 0.9.17 or later (`winget install astral-sh.uv` on Windows). uv installs ruff and ty in `.python-tools`, which git ignores, on the first run in a checkout.
 
 The scripts the apps run in their pages are `.js` files beside the Rust files that load them with `include_str!`. `just check-js` lints them, checks their types and checks their format with Deno, which the root `deno.json` sets up, and `just fmt` formats them and the style sheets, at 100 columns as rustfmt does. CI installs the dev shell's version of Deno, 2.9.8, so that both format alike, and outside the dev shell, as on Windows, `just check` and `just fmt` need that version too (`winget install DenoLand.Deno --version 2.9.8`). The scripts of dev-standards, such as those of the `implementation` skill and of `just update-standard`, run with Deno too. Deno's lint drops its two rules against `window`, which are for its own runtime: a page's script has a window. The type check reads the scripts as JavaScript with `checkJs`, and `crates/cockpit_app/page_scripts/page_scripts.d.ts` declares the `dioxus` object that Dioxus gives each script and the globals the scripts put on `window`. It is not strict yet: most variables and parameters have no type, and the check finds misspelled properties, wrong calls and DOM elements used as the wrong kind.
@@ -94,9 +94,9 @@ AR_aarch64_linux_android=<llvm>/llvm-ar \
 
 CI (`.github/workflows/ci.yml`) runs on each push to `main` and on each pull request, and a newer push to the same branch cancels the older one's run.
 It runs without Nix, on Linux and on Windows: it lints with `just clippy`, as `just check` does, and tests the workspace and the mobile app's window with plain cargo.
-The three jobs that lint first [set up the clone](#set-up-a-new-clone). The builds of the APK and of a release do not need the setup.
 Two more jobs cover Android: one lints the mobile app for `aarch64-linux-android` with `just clippy-android`, and one builds its APK, to check the Kotlin code, the manifest and the script. The second runs the Mobile APK workflow (`.github/workflows/mobile-apk.yml`), which `just mobile-apk-github` starts too, and throws the APK away.
-Its Windows job is the only real Windows test.
+Before they run a recipe, the Linux job, the Windows job and the Android lint job [set up the clone](#set-up-a-new-clone). The builds of the APK and of a release do not need the setup.
+CI's Windows job is the only real Windows test.
 To run it on another branch, use `gh workflow run ci.yml --ref <branch>` or the Actions tab's "Run workflow".
 The Release workflow (`.github/workflows/release.yml`) runs only when started by hand ([releasing.md](./releasing.md)). It builds the files of a release: the Linux ones in the release's container, and the Windows ones with `.github/workflows/release-windows.yml`. For a release's tag, it also puts them in a draft release. For `main`, it checks before the tag that they build.
 [test-and-ci-speed.md](./test-and-ci-speed.md) says how to keep the tests and CI fast.
@@ -148,6 +148,7 @@ A script can see and act on the demo's real page:
 ## Claude Code cloud sessions
 
 - `nix develop` fails there, because it cannot download its Rust overlay. Install the desktop's libraries with apt instead: `libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev`.
+- Install just and Deno 2.9.8 without Nix, then [set up the clone](#set-up-a-new-clone).
 - Keep the Rust toolchain as new as CI's (`rustup update stable`): a newer clippy in CI can fail a build that passes there.
 - To check Windows code, run `rustup target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu`. `cargo clippy --target x86_64-pc-windows-msvc` checks the `cfg(windows)` code, but without the lints that only the recipes add. CI's Windows job applies all of the standard's lints. The tests for the GNU target run under Wine (`apt-get install wine mingw-w64`).
   Wine has no git, cannot open the app's window, show toasts or read symbolic links back. The desktop's GNU test binary needs `WebView2Loader.dll` next to it.
