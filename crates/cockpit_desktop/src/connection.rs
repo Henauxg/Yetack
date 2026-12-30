@@ -822,7 +822,7 @@ async fn route(
                 continue;
             }
             ToDaemon::Machines(MachineChange::Disconnect(machine)) => {
-                servers.disconnect(load, *machine);
+                servers.end_task(load, *machine);
                 continue;
             }
             ToDaemon::Machines(MachineChange::Connect(machine)) => {
@@ -1141,7 +1141,7 @@ impl Servers {
                         .get(machine)
                         .and_then(|known| known.source.as_ref())
                         .is_some_and(SourceMachine::running);
-                    let ended = (!running || moved) && self.tasks.remove(&machine).is_some();
+                    let ended = (!running || moved) && self.end_task(load, machine);
                     if ended && !running {
                         // The ended task writes nothing more: the machine no longer answers.
                         if let Some(known) = state.write().machines.get_mut(machine) {
@@ -1172,13 +1172,14 @@ impl Servers {
         }
     }
 
-    /// Stops trying `machine`: its task ends with its requests.
-    fn disconnect(&mut self, load: Signal<ShownLoad>, machine: MachineId) {
-        self.tasks.remove(&machine);
+    /// Stops trying `machine`: its task ends with its requests. False when it had no task.
+    fn end_task(&mut self, load: Signal<ShownLoad>, machine: MachineId) -> bool {
+        let ended = self.tasks.remove(&machine).is_some();
         // The task was what measured the machine's load.
-        if load.peek().machine == machine {
+        if ended && load.peek().machine == machine {
             show_load(load, machine, LoadView::Waiting);
         }
+        ended
     }
 
     /// Reaches a machine that the user connected again. A source machine that does not run waits
@@ -3080,6 +3081,7 @@ mod tests {
             machines: vec![listed("a1", "stopping")],
         };
         dom.in_runtime(|| {
+            show_load(cockpit.load, a1, LoadView::Unknown(None));
             servers.apply_list(cockpit.state, cockpit.drafts, cockpit.load, false, list);
         });
 
@@ -3096,6 +3098,8 @@ mod tests {
                 .is_some_and(MachineState::is_connected)
         });
         assert!(!connected);
+        let load = dom.in_runtime(|| cockpit.load.peek().of(a1).clone());
+        assert_eq!(load, LoadView::Waiting);
     }
 
     fn devbox_config() -> MachineConfig {
@@ -3209,7 +3213,7 @@ mod tests {
 
         let view = dom.in_runtime(|| {
             show_load(cockpit.load, devbox, LoadView::Unknown(None));
-            servers.disconnect(cockpit.load, devbox);
+            servers.end_task(cockpit.load, devbox);
             cockpit.load.peek().of(devbox).clone()
         });
 
