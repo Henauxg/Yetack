@@ -10,6 +10,12 @@ let reported = "";
 let reportedView = "";
 // The agent and first entry the chat last asked older messages for.
 let reportedNearTop = "";
+// The height of the older rows that came within the last frames, and how many times some came.
+let grown = 0;
+let growths = 0;
+// The column's height and the entries older rows come before, at the last change.
+let heightKnown = 0;
+let firstKnown = "";
 // The scroll position the script set last. Its own scroll leaves the anchor as it was: measured
 // again, the anchor would drift by the rounding of each correction.
 let corrected = null;
@@ -159,6 +165,45 @@ const olderTop = () => {
 // An entry's id ends with its item's: see `entry_id`.
 const itemOf = (entry) =>
   entry === null ? null : Number(entry.id.slice(entry.id.lastIndexOf("-") + 1));
+// The entries older rows come before.
+const firstEntries = () => {
+  const entries = column.getElementsByClassName(settings.entry_class);
+  return `${itemOf(entries[0] ?? null)} ${itemOf(firstLate(entries))}`;
+};
+// Notes the height of older rows that just came, for `undoShift`.
+const noteGrowth = () => {
+  const height = column.getBoundingClientRect().height;
+  const first = firstEntries();
+  const by = height - heightKnown;
+  // `shiftOf` finds no shift by less than a view.
+  if (first !== firstKnown && by >= box.clientHeight) {
+    grown = by;
+    growths += 1;
+    const growth = growths;
+    let frames = settings.shift_frames;
+    const wait = () => {
+      frames -= 1;
+      if (growths !== growth) {
+        return;
+      }
+      if (frames > 0) {
+        requestAnimationFrame(wait);
+      } else {
+        grown = 0;
+      }
+    };
+    requestAnimationFrame(wait);
+  }
+  heightKnown = height;
+  firstKnown = first;
+};
+const undoShift = () => {
+  const shift = shiftOf(grown, gapBelow() - gapKnown, box.clientHeight);
+  if (shift > 0) {
+    grown = 0;
+    box.scrollTop += shift;
+  }
+};
 const report = () => {
   if (agent === null || box === null) {
     return;
@@ -185,8 +230,7 @@ const report = () => {
     reportedNearTop = "";
     return;
   }
-  const entries = column.getElementsByClassName(settings.entry_class);
-  const nearTop = `${agent} ${itemOf(entries[0] ?? null)} ${itemOf(firstLate(entries))}`;
+  const nearTop = `${agent} ${firstEntries()}`;
   if (nearTop !== reportedNearTop) {
     reportedNearTop = nearTop;
     dioxus.send({ type: "near_top", agent: Number(agent) });
@@ -200,6 +244,7 @@ const record = () => {
   }
   corrected = null;
   pinned = null;
+  undoShift();
   const wheelingUp = performance.now() - wheeledUpAt < settings.wheel_up_ms;
   const gap = gapBelow();
   // A scroll event that moved nothing comes from the browser, such as a clamp to a shorter chat.
@@ -220,6 +265,7 @@ const record = () => {
 // After the content changed: back to the bottom, or the pinned button or the anchor back at its
 // height.
 const settle = () => {
+  undoShift();
   // The user scrolled, and its event has not come yet: the correction keeps that scroll. `record`
   // decides from `gapSeen` once the event comes.
   const gap = gapBelow();
@@ -273,6 +319,7 @@ const changed = () => {
   if (box === null) {
     return;
   }
+  noteGrowth();
   const shownAgent = box.dataset.agent ?? null;
   if (shownAgent !== agent) {
     const scrolledMeanwhile = agent === null && scrolledWhileDrawing;
@@ -281,6 +328,7 @@ const changed = () => {
       places.set(agent, { following, anchor });
     }
     agent = shownAgent;
+    grown = 0;
     knowGap();
     if (!scrolledMeanwhile) {
       pinned = null;

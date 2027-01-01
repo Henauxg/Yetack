@@ -63,6 +63,11 @@ const BOTTOM_THRESHOLD_PX: u16 = 40;
 /// that they usually come before the user reaches it.
 const NEAR_TOP_SCREENS: u8 = 2;
 
+/// How many frames after older rows came the script still undoes a shift of the view by their
+/// height. Chromium can make one when they come while a scroll is under way, and it shows a frame
+/// or two later.
+const SHIFT_FRAMES: u8 = 4;
+
 /// The room, in pixels, above an entry the chat scrolls to.
 const REVEAL_TOP_PX: u16 = 12;
 
@@ -81,8 +86,12 @@ const ROUNDING_PX: f32 = 1.5;
 const MAX_BADGE_COUNT: usize = 99;
 
 /// Waits for its settings, then keeps the chat's place. Message and field names are serde's names
-/// for `Settings`, `ScrollCommand` and `ScrollMessage`.
-const SCRIPT: &str = include_str!("chat_scroll.js");
+/// for `Settings`, `ScrollCommand` and `ScrollMessage`. Its logic that needs no page comes first,
+/// in a file of its own that `deno test` can load.
+const SCRIPT: &str = concat!(
+    include_str!("chat_scroll_shift.js"),
+    include_str!("chat_scroll.js")
+);
 
 #[derive(Debug, Serialize)]
 struct Settings {
@@ -105,6 +114,7 @@ struct Settings {
     /// The room an entry the chat scrolls to keeps above it.
     reveal_top_px: u16,
     near_top_screens: u8,
+    shift_frames: u8,
     wheel_up_ms: u16,
     rounding_px: f32,
 }
@@ -231,6 +241,7 @@ pub fn use_chat_scroll(
             bottom_threshold_px: BOTTOM_THRESHOLD_PX,
             reveal_top_px: REVEAL_TOP_PX,
             near_top_screens: NEAR_TOP_SCREENS,
+            shift_frames: SHIFT_FRAMES,
             wheel_up_ms: WHEEL_UP_MS,
             rounding_px: ROUNDING_PX,
         };
@@ -335,6 +346,7 @@ mod tests {
             bottom_threshold_px: BOTTOM_THRESHOLD_PX,
             reveal_top_px: REVEAL_TOP_PX,
             near_top_screens: NEAR_TOP_SCREENS,
+            shift_frames: SHIFT_FRAMES,
             wheel_up_ms: WHEEL_UP_MS,
             rounding_px: ROUNDING_PX,
         };
@@ -359,6 +371,7 @@ mod tests {
                 "bottom_threshold_px": 40,
                 "reveal_top_px": 12,
                 "near_top_screens": 2,
+                "shift_frames": 4,
                 "wheel_up_ms": 600,
                 "rounding_px": 1.5,
             })

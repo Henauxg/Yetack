@@ -177,6 +177,10 @@ declare function restartWait(plan: RestPlan, lostAt: number, now: number): numbe
 declare function commandWait(bracketed: boolean, rested: number): number;
 declare function isConcealed(cells: any[], background: number): boolean;
 
+/** `ui/chat_scroll_shift.js`: the chat's scroll logic that needs no page, in front of
+ * `chat_scroll.js`. */
+declare function shiftOf(grown: number, moved: number, view: number): number;
+
 /** `ui/find_stops.js`: the find's logic that needs no page, in front of `find.js`. */
 type FindRect = { top: number; bottom: number; width: number; height: number };
 declare function matchesIn(text: string, pattern: RegExp): { starts: number[]; ends: number[] };

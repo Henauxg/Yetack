@@ -821,9 +821,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
             div { class: "chat-column",
                 // `chat_scroll::EARLY_ATTRIBUTE`, written out: an attribute name takes no constant.
                 div { class: "early-rows", "data-early": "true",
-                    for unit in early {
-                        {top_unit(unit, agent, &folder)}
-                    }
+                    {top_units(early, agent, &folder)}
                 }
                 if shown == ShownRows::Skeleton {
                     TranscriptSkeleton {}
@@ -832,9 +830,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
                 } else if named {
                     OlderSkeleton { loading: false }
                 }
-                for unit in top {
-                    {top_unit(unit, agent, &folder)}
-                }
+                {top_units(top, agent, &folder)}
                 if shown != ShownRows::Skeleton {
                     for prompt in sending {
                         div {
@@ -869,10 +865,18 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
     }
 }
 
-/// A row or a run of the main conversation. Item ids repeat across agents: with the agent in the
-/// key, another agent's item never takes over the state of this one's (a fold, a typed answer).
-fn top_unit(unit: TopUnit, agent: AgentId, folder: &Path) -> Element {
-    let folder = folder.to_path_buf();
+/// Rows and runs of the main conversation. Dioxus reads a loop's key only from an element written
+/// in the loop itself. Without one, older rows that come above make it draw every row again.
+fn top_units(units: Vec<TopUnit>, agent: AgentId, folder: &Path) -> Element {
+    rsx! {
+        for unit in units {
+            TopUnitView { key: "{unit.key(agent)}", agent, folder: folder.to_path_buf(), unit }
+        }
+    }
+}
+
+#[component]
+fn TopUnitView(agent: AgentId, folder: PathBuf, unit: TopUnit) -> Element {
     match unit {
         TopUnit::Row(row) => {
             let TopRow {
@@ -884,11 +888,11 @@ fn top_unit(unit: TopUnit, agent: AgentId, folder: &Path) -> Element {
                 older_step,
             } = *row;
             rsx! {
-                TranscriptRow { key: "{agent.get()}-{id.get()}", agent, folder, new_above, id, hides_time, view, step, older_step }
+                TranscriptRow { agent, folder, new_above, id, hides_time, view, step, older_step }
             }
         }
         TopUnit::Run(run) => rsx! {
-            WorkRunView { key: "{agent.get()}-run-{run.id.get()}", agent, folder, run }
+            WorkRunView { agent, folder, run }
         },
     }
 }
@@ -957,6 +961,15 @@ impl TopUnit {
         match self {
             Self::Row(row) => row.id,
             Self::Run(run) => run.id,
+        }
+    }
+
+    /// Item ids repeat across agents: with the agent in the key, another agent's item never takes
+    /// over the state of this one's (a fold, a typed answer).
+    fn key(&self, agent: AgentId) -> String {
+        match self {
+            Self::Row(row) => format!("{}-{}", agent.get(), row.id.get()),
+            Self::Run(run) => format!("{}-run-{}", agent.get(), run.id.get()),
         }
     }
 }
@@ -2878,6 +2891,7 @@ mod tests {
 
     thread_local! {
         static CHAT_END: RefCell<Option<Signal<ChatEnd>>> = const { RefCell::new(None) };
+        static UNITS: RefCell<Option<Signal<Vec<TopUnit>>>> = const { RefCell::new(None) };
     }
 
     fn starting() -> Option<WorkLine> {
@@ -2975,6 +2989,84 @@ mod tests {
         let plain = || Some("work-line".to_owned());
         assert_eq!(from_work, [plain(), None], "the line stays as it is");
         assert_eq!(after_skeleton, [None, plain()]);
+    }
+
+    /// The chat's rows and runs, which a test changes.
+    #[component]
+    fn UnitsOnScreen() -> Element {
+        let units = use_signal(|| vec![work_run(5), empty_row(6)]);
+        UNITS.with(|slot| slot.replace(Some(units)));
+        rsx! {
+            div { {top_units(units(), AgentId::new(1), Path::new("/home/dev/calc"))} }
+        }
+    }
+
+    /// A run of work drawn open, without the rows it holds.
+    fn work_run(id: u32) -> TopUnit {
+        TopUnit::Run(TopRun {
+            id: ItemId::new(id),
+            new_above: false,
+            older_step: false,
+            words: "Ran 2 commands".to_owned(),
+            failed: 0,
+            state: StepState::Done,
+            links: StepLinks::default(),
+            open_by_default: true,
+            rows: Vec::new(),
+        })
+    }
+
+    /// A row that shows no call, so that it draws without the app's state.
+    fn empty_row(id: u32) -> TopUnit {
+        TopUnit::Row(Box::new(TopRow {
+            id: ItemId::new(id),
+            hides_time: false,
+            new_above: false,
+            view: RowView::Explored(Vec::new()),
+            step: None,
+            older_step: false,
+        }))
+    }
+
+    /// The ids of the entries that `mutations` creates.
+    fn entries_drawn(mutations: &Mutations) -> Vec<String> {
+        mutations
+            .edits
+            .iter()
+            .filter_map(|edit| match edit {
+                Mutation::SetAttribute {
+                    name: "id",
+                    value: AttributeValue::Text(id),
+                    ..
+                } if id.starts_with("entry-") => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A row drawn again loses the height the page measured, which makes the chat jump.
+    #[test]
+    fn older_rows_come_in_without_drawing_the_others_again() {
+        let mut dom = VirtualDom::new(UnitsOnScreen);
+        let opened = entries_drawn(&dom.rebuild_to_vec());
+        let mut units = UNITS
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+
+        dom.in_runtime(|| {
+            units.set(vec![empty_row(3), work_run(4), work_run(5), empty_row(6)]);
+        });
+        let older = dom.render_immediate_to_vec();
+
+        assert_eq!(opened, ["entry-1-run-5", "entry-1-6"]);
+        assert_eq!(entries_drawn(&older), ["entry-1-3", "entry-1-run-4"]);
+        assert!(
+            !older
+                .edits
+                .iter()
+                .any(|edit| matches!(edit, Mutation::Remove { .. } | Mutation::ReplaceWith { .. })),
+            "no row leaves the page"
+        );
     }
 
     #[test]
