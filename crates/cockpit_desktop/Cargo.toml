@@ -37,7 +37,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 # D-Bus on the app's tokio runtime: the default backend starts a thread per notification.
 notify-rust = { version = "4.18.2", default-features = false, features = ["z-with-tokio"] }
 # The system's folder picker, with the backend Dioxus already builds it with.
-rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11.2"
