@@ -126,6 +126,9 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **What the phone's dictation lacks.** It gives Android's recognizer no speech hints, as the desktop gives Whisper, so names from the project may come out wrong. Not tried on a real phone.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
 - **What the phone's agent page lacks.** It does not say that the agent's server is disconnected or does not answer, as the banner over the desktop's chat does. The Machines screen says it.
+- **Opened rows that an older page can still hide.** A new group opens only when the user had opened the row it is named after.
+  - Parallel calls: a page starts at call 9, and the allowed request of the older call 8 separates 9 from 11. The older page brings call 8 and joins 8, 9 and 11 into one closed run, also when the user had opened 11.
+  - On the desktop, the instructions of a skill that the user opened close once the older page brings the skill's call.
 - **A short open run moves on the phone.** When an older page adds rows to an open run that fits in the view, the rows being read move down under the new ones. A taller run keeps them in place, and the desktop does in both cases (`anchor.held` in its `ui/chat_scroll.js`). The phone's script can do the same.
 - **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
 - **The phone's projects are its own.** They are apart from the desktop's, and the phone cannot change their order, which the desktop does by a drag.

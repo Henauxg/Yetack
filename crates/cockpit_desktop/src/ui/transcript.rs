@@ -44,7 +44,7 @@ use crate::ui::code::{LineMarks, LineNumbers, diff_row, too_large_to_show};
 use crate::ui::find::SKIP_CLASS;
 use crate::ui::find_folds::{self, FoldChip, FoldKey};
 use crate::ui::icons::{Icon, IconKind};
-use crate::ui::kept_folds::{KeptFold, use_kept_fold};
+use crate::ui::kept_folds::{KeptFold, KeptFolds, use_kept_fold};
 use crate::ui::loading::{OlderSkeleton, TranscriptSkeleton};
 use crate::ui::markdown::{MARKDOWN_CLASS, MarkdownView};
 use crate::ui::model_servers::ModelFailedCard;
@@ -548,6 +548,9 @@ impl ChatView {
                     working && at == last_unit,
                     |item| quoted.contains(&(agent, item)),
                 ),
+                extended: run_rows
+                    .first()
+                    .is_some_and(|row| work_runs::is_extended(id, row.first().id)),
                 rows: inner,
             }));
         }
@@ -904,6 +907,7 @@ fn top_units(units: Vec<TopUnit>, agent: AgentId, folder: &Path) -> Element {
 
 #[component]
 fn TopUnitView(agent: AgentId, folder: PathBuf, unit: TopUnit) -> Element {
+    let folds = try_use_context::<KeptFolds>();
     match unit {
         TopUnit::Row(row) => {
             let TopRow {
@@ -914,6 +918,13 @@ fn TopUnitView(agent: AgentId, folder: PathBuf, unit: TopUnit) -> Element {
                 step,
                 older_step,
             } = *row;
+            if let Some(folds) = folds {
+                let run = FoldKey::Run(id);
+                match view {
+                    RowView::Explored(_) => folds.forget_groups(agent, &[run]),
+                    _ => folds.forget_groups(agent, &[run, FoldKey::Explored(id)]),
+                }
+            }
             rsx! {
                 TranscriptRow { agent, folder, new_above, id, hides_time, view, step, older_step }
             }
@@ -1015,6 +1026,8 @@ struct TopRun {
     links: StepLinks,
     /// The run shows its rows until a click decides (`opens_by_default`).
     open_by_default: bool,
+    /// An older page added rows to it (`is_extended`).
+    extended: bool,
     rows: Vec<TopRow>,
 }
 
@@ -1504,7 +1517,10 @@ fn TranscriptRow(
 #[component]
 fn WorkRunView(agent: AgentId, folder: PathBuf, run: TopRun) -> Element {
     let decided = use_kept_fold(agent, FoldKey::Run(run.id));
-    let open = decided.decided().unwrap_or(run.open_by_default);
+    let opens_by_row = decided.opens_by_row(run.extended);
+    let open = decided
+        .decided()
+        .unwrap_or(run.open_by_default || opens_by_row);
     // A run drawn open shows its rows at once: only a click makes them unfold.
     let drawn_open = use_hook(|| open);
     let rows = use_presence(open.then(|| run.rows.clone()));
@@ -2918,10 +2934,12 @@ mod tests {
     use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
 
     use super::*;
+    use crate::ui::kept_folds::use_kept_folds;
 
     thread_local! {
         static CHAT_END: RefCell<Option<Signal<ChatEnd>>> = const { RefCell::new(None) };
         static UNITS: RefCell<Option<Signal<Vec<TopUnit>>>> = const { RefCell::new(None) };
+        static KEPT: RefCell<Option<KeptFolds>> = const { RefCell::new(None) };
     }
 
     fn starting() -> Option<WorkLine> {
@@ -3024,6 +3042,8 @@ mod tests {
     /// The chat's rows and runs, which a test changes.
     #[component]
     fn UnitsOnScreen() -> Element {
+        use_kept_folds();
+        KEPT.with(|slot| slot.replace(Some(use_context())));
         let units = use_signal(|| vec![work_run(5), empty_row(6)]);
         UNITS.with(|slot| slot.replace(Some(units)));
         rsx! {
@@ -3033,7 +3053,11 @@ mod tests {
 
     /// A run of work drawn open, without the rows it holds.
     fn work_run(id: u32) -> TopUnit {
-        TopUnit::Run(TopRun {
+        TopUnit::Run(top_run(id))
+    }
+
+    fn top_run(id: u32) -> TopRun {
+        TopRun {
             id: ItemId::new(id),
             new_above: false,
             older_step: false,
@@ -3042,17 +3066,22 @@ mod tests {
             state: StepState::Done,
             links: StepLinks::default(),
             open_by_default: true,
+            extended: false,
             rows: Vec::new(),
-        })
+        }
     }
 
     /// A row that shows no call, so that it draws without the app's state.
     fn empty_row(id: u32) -> TopUnit {
+        reads_row(id, Vec::new())
+    }
+
+    fn reads_row(id: u32, calls: Vec<TranscriptItem>) -> TopUnit {
         TopUnit::Row(Box::new(TopRow {
             id: ItemId::new(id),
             hides_time: false,
             new_above: false,
-            view: RowView::Explored(Vec::new()),
+            view: RowView::Explored(calls),
             step: None,
             older_step: false,
         }))
@@ -3072,6 +3101,135 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Whether the group `mutations` draws is open.
+    fn group_open(mutations: &Mutations) -> Option<bool> {
+        mutations.edits.iter().find_map(|edit| match edit {
+            Mutation::SetAttribute {
+                name: "aria-expanded",
+                value: AttributeValue::Bool(open),
+                ..
+            } => Some(*open),
+            _ => None,
+        })
+    }
+
+    /// Draws `units` one after the other, with the item 7 opened. Returns whether the group of each
+    /// draw is open.
+    fn groups_open(units: Vec<Vec<TopUnit>>) -> Vec<Option<bool>> {
+        let mut dom = VirtualDom::new(UnitsOnScreen);
+        dom.rebuild_in_place();
+        let mut shown = UNITS
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        let kept = KEPT
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the folds");
+        dom.in_runtime(|| {
+            kept.open(AgentId::new(1), FoldKey::Item(ItemId::new(7)));
+            shown.set(Vec::new());
+        });
+        drop(dom.render_immediate_to_vec());
+        let mut open = Vec::new();
+        for next in units {
+            dom.in_runtime(|| shown.set(next));
+            open.push(group_open(&dom.render_immediate_to_vec()));
+        }
+        open
+    }
+
+    fn read(id: u32) -> TranscriptItem {
+        let done = call("Read", "src/main.rs", ToolCallStatus::Done);
+        item(id, None, ItemBody::ToolCall(done))
+    }
+
+    fn folded_run(extended: bool) -> TopUnit {
+        TopUnit::Run(TopRun {
+            open_by_default: false,
+            extended,
+            ..top_run(7)
+        })
+    }
+
+    #[test]
+    fn a_run_an_older_page_makes_of_an_opened_row_is_drawn_open() {
+        assert_eq!(groups_open(vec![vec![folded_run(true)]]), [Some(true)]);
+    }
+
+    /// The user goes to another agent and back after the page.
+    #[test]
+    fn a_closed_run_that_a_page_extends_stays_closed_when_drawn_again() {
+        let open = groups_open(vec![
+            vec![folded_run(false)],
+            Vec::new(),
+            vec![folded_run(true)],
+        ]);
+
+        assert_eq!(open, [Some(false), None, Some(false)]);
+    }
+
+    /// The app drops the messages around the row, and the older page comes again.
+    #[test]
+    fn a_closed_run_made_again_of_opened_reads_is_drawn_open() {
+        let mut dom = VirtualDom::new(UnitsOnScreen);
+        dom.rebuild_in_place();
+        let mut shown = UNITS
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the signal");
+        let kept = KEPT
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the folds");
+        let mut draw = |unit: TopUnit| {
+            dom.in_runtime(|| shown.set(vec![unit]));
+            group_open(&dom.render_immediate_to_vec())
+        };
+
+        let first = draw(folded_run(true));
+        draw(empty_row(7));
+        kept.open(AgentId::new(1), FoldKey::Explored(ItemId::new(7)));
+        let again = draw(folded_run(true));
+
+        assert_eq!([first, again], [Some(false), Some(true)]);
+    }
+
+    #[test]
+    fn closed_reads_made_again_of_an_opened_read_are_drawn_open() {
+        // A call would need the app's state to draw.
+        let thought = ItemBody::Thinking {
+            text: "Read the cart".to_owned(),
+        };
+        let thought = item(7, None, thought);
+        let alone = TopUnit::Row(Box::new(TopRow {
+            id: ItemId::new(7),
+            hides_time: false,
+            new_above: false,
+            view: RowView::Item {
+                item: thought,
+                nested: Vec::new(),
+                awaits_approval: false,
+                allowed: false,
+                sign_in_card: false,
+                leaving: None,
+                limit_stop: None,
+            },
+            step: None,
+            older_step: false,
+        }));
+        let open = groups_open(vec![
+            vec![reads_row(7, vec![read(7), read(8)])],
+            vec![alone],
+            vec![reads_row(7, vec![read(6), read(7)])],
+        ]);
+
+        assert_eq!([open[0], open[2]], [Some(false), Some(true)]);
+    }
+
+    #[test]
+    fn reads_an_older_page_adds_to_an_opened_read_are_drawn_open() {
+        let row = reads_row(7, vec![read(6), read(7)]);
+
+        assert_eq!(groups_open(vec![vec![row]]), [Some(true)]);
     }
 
     /// A row drawn again loses the height the page measured, which makes the chat jump.
@@ -3863,14 +4021,19 @@ mod tests {
                 };
                 Some((row.id.get(), calls.len()))
             });
-            shown.push((run.id.get(), reads, chat.first_items.attribute()));
+            shown.push((
+                run.id.get(),
+                run.extended,
+                reads,
+                chat.first_items.attribute(),
+            ));
         }
 
         assert_eq!(
             shown,
             [
-                (10, Some((10, 2)), "10 10".to_owned()),
-                (10, Some((10, 4)), "7 7".to_owned()),
+                (10, false, Some((10, 2)), "10 10".to_owned()),
+                (10, true, Some((10, 4)), "7 7".to_owned()),
             ]
         );
         assert_eq!(

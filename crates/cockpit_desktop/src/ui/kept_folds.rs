@@ -1,32 +1,46 @@
 //! What a click decided for each fold of the chat, by agent and fold. A row the chat draws again
 //! keeps it: a row moves into a run of work when the next work row comes, and Dioxus mounts it
-//! afresh there.
+//! afresh there. Before a click, a group that an older page makes of an opened row is open too.
 
 use std::collections::BTreeMap;
 
+use cockpit_app::state::work_runs::{NamedFolds, OpenedGroups};
 use cockpit_protocol::AgentId;
 use dioxus::prelude::*;
 
 use crate::ui::find_folds::FoldKey;
 
-/// The decisions of the folds, which the app provides to the chat and to the agent map: a call
-/// opened in one shows open in the other.
+/// What decides the folds, which the app provides to the chat and to the agent map: a call opened in
+/// one shows open in the other.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct KeptFolds(Signal<BTreeMap<(AgentId, FoldKey), bool>>);
+pub(super) struct KeptFolds {
+    /// The decisions of the clicks.
+    decided: Signal<BTreeMap<(AgentId, FoldKey), bool>>,
+    /// Whether each group opens because of the row it was made of: see [`OpenedGroups`].
+    opened_groups: CopyValue<OpenedGroups<(AgentId, FoldKey)>>,
+}
 
 impl KeptFolds {
     /// Opens `fold`, as a click on it would.
-    pub(super) fn open(self, agent: AgentId, fold: FoldKey) {
-        let Self(mut folds) = self;
-        folds.write().insert((agent, fold), true);
+    pub(super) fn open(mut self, agent: AgentId, fold: FoldKey) {
+        self.decided.write().insert((agent, fold), true);
+    }
+
+    /// Forgets whether `groups` open, since the chat draws the row that names them on its own.
+    pub(super) fn forget_groups(mut self, agent: AgentId, groups: &[FoldKey]) {
+        let mut opened = self.opened_groups.write();
+        opened.forget(groups.iter().map(|group| (agent, *group)));
     }
 }
 
 /// Provides the kept folds to the components under the caller: the chat's rows, the agent map,
 /// and the links that take the chat to a row, which open the fold that holds it.
 pub(super) fn use_kept_folds() {
-    let folds = use_signal(BTreeMap::new);
-    use_context_provider(|| KeptFolds(folds));
+    let decided = use_signal(BTreeMap::new);
+    use_context_provider(|| KeptFolds {
+        decided,
+        opened_groups: CopyValue::new(OpenedGroups::default()),
+    });
 }
 
 /// A fold's decision: open or closed after a click, `None` before one.
@@ -42,6 +56,25 @@ pub(super) struct KeptFold {
 impl KeptFold {
     pub(super) fn decided(self) -> Option<bool> {
         self.decided
+    }
+
+    /// Whether this fold of a group shows its rows until a click decides, because of the row it was
+    /// made of: see [`OpenedGroups`]. `extended`: see `work_runs::is_extended`.
+    pub(super) fn opens_by_row(self, extended: bool) -> bool {
+        let (agent, fold) = self.key;
+        let (Some(mut folds), FoldKey::Explored(name) | FoldKey::Run(name)) = (self.folds, fold)
+        else {
+            return false;
+        };
+        let named = NamedFolds {
+            reads: (agent, FoldKey::Explored(name)),
+            row: (agent, FoldKey::Item(name)),
+        };
+        let decided = folds.decided.peek();
+        let mut groups = folds.opened_groups.write();
+        groups.opens(self.key, extended, named, |fold| {
+            decided.get(&fold).copied()
+        })
     }
 
     /// Whether a click decided since the fold was drawn: only then does its body animate as it
@@ -61,8 +94,8 @@ impl KeptFold {
     }
 
     pub(super) fn set(self, open: bool) {
-        if let Some(KeptFolds(mut folds)) = self.folds {
-            folds.write().insert(self.key, open);
+        if let Some(mut folds) = self.folds {
+            folds.decided.write().insert(self.key, open);
         }
         let mut clicked = self.clicked;
         clicked.set(Some(open));
@@ -76,7 +109,7 @@ pub(super) fn use_kept_fold(agent: AgentId, fold: FoldKey) -> KeptFold {
     let clicked = use_signal(|| None::<bool>);
     let key = (agent, fold);
     let decided = use_memo(use_reactive((&key,), move |(key,)| match folds {
-        Some(KeptFolds(folds)) => folds.read().get(&key).copied(),
+        Some(folds) => folds.decided.read().get(&key).copied(),
         None => clicked(),
     }))();
     KeptFold {

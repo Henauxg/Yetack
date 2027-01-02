@@ -5,7 +5,7 @@
 //! waits for approval end a run, and so does the "New" divider. A run holds the work of one
 //! agent: the items of a subagent whose call sits in older messages start a run of their own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -127,6 +127,66 @@ pub fn run_name(rows: &[Row<'_>], page_starts: &PageStarts) -> Option<ItemId> {
         })
         .collect();
     page_starts.name(&work)
+}
+
+/// Whether an older page added rows to the group that `name` names, a run of work or of reads:
+/// it then starts with another item, `first`.
+pub fn is_extended(name: ItemId, first: ItemId) -> bool {
+    name != first
+}
+
+/// Whether each group the chat drew shows its rows until a click decides. A group does if an older
+/// page made it of a single row that the user had opened. The first draw of a group decides, so a
+/// group that was there before the page keeps its fold. `Fold` names a fold of the app.
+#[derive(Debug)]
+pub struct OpenedGroups<Fold>(BTreeMap<Fold, bool>);
+
+/// The folds that can have the name of a group and be in it.
+#[derive(Debug, Clone, Copy)]
+pub struct NamedFolds<Fold> {
+    /// The run of reads, in a run of work.
+    pub reads: Fold,
+    /// The item itself.
+    pub row: Fold,
+}
+
+impl<Fold> Default for OpenedGroups<Fold> {
+    fn default() -> Self {
+        Self(BTreeMap::new())
+    }
+}
+
+impl<Fold: Copy + Ord> OpenedGroups<Fold> {
+    /// Whether `group` shows its rows until a click decides. `named` holds the folds with its name,
+    /// and `decided` gives the user's decision for a fold. `extended`: see [`is_extended`].
+    pub fn opens(
+        &mut self,
+        group: Fold,
+        extended: bool,
+        named: NamedFolds<Fold>,
+        decided: impl Fn(Fold) -> Option<bool>,
+    ) -> bool {
+        let Self(known) = self;
+        if let Some(opens) = known.get(&group) {
+            return *opens;
+        }
+        // A run of work can take in the reads that an earlier page or new work made of the row.
+        let shown = decided(named.reads)
+            .or_else(|| known.get(&named.reads).copied())
+            .or_else(|| decided(named.row));
+        let opens = extended && shown == Some(true);
+        known.insert(group, opens);
+        opens
+    }
+
+    /// Forgets the answers for `groups`, whose row is on its own: the messages around it left the
+    /// app, and an older page can make the group again.
+    pub fn forget(&mut self, groups: impl IntoIterator<Item = Fold>) {
+        let Self(known) = self;
+        for group in groups {
+            known.remove(&group);
+        }
+    }
 }
 
 /// The index of the unit that ends the conversation's work: the last one, past the notices of
@@ -496,6 +556,100 @@ mod tests {
         }
 
         assert_eq!(names, [Some(ItemId::new(11)); 2]);
+    }
+
+    #[test]
+    fn only_an_older_page_extends_a_run() {
+        let mut transcript = Transcript::default();
+        let mut extended = Vec::new();
+        let mut note = |transcript: &Transcript| {
+            let rows: Vec<Row<'_>> = transcript.items().map(Row::Item).collect();
+            let name = run_name(&rows, transcript.page_starts()).unwrap();
+            extended.push(is_extended(name, rows[0].first().id));
+        };
+        transcript.merge_page(HistoryPage {
+            items: vec![bash(11)],
+            older_items: OlderItems::Exist,
+            ancestors: Vec::new(),
+        });
+        note(&transcript);
+        transcript.append(bash(12));
+        note(&transcript);
+        transcript.merge_page(HistoryPage {
+            items: vec![bash(10)],
+            older_items: OlderItems::Exist,
+            ancestors: Vec::new(),
+        });
+        note(&transcript);
+
+        assert_eq!(extended, [false, false, true]);
+    }
+
+    const ROW: &str = "row";
+    const READS: &str = "reads";
+    const RUN: &str = "run";
+    const NAMED: NamedFolds<&str> = NamedFolds {
+        reads: READS,
+        row: ROW,
+    };
+
+    /// Whether each of `groups` opens, drawn one after the other, with the folds the user `opened`
+    /// and `closed`.
+    fn opens(groups: &[(&'static str, bool)], opened: &[&str], closed: &[&str]) -> Vec<bool> {
+        let mut known = OpenedGroups::default();
+        let decided = |fold: &str| {
+            let open = opened.contains(&fold).then_some(true);
+            open.or(closed.contains(&fold).then_some(false))
+        };
+        groups
+            .iter()
+            .map(|(group, extended)| known.opens(*group, *extended, NAMED, decided))
+            .collect()
+    }
+
+    #[test]
+    fn a_group_an_older_page_makes_of_an_opened_row_opens() {
+        assert_eq!(opens(&[(RUN, true)], &[ROW], &[]), [true]);
+        assert_eq!(opens(&[(RUN, true)], &[], &[]), [false]);
+        assert_eq!(opens(&[(RUN, true)], &[READS], &[]), [true]);
+        assert_eq!(
+            opens(&[(READS, true), (RUN, true)], &[ROW], &[]),
+            [true, true],
+            "the next page makes a run of work of the reads"
+        );
+    }
+
+    #[test]
+    fn a_group_that_was_there_keeps_its_fold_when_a_page_extends_it() {
+        assert_eq!(
+            opens(&[(RUN, false), (RUN, true)], &[ROW], &[]),
+            [false, false]
+        );
+        assert_eq!(
+            opens(&[(READS, false), (RUN, true)], &[ROW], &[]),
+            [false, false],
+            "the reads that new work made of the row were closed"
+        );
+        assert_eq!(opens(&[(RUN, true)], &[ROW], &[READS]), [false]);
+    }
+
+    #[test]
+    fn a_group_stays_open_once_the_user_closes_its_row() {
+        let mut known = OpenedGroups::default();
+        let first = known.opens(RUN, true, NAMED, |fold| (fold == ROW).then_some(true));
+        let later = known.opens(RUN, true, NAMED, |fold| (fold == ROW).then_some(false));
+
+        assert_eq!([first, later], [true, true]);
+    }
+
+    #[test]
+    fn a_group_made_again_of_a_row_opened_since_opens() {
+        let mut known = OpenedGroups::default();
+        let first = known.opens(RUN, true, NAMED, |_| None);
+        known.forget([READS, RUN]);
+        let again = known.opens(RUN, true, NAMED, |fold| (fold == ROW).then_some(true));
+
+        assert_eq!([first, again], [false, true]);
     }
 
     /// The first page starts with a skill's instructions, whose call the older page brings.

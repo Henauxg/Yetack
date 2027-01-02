@@ -6,6 +6,7 @@ use cockpit_app::format;
 use cockpit_app::state::agent_activity::WorkLine;
 use cockpit_app::state::call_stage::{CallStage, StepState};
 use cockpit_app::state::cards::RequestAnswer;
+use cockpit_app::state::work_runs::{NamedFolds, OpenedGroups};
 use cockpit_app::state::{AgentEntry, CARD_EXIT, actions};
 use cockpit_protocol::{AgentId, AnswerState, ItemId, NoticeKind};
 use dioxus::prelude::*;
@@ -19,7 +20,7 @@ use super::icons::{Icon, IconKind};
 use super::images::Thumbnails;
 use super::markdown::Markdown;
 use super::move_bar::MoveBar;
-use super::parts::{self, AgentGone, AppBar, Chevron, FileNameLink, Fold, Lead};
+use super::parts::{self, AgentGone, AppBar, Chevron, FileNameLink, Lead, PageFold};
 use super::presence::{use_last, use_presence};
 use super::quotes::{QuoteField, QuoteLayer};
 use super::tabs::TabsButton;
@@ -39,6 +40,8 @@ pub struct Folds {
     /// The entry with the passage being commented: the page marks a passage only while its entry
     /// shows, so it opens the parts that hold it.
     commented: Memo<Option<ItemId>>,
+    /// Whether each group opens because of the row it was made of: see [`OpenedGroups`].
+    opened_groups: CopyValue<OpenedGroups<FoldKey>>,
 }
 
 impl Folds {
@@ -51,6 +54,32 @@ impl Folds {
     fn decide(mut self, fold: FoldKey, open: bool) {
         self.decided.write().insert(fold, open);
     }
+
+    /// Whether `group`, of the step `id`, shows its steps until a tap decides, because of the row it
+    /// was made of: see [`OpenedGroups`]. `extended`: see `work_runs::is_extended`.
+    fn opens_by_row(mut self, group: FoldKey, id: ItemId, extended: bool) -> bool {
+        let named = NamedFolds {
+            reads: FoldKey::Explored(id),
+            row: FoldKey::Call(id),
+        };
+        let decided = self.decided.peek();
+        let mut groups = self.opened_groups.write();
+        groups.opens(group, extended, named, |fold| decided.get(&fold).copied())
+    }
+
+    /// Forgets whether the groups with the name of a row among `steps` open, since the chat draws the
+    /// row on its own.
+    fn forget_groups(mut self, steps: &[Step]) {
+        let mut opened = self.opened_groups.write();
+        for Step { id, shape, .. } in steps {
+            let (run, reads) = (FoldKey::Run(*id), FoldKey::Explored(*id));
+            match shape {
+                StepShape::Run { fold, .. } if *fold == run => {}
+                StepShape::Run { .. } => opened.forget([run]),
+                _ => opened.forget([run, reads]),
+            }
+        }
+    }
 }
 
 /// The folds of a page that shows `agent`'s messages.
@@ -59,6 +88,7 @@ pub fn use_folds(agent: AgentId) -> Folds {
     Folds {
         decided: use_signal(BTreeMap::new),
         commented: use_memo(move || quotes_view::commented_item(&phone.drafts.read(), agent)),
+        opened_groups: use_hook(|| CopyValue::new(OpenedGroups::default())),
     }
 }
 
@@ -117,9 +147,7 @@ pub fn AgentPage(agent: AgentId, leaving: bool) -> Element {
         ChatScroll { agent, new,
             div { class: "chat",
                 HistoryView { agent, history }
-                for step in steps {
-                    StepView { key: "{step.id.get()}", agent, step, folds }
-                }
+                ChatSteps { agent, steps, folds }
                 MessagesOnTheirWay { agent }
                 WorkingLine { line: work_line }
                 ModelFailedCard { agent }
@@ -226,6 +254,17 @@ pub fn HistoryView(agent: AgentId, history: HistoryLine) -> Element {
     }
 }
 
+/// The steps of the chat itself: a run draws its own.
+#[component]
+fn ChatSteps(agent: AgentId, steps: Vec<Step>, folds: Folds) -> Element {
+    folds.forget_groups(&steps);
+    rsx! {
+        for step in steps {
+            StepView { key: "{step.id.get()}", agent, step, folds }
+        }
+    }
+}
+
 #[component]
 pub fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
     let Step {
@@ -278,9 +317,11 @@ pub fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
             failed,
             state,
             opens,
+            extended,
             steps,
         } => {
-            let open = folds.open(fold, opens, |item| holds(&steps, item));
+            let opens_by_row = folds.opens_by_row(fold, id, extended);
+            let open = folds.open(fold, opens || opens_by_row, |item| holds(&steps, item));
             let class = step_class(state);
             rsx! {
                 div { class: "step {class} work-run step-call{linked}",
@@ -298,7 +339,7 @@ pub fn StepView(agent: AgentId, step: Step, folds: Folds) -> Element {
                         }
                         Chevron { open }
                     }
-                    Fold { open,
+                    PageFold { open,
                         div { class: "run-steps",
                             for step in steps {
                                 StepView { key: "{step.id.get()}", agent, step, folds }
@@ -491,7 +532,7 @@ fn CallView(
                     StopCall { agent, item, leaving: stop.leaving }
                 }
             }
-            Fold { open,
+            PageFold { open,
                 div { class: "io quotable", "data-quote-item": "{item.get()}",
                     if let Some(input) = input {
                         div {
@@ -591,6 +632,91 @@ mod tests {
 
     thread_local! {
         static CHAT_END: RefCell<Option<Signal<Option<WorkLine>>>> = const { RefCell::new(None) };
+        static STEP: RefCell<Option<(Folds, Signal<Option<Step>>)>> = const { RefCell::new(None) };
+    }
+
+    /// The chat's step, which the test changes.
+    #[component]
+    fn StepOnScreen() -> Element {
+        let folds = Folds {
+            decided: use_signal(BTreeMap::new),
+            commented: use_memo(|| None),
+            opened_groups: use_hook(|| CopyValue::new(OpenedGroups::default())),
+        };
+        let step = use_signal(|| None::<Step>);
+        STEP.with(|slot| slot.replace(Some((folds, step))));
+        rsx! {
+            ChatSteps { agent: AgentId::new(1), steps: Vec::from_iter(step()), folds }
+        }
+    }
+
+    /// The group of item 7, which holds no step.
+    fn group(fold: FoldKey, extended: bool) -> Step {
+        Step {
+            id: ItemId::new(7),
+            shape: StepShape::Run {
+                fold,
+                words: "Ran 2 commands".to_owned(),
+                failed: 0,
+                state: StepState::Done,
+                opens: false,
+                extended,
+                steps: Vec::new(),
+            },
+            linked_below: false,
+            new_above: false,
+        }
+    }
+
+    /// Opens the call 7, then draws `steps` one after the other, each as the chat's only one.
+    /// Returns whether the step is open after the last.
+    fn last_open(steps: Vec<Step>) -> Option<bool> {
+        let mut dom = VirtualDom::new(StepOnScreen);
+        dom.rebuild_in_place();
+        let (folds, mut shown) = STEP
+            .with(|slot| *slot.borrow())
+            .expect("the first draw keeps the folds");
+        dom.in_runtime(|| folds.decide(FoldKey::Call(ItemId::new(7)), true));
+        let mut open = None;
+        for step in steps {
+            dom.in_runtime(|| shown.set(Some(step)));
+            let drawn = dom.render_immediate_to_vec();
+            open = drawn
+                .edits
+                .iter()
+                .find_map(|edit| match edit {
+                    Mutation::SetAttribute {
+                        name: "aria-expanded",
+                        value: AttributeValue::Bool(open),
+                        ..
+                    } => Some(*open),
+                    _ => None,
+                })
+                .or(open);
+        }
+        open
+    }
+
+    #[tokio::test]
+    async fn a_group_an_older_page_makes_of_an_opened_row_is_drawn_open() {
+        let seven = ItemId::new(7);
+        let run = |extended| group(FoldKey::Run(seven), extended);
+        let reads = |extended| group(FoldKey::Explored(seven), extended);
+
+        assert_eq!(last_open(vec![run(true)]), Some(true));
+        assert_eq!(last_open(vec![reads(true), run(true)]), Some(true));
+        assert_eq!(last_open(vec![run(false), run(true)]), Some(false));
+        assert_eq!(last_open(vec![reads(false), run(true)]), Some(false));
+        let row = Step {
+            shape: StepShape::Thought,
+            ..run(false)
+        };
+        assert_eq!(
+            last_open(vec![run(false), row.clone(), run(true)]),
+            Some(true),
+            "the run is made again of the row"
+        );
+        assert_eq!(last_open(vec![reads(false), row, reads(true)]), Some(true));
     }
 
     fn starting() -> Option<WorkLine> {

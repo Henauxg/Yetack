@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use cockpit_app::format;
 use cockpit_app::state::call_stage::CallStage;
-use cockpit_app::state::chat_rows;
 use cockpit_app::state::tool_shape::{self, ToolAction};
+use cockpit_app::state::{chat_rows, work_runs};
 use cockpit_protocol::{AgentId, ItemBody, ItemId, ToolCall, TranscriptItem};
 use dioxus::prelude::*;
 
@@ -108,7 +108,11 @@ pub fn ExploredView(
     calls: Vec<TranscriptItem>,
 ) -> Element {
     let decided = use_kept_fold(agent, FoldKey::Explored(name));
-    let open = decided.decided().unwrap_or(false);
+    let extended = calls
+        .first()
+        .is_some_and(|first| work_runs::is_extended(name, first.id));
+    let opens = decided.opens_by_row(extended);
+    let open = decided.decided().unwrap_or(opens);
     let summary = ExploredSummary::of(&calls);
     let title = summary.title();
     rsx! {

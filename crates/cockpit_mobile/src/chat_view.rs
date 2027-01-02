@@ -138,6 +138,8 @@ pub enum StepShape {
         state: StepState,
         /// Its steps show until a tap decides.
         opens: bool,
+        /// An older page added steps to it (`work_runs::is_extended`).
+        extended: bool,
         steps: Vec<Step>,
     },
     Notice {
@@ -442,7 +444,8 @@ impl Chat<'_> {
         let items: Vec<&TranscriptItem> = held.iter().flat_map(Row::items).collect();
         let opens = work_runs::opens_by_default(&summary, &items, ends_working_turn, |_| false);
         let steps = held.iter().filter_map(|row| self.row_step(row)).collect();
-        let id = work_runs::run_name(held, self.entry.transcript.page_starts())?;
+        let page_starts = self.entry.transcript.page_starts();
+        let id = work_runs::run_name(held, page_starts)?;
         Some(Step {
             id,
             shape: StepShape::Run {
@@ -451,6 +454,7 @@ impl Chat<'_> {
                 failed: summary.failed,
                 state: StepState::of_run(&items),
                 opens,
+                extended: work_runs::is_extended(id, held.first()?.first().id),
                 steps: linked(steps),
             },
             linked_below: false,
@@ -462,7 +466,8 @@ impl Chat<'_> {
         match row {
             Row::Item(item) | Row::Skill { call: item, .. } => self.item_step(item),
             Row::Explored { .. } => {
-                let id = row.name(self.entry.transcript.page_starts());
+                let page_starts = self.entry.transcript.page_starts();
+                let id = row.name(page_starts);
                 let items = row.items();
                 let summary = WorkSummary::of(std::slice::from_ref(row));
                 let steps = items
@@ -477,6 +482,7 @@ impl Chat<'_> {
                         failed: summary.failed,
                         state: StepState::of_run(&items),
                         opens: false,
+                        extended: work_runs::is_extended(id, row.first().id),
                         steps: linked(steps),
                     },
                     linked_below: false,
@@ -825,6 +831,7 @@ mod tests {
             state,
             opens,
             steps,
+            ..
         } = &step.shape
         else {
             panic!("{step:?}");
@@ -875,20 +882,29 @@ mod tests {
             });
             let now = SystemTime::now();
             let shown = view(&state, AgentId::new(AGENT), now, &mut CountedEdits::new()).unwrap();
-            let StepShape::Run { fold, steps, .. } = &shown.steps[0].shape else {
+            let StepShape::Run {
+                fold,
+                extended,
+                steps,
+                ..
+            } = &shown.steps[0].shape
+            else {
                 panic!("{:?}", shown.steps);
             };
             let reads = steps.iter().find_map(|step| match step.shape {
-                StepShape::Run { fold, .. } => Some(fold),
+                StepShape::Run { fold, extended, .. } => Some((fold, extended)),
                 _ => None,
             });
-            folds.push((*fold, reads));
+            folds.push(((*fold, *extended), reads));
         }
 
         let ten = ItemId::new(10);
         assert_eq!(
             folds,
-            [(FoldKey::Run(ten), Some(FoldKey::Explored(ten))); 2]
+            [false, true].map(|extended| (
+                (FoldKey::Run(ten), extended),
+                Some((FoldKey::Explored(ten), extended))
+            ))
         );
     }
 
