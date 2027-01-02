@@ -9,3 +9,12 @@ const shiftOf = (grown, moved, view) => {
   const least = Math.max(view, grown - view);
   return grown >= view && moved >= least && moved <= grown + view ? grown : 0;
 };
+// The first row an open run shows under `line`, or the first one that row shows when it is open too.
+const firstInside = (line, rowsAttribute, entryClass) => {
+  const rows = `[${rowsAttribute}]`;
+  const next = line.nextElementSibling;
+  // The rows of a run of work stand beside its entry, those of a run of reads in it.
+  const beside = next === null || next.classList.contains(entryClass) ? null : next;
+  const first = (line.querySelector(rows) ?? beside?.querySelector(rows))?.firstElementChild;
+  return first ? firstInside(first, rowsAttribute, entryClass) ?? first : null;
+};

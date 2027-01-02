@@ -8,11 +8,11 @@
 //! and when another entry comes to the top of the view.
 //!
 //! Within [`NEAR_TOP_SCREENS`] of where older messages arrive, while the chat has
-//! [`LOADS_OLDER_ATTRIBUTE`], it asks for them, once per first entry and first entry past the
-//! subagent calls held before the loaded messages ([`EARLY_ATTRIBUTE`]). The chat then draws more
-//! of the rows it holds, which changes the first entry, or loads the page before them, which
-//! arrives below those calls and changes the second. The next ask follows if the view is still
-//! near.
+//! [`LOADS_OLDER_ATTRIBUTE`], it asks for them, once per first item and first item past the
+//! subagent calls held before the loaded messages ([`DRAWN_FROM_ATTRIBUTE`]). The chat then draws
+//! more of the rows it holds, which changes the first item, or loads the page before them, which
+//! arrives below those calls ([`EARLY_ATTRIBUTE`]) and changes the second. The next ask follows if
+//! the view is still near.
 //!
 //! Older messages arrive at the top of the column, or below those calls when it has some. At the
 //! top, the view holds the first entry past them while it shows, so it moves down as a page comes.
@@ -51,6 +51,14 @@ pub const REVEALED_CLASS: &str = "chat-revealed";
 /// messages the daemon has, with none on its way. Only then does the script ask for them. The
 /// chat's view writes it out, since an attribute name in `rsx!` takes no constant.
 pub const LOADS_OLDER_ATTRIBUTE: &str = "data-loads-older";
+
+/// Names the first items the chat draws, which change as older rows come. The entries' ids do not
+/// tell: a run that an older page extends keeps its id. The chat's view writes it out.
+pub const DRAWN_FROM_ATTRIBUTE: &str = "data-drawn-from";
+
+/// Marks the box of the rows a run of work or of reads shows once open. An older page can add rows
+/// at its start. The views write it out.
+pub const GROUP_ROWS_ATTRIBUTE: &str = "data-group-rows";
 
 /// Marks the subagent calls the chat holds before its first loaded message, which older messages
 /// arrive below. The chat's view writes it out.
@@ -107,6 +115,8 @@ struct Settings {
     records_keys_attribute: &'static str,
     revealed_class: &'static str,
     loads_older_attribute: &'static str,
+    drawn_from_attribute: &'static str,
+    group_rows_attribute: &'static str,
     early_attribute: &'static str,
     /// The event by which the find scrolls the chat to a match.
     find_reveal_event: &'static str,
@@ -171,7 +181,7 @@ pub fn entry_id(agent: AgentId, item: ItemId) -> String {
     format!("entry-{}-{}", agent.get(), item.get())
 }
 
-/// The id of the line of a run of work that starts at `item`. It ends with the item too.
+/// The id of the line of the run of work that `item` names. It ends with the item too.
 pub fn run_entry_id(agent: AgentId, item: ItemId) -> String {
     format!("entry-{}-run-{}", agent.get(), item.get())
 }
@@ -236,6 +246,8 @@ pub fn use_chat_scroll(
             records_keys_attribute: RECORDS_KEYS_ATTRIBUTE,
             revealed_class: REVEALED_CLASS,
             loads_older_attribute: LOADS_OLDER_ATTRIBUTE,
+            drawn_from_attribute: DRAWN_FROM_ATTRIBUTE,
+            group_rows_attribute: GROUP_ROWS_ATTRIBUTE,
             early_attribute: EARLY_ATTRIBUTE,
             find_reveal_event: REVEAL_EVENT,
             bottom_threshold_px: BOTTOM_THRESHOLD_PX,
@@ -341,6 +353,8 @@ mod tests {
             records_keys_attribute: RECORDS_KEYS_ATTRIBUTE,
             revealed_class: REVEALED_CLASS,
             loads_older_attribute: LOADS_OLDER_ATTRIBUTE,
+            drawn_from_attribute: DRAWN_FROM_ATTRIBUTE,
+            group_rows_attribute: GROUP_ROWS_ATTRIBUTE,
             early_attribute: EARLY_ATTRIBUTE,
             find_reveal_event: REVEAL_EVENT,
             bottom_threshold_px: BOTTOM_THRESHOLD_PX,
@@ -366,6 +380,8 @@ mod tests {
                 "records_keys_attribute": "data-records-keys",
                 "revealed_class": "chat-revealed",
                 "loads_older_attribute": "data-loads-older",
+                "drawn_from_attribute": "data-drawn-from",
+                "group_rows_attribute": "data-group-rows",
                 "early_attribute": "data-early",
                 "find_reveal_event": "yetack-find-reveal",
                 "bottom_threshold_px": 40,

@@ -355,6 +355,22 @@ impl ChatInputs {
     }
 }
 
+/// The first items the chat draws. Older rows change one of them, also when they only extend a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FirstItems {
+    drawn: Option<ItemId>,
+    /// The first one past the subagent calls held before the loaded messages.
+    past_held: Option<ItemId>,
+}
+
+impl FirstItems {
+    /// The text the scroll script compares.
+    fn attribute(self) -> String {
+        let text = |item: Option<ItemId>| item.map_or("none".to_owned(), |id| id.get().to_string());
+        format!("{} {}", text(self.drawn), text(self.past_held))
+    }
+}
+
 /// What the chat shows of the selected agent, built from the state once per change of its
 /// [`ChatInputs`].
 #[derive(Debug, Clone, PartialEq)]
@@ -367,6 +383,7 @@ struct ChatView {
     shown: ShownRows,
     /// The ids of all the rows, drawn or not, oldest first: a run of work is one row.
     row_ids: Vec<ItemId>,
+    first_items: FirstItems,
     /// The subagent calls held before the first loaded message, whose work runs under them.
     /// Older messages arrive below them, where the history note stands.
     early: Vec<TopUnit>,
@@ -440,6 +457,7 @@ impl ChatView {
             .collect();
         let is_step: Vec<bool> = states.iter().map(Option::is_some).collect();
         let loaded_from = entry.transcript.loaded_from();
+        let page_starts = entry.transcript.page_starts();
         // The subagent calls kept before the first loaded item, which the history note follows.
         let held = top_rows
             .iter()
@@ -464,7 +482,7 @@ impl ChatView {
             let row = top_rows.get(index)?;
             let links = links.get(index).copied().unwrap_or_default();
             Some(TopRow {
-                id: row.first().id,
+                id: row.name(page_starts),
                 hides_time: grouped.contains(&row.first().id),
                 new_above: divider
                     .is_some_and(|divider| row.items().iter().any(|item| item.id == divider)),
@@ -505,7 +523,8 @@ impl ChatView {
             let Some(head) = inner.first_mut() else {
                 continue;
             };
-            let (id, new_above, older_step) = (head.id, head.new_above, head.older_step);
+            let (new_above, older_step) = (head.new_above, head.older_step);
+            let id = work_runs::run_name(run_rows, page_starts).unwrap_or(head.id);
             // The run's line takes them, and its first row hangs under the line.
             head.new_above = false;
             head.older_step = false;
@@ -546,6 +565,10 @@ impl ChatView {
             .take_while(|unit| loaded_from.is_some_and(|from| unit.id() < from))
             .count();
         let early: Vec<TopUnit> = top.drain(..early_count).collect();
+        let first_items = FirstItems {
+            drawn: row_ids.get(first).copied(),
+            past_held: row_ids.get(first.saturating_add(early_count)).copied(),
+        };
         Self {
             agent,
             folder: entry.summary.folder.clone(),
@@ -554,6 +577,7 @@ impl ChatView {
             working_linked,
             shown,
             row_ids,
+            first_items,
             early,
             top,
             history,
@@ -798,6 +822,7 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
         quiet_since,
         working_linked,
         shown,
+        first_items,
         early,
         top,
         history,
@@ -818,6 +843,8 @@ pub fn TranscriptView(in_view: Signal<Option<InView>>) -> Element {
             "data-agent": named.then(|| agent.get().to_string()),
             // `chat_scroll::LOADS_OLDER_ATTRIBUTE`, written out: an attribute name takes no constant.
             "data-loads-older": loads_older.then_some("true"),
+            // `chat_scroll::DRAWN_FROM_ATTRIBUTE`, written out too.
+            "data-drawn-from": first_items.attribute(),
             div { class: "chat-column",
                 // `chat_scroll::EARLY_ATTRIBUTE`, written out: an attribute name takes no constant.
                 div { class: "early-rows", "data-early": "true",
@@ -956,7 +983,7 @@ enum TopUnit {
 }
 
 impl TopUnit {
-    /// The first item of the row or run, which names its entry.
+    /// The item that names the row or run, and its entry.
     fn id(&self) -> ItemId {
         match self {
             Self::Row(row) => row.id,
@@ -977,7 +1004,7 @@ impl TopUnit {
 /// A run of the agent's work, as `WorkRunView` takes it.
 #[derive(Debug, Clone, PartialEq)]
 struct TopRun {
-    /// The run's first item, which names its line.
+    /// The item that names the run's line.
     id: ItemId,
     new_above: bool,
     older_step: bool,
@@ -994,7 +1021,7 @@ struct TopRun {
 /// What a row of the main conversation needs, as `TranscriptRow` takes it.
 #[derive(Debug, Clone, PartialEq)]
 struct TopRow {
-    /// The row's first item, which names its entry.
+    /// The item that names the row's entry.
     id: ItemId,
     /// A message whose time the next one, sent at the same minute, shows.
     hides_time: bool,
@@ -1259,9 +1286,9 @@ fn quiet_text(quiet_since: Timestamp, now: SystemTime) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChatPlace {
     /// The item that names the entry of the item's row: a read or a search in a run of them shows
-    /// in the run's row, which the run's first item names.
+    /// in the run's row.
     pub entry: ItemId,
-    /// The first item of the run of work that holds the row, which must be open to show it.
+    /// The name of the run of work that holds the row, which must be open to show it.
     pub run: Option<ItemId>,
 }
 
@@ -1274,6 +1301,7 @@ pub(crate) fn chat_place(state: &AppState, agent: AgentId, item: ItemId) -> Chat
         return alone;
     };
     let chat = chat_rows::chat_units(state, entry);
+    let page_starts = entry.transcript.page_starts();
     let Some((index, row)) = chat
         .rows
         .iter()
@@ -1284,12 +1312,12 @@ pub(crate) fn chat_place(state: &AppState, agent: AgentId, item: ItemId) -> Chat
     };
     let run = chat.units.iter().find_map(|unit| match unit {
         Unit::Run(range) if range.contains(&index) => {
-            chat.rows.get(range.start).map(|first| first.first().id)
+            work_runs::run_name(chat.rows.get(range.clone())?, page_starts)
         }
         Unit::Row(_) | Unit::Run(_) => None,
     });
     ChatPlace {
-        entry: row.first().id,
+        entry: row.name(page_starts),
         run,
     }
 }
@@ -1352,7 +1380,7 @@ fn TranscriptRow(
     folder: PathBuf,
     /// The "New" divider goes above the entry.
     new_above: bool,
-    /// The row's first item, which names its entry.
+    /// The item that names the row's entry.
     id: ItemId,
     /// A message whose time the next one shows.
     hides_time: bool,
@@ -1443,7 +1471,7 @@ fn TranscriptRow(
             ItemView { agent, folder, item, nested: Vec::new(), awaits_approval: false }
         },
         RowView::Explored(calls) => rsx! {
-            ExploredView { agent, folder, first: item_id, calls }
+            ExploredView { agent, folder, name: item_id, calls }
         },
     };
     let row = match step {
@@ -1530,7 +1558,8 @@ fn WorkRunView(agent: AgentId, folder: PathBuf, run: TopRun) -> Element {
         }
         if let Some(Shown { value: rows, leaving, .. }) = rows {
             div { id: "{rows_id}", class: rows_class, inert: leaving.then_some(true),
-                div { class: "work-rows-clip",
+                // `chat_scroll::GROUP_ROWS_ATTRIBUTE`, written out: an attribute name takes no constant.
+                div { class: "work-rows-clip", "data-group-rows": "true",
                     for TopRow { id, hides_time, new_above, view, step, older_step } in rows {
                         TranscriptRow { key: "{agent.get()}-{id.get()}", agent, folder: folder.clone(), new_above, id, hides_time, view, step, older_step }
                     }
@@ -2883,7 +2912,8 @@ mod tests {
 
     use cockpit_app::state::product::Product;
     use cockpit_protocol::{
-        CostUsd, EditTexts, FileEdit, MessageOrigin, NoticeKind, TaskId, Timestamp, TokenUsage,
+        CostUsd, EditTexts, FileEdit, HistoryPage, MessageOrigin, NoticeKind, OlderItems, TaskId,
+        Timestamp, TokenUsage,
     };
     use dioxus::dioxus_core::{AttributeValue, Mutation, Mutations};
 
@@ -3789,6 +3819,110 @@ mod tests {
                 "call_line": "foldable",
             })
         );
+    }
+
+    /// The run keeps the name its fold and its entry go by, while the scroll script still learns
+    /// that older rows came.
+    #[test]
+    fn an_older_page_that_extends_a_run_of_work_leaves_its_name() {
+        let mut state = state::state_with(vec![state::summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let bash = |id: u32| {
+            let done = call("Bash", "cargo test", ToolCallStatus::Done);
+            item(id, None, ItemBody::ToolCall(done))
+        };
+        let read = |id: u32| {
+            let done = call("Read", "src/main.rs", ToolCallStatus::Done);
+            item(id, None, ItemBody::ToolCall(done))
+        };
+        let mut shown = Vec::new();
+        for page in [
+            vec![read(10), read(11), bash(12)],
+            vec![bash(7), read(8), read(9)],
+        ] {
+            let entry = state.agents.get_mut(&agent).unwrap();
+            entry.transcript.merge_page(HistoryPage {
+                items: page,
+                older_items: OlderItems::Exist,
+                ancestors: Vec::new(),
+            });
+            let chat = ChatView::of(
+                &state,
+                &state.agents[&agent],
+                Some(Drawn::All(agent)),
+                jiff::civil::date(2026, 1, 1),
+                &BTreeSet::new(),
+                None,
+            );
+            let [TopUnit::Run(run)] = chat.top.as_slice() else {
+                panic!("{:?}", chat.top);
+            };
+            let reads = run.rows.iter().find_map(|row| {
+                let RowView::Explored(calls) = &row.view else {
+                    return None;
+                };
+                Some((row.id.get(), calls.len()))
+            });
+            shown.push((run.id.get(), reads, chat.first_items.attribute()));
+        }
+
+        assert_eq!(
+            shown,
+            [
+                (10, Some((10, 2)), "10 10".to_owned()),
+                (10, Some((10, 4)), "7 7".to_owned()),
+            ]
+        );
+        assert_eq!(
+            chat_place(&state, agent, ItemId::new(8)),
+            ChatPlace {
+                entry: ItemId::new(10),
+                run: Some(ItemId::new(10)),
+            },
+            "the link to a call finds the names too"
+        );
+    }
+
+    /// The older page comes below the held call, whose work the first page brought.
+    #[test]
+    fn a_page_below_a_held_subagent_call_changes_the_first_items() {
+        let mut state = state::state_with(vec![state::summary(1, AgentStatus::Idle)]);
+        let agent = AgentId::new(1);
+        let subagent = || {
+            let call = call("Agent", "Fix the cart", ToolCallStatus::Done);
+            item(2, None, ItemBody::Subagent(call))
+        };
+        let bash = |id: u32, parent: Option<u32>| {
+            let done = call("Bash", "cargo test", ToolCallStatus::Done);
+            item(id, parent, ItemBody::ToolCall(done))
+        };
+        let mut first_items = Vec::new();
+        for (items, ancestors) in [
+            (vec![bash(10, None), bash(11, Some(2))], vec![subagent()]),
+            (vec![bash(8, None), bash(9, None)], vec![subagent()]),
+        ] {
+            let entry = state.agents.get_mut(&agent).unwrap();
+            entry.transcript.merge_page(HistoryPage {
+                items,
+                older_items: OlderItems::Exist,
+                ancestors,
+            });
+            let chat = ChatView::of(
+                &state,
+                &state.agents[&agent],
+                Some(Drawn::All(agent)),
+                jiff::civil::date(2026, 1, 1),
+                &BTreeSet::new(),
+                None,
+            );
+            first_items.push(chat.first_items);
+        }
+
+        let past = |item: u32| FirstItems {
+            drawn: Some(ItemId::new(2)),
+            past_held: Some(ItemId::new(item)),
+        };
+        assert_eq!(first_items, [past(10), past(8)]);
     }
 
     /// The link of a message that waits for a running call opens the run that holds the call.

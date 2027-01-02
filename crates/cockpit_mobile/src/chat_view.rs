@@ -94,7 +94,7 @@ pub enum HistoryLine {
 }
 
 /// What a tap folds or opens: a call, reads and searches in a row, or a run of work. A run and the
-/// row it starts with have the same first item, and fold apart.
+/// row it starts with can have the same name, and fold apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FoldKey {
     Call(ItemId),
@@ -104,7 +104,7 @@ pub enum FoldKey {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
-    /// The step's first item, which names it.
+    /// The item that names the step.
     pub id: ItemId,
     pub shape: StepShape,
     /// The line that links a turn's steps goes on below this one.
@@ -442,7 +442,7 @@ impl Chat<'_> {
         let items: Vec<&TranscriptItem> = held.iter().flat_map(Row::items).collect();
         let opens = work_runs::opens_by_default(&summary, &items, ends_working_turn, |_| false);
         let steps = held.iter().filter_map(|row| self.row_step(row)).collect();
-        let id = held.first()?.first().id;
+        let id = work_runs::run_name(held, self.entry.transcript.page_starts())?;
         Some(Step {
             id,
             shape: StepShape::Run {
@@ -461,7 +461,8 @@ impl Chat<'_> {
     fn row_step(&mut self, row: &Row<'_>) -> Option<Step> {
         match row {
             Row::Item(item) | Row::Skill { call: item, .. } => self.item_step(item),
-            Row::Explored { first, .. } => {
+            Row::Explored { .. } => {
+                let id = row.name(self.entry.transcript.page_starts());
                 let items = row.items();
                 let summary = WorkSummary::of(std::slice::from_ref(row));
                 let steps = items
@@ -469,9 +470,9 @@ impl Chat<'_> {
                     .filter_map(|item| self.item_step(item))
                     .collect();
                 Some(Step {
-                    id: first.id,
+                    id,
                     shape: StepShape::Run {
-                        fold: FoldKey::Explored(first.id),
+                        fold: FoldKey::Explored(id),
                         words: summary.words(),
                         failed: summary.failed,
                         state: StepState::of_run(&items),
@@ -709,8 +710,8 @@ mod tests {
     use cockpit_app::sample::{self, item};
     use cockpit_app::state::fixtures::{state_with, summary};
     use cockpit_protocol::{
-        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, ItemBody, Timestamp,
-        TokenUsage, TurnEnd,
+        AnswerState, ApprovalAnswer, ApprovalDecision, CostUsd, Decline, HistoryPage, ItemBody,
+        OlderItems, Timestamp, TokenUsage, TurnEnd,
     };
 
     use super::*;
@@ -856,6 +857,39 @@ mod tests {
         };
         assert_eq!(*run, FoldKey::Run(ItemId::new(1)));
         assert_eq!(*reads, FoldKey::Explored(ItemId::new(1)));
+    }
+
+    #[test]
+    fn a_run_that_an_older_page_extends_keeps_its_fold() {
+        let mut state = state(AgentStatus::Idle, Vec::new());
+        let mut folds = Vec::new();
+        for page in [
+            vec![read(10), read(11), bash(12, ToolCallStatus::Done)],
+            vec![bash(7, ToolCallStatus::Done), read(8), read(9)],
+        ] {
+            let entry = state.agents.get_mut(&AgentId::new(AGENT)).unwrap();
+            entry.transcript.merge_page(HistoryPage {
+                items: page,
+                older_items: OlderItems::Exist,
+                ancestors: Vec::new(),
+            });
+            let now = SystemTime::now();
+            let shown = view(&state, AgentId::new(AGENT), now, &mut CountedEdits::new()).unwrap();
+            let StepShape::Run { fold, steps, .. } = &shown.steps[0].shape else {
+                panic!("{:?}", shown.steps);
+            };
+            let reads = steps.iter().find_map(|step| match step.shape {
+                StepShape::Run { fold, .. } => Some(fold),
+                _ => None,
+            });
+            folds.push((*fold, reads));
+        }
+
+        let ten = ItemId::new(10);
+        assert_eq!(
+            folds,
+            [(FoldKey::Run(ten), Some(FoldKey::Explored(ten))); 2]
+        );
     }
 
     #[test]

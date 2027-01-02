@@ -11,6 +11,7 @@ use cockpit_protocol::{
 use serde_json::Value;
 
 use super::tool_shape::ToolAction;
+use super::transcript::PageStarts;
 use super::work_runs::{self, Unit};
 use super::{AgentEntry, AppState, actions, awaiting_approval, profiles};
 
@@ -37,7 +38,17 @@ pub enum Row<'item> {
     },
 }
 impl<'item> Row<'item> {
-    /// The item the row starts with, which names it.
+    /// The item that names the row. A run of reads and searches keeps its name when an older page
+    /// extends it.
+    pub fn name(&self, page_starts: &PageStarts) -> ItemId {
+        let first = self.first().id;
+        match self {
+            Self::Item(_) | Self::Skill { .. } => first,
+            Self::Explored { .. } => page_starts.name(&self.items()).unwrap_or(first),
+        }
+    }
+
+    /// The item the row starts with.
     pub fn first(&self) -> &'item TranscriptItem {
         match self {
             Self::Item(item)

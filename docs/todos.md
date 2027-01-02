@@ -126,6 +126,7 @@ Ideas and fixes noted for later. None of them is planned yet.
 - **What the phone's dictation lacks.** It gives Android's recognizer no speech hints, as the desktop gives Whisper, so names from the project may come out wrong. Not tried on a real phone.
 - **What the phone's file page lacks.** The lines a new read changed are not marked, as the desktop's file view marks them.
 - **What the phone's agent page lacks.** It does not say that the agent's server is disconnected or does not answer, as the banner over the desktop's chat does. The Machines screen says it.
+- **A short open run moves on the phone.** When an older page adds rows to an open run that fits in the view, the rows being read move down under the new ones. A taller run keeps them in place, and the desktop does in both cases (`anchor.held` in its `ui/chat_scroll.js`). The phone's script can do the same.
 - **What the phone's agent menu lacks.** Mockup 12 has "Find in the chat", which can wait.
 - **The phone's projects are its own.** They are apart from the desktop's, and the phone cannot change their order, which the desktop does by a drag.
 - **The order of the phone's profiles needs a finger.** Its page has only handles to drag, which a screen reader does not offer. The desktop also moves a profile with Alt+Up and Alt+Down.

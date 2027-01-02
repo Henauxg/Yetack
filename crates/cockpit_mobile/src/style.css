@@ -1837,6 +1837,12 @@ b {
   border-radius: 50%;
   background: var(--step);
 }
+/* An older page adds rows under the line of an open run: the browser keeps the rows below in
+   place, not the line. In a run that fits in the view, it still keeps the run's top. */
+.work-run > .tool-head[aria-expanded="true"],
+.work-run:has(> .tool-head[aria-expanded="true"]) > .step-dot {
+  overflow-anchor: none;
+}
 .step.agent-says {
   padding-top: 2px;
   /* The room of a quote's number, with the chat's own margin. */

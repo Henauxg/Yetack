@@ -145,7 +145,7 @@ pub use shortcuts::{
     ANSWER_KEYS, KeyPress, PAGE_RELOAD_KEY, answer_letters, dismiss_typed_palette,
     escape_under_cover, handle_key,
 };
-pub use transcript::{HistoryState, Revision, WaitingKind, awaiting_approval};
+pub use transcript::{HistoryState, PageStarts, Revision, WaitingKind, awaiting_approval};
 pub use ui_state::{
     Block, BranchCard, ChatReveal, Dialog, FileSearch, FileView, FolderList, FormMenu, GitShown,
     ImageView, MachineEdit, MachineMenu, MachinesView, McpTab, McpView, MenuSide, NewAgentForm,

@@ -103,11 +103,11 @@ pub fn explored_line<'item>(calls: impl IntoIterator<Item = &'item TranscriptIte
 pub fn ExploredView(
     agent: AgentId,
     folder: PathBuf,
-    /// The run's first call, which names its fold.
-    first: ItemId,
+    /// The call that names the run, and its fold.
+    name: ItemId,
     calls: Vec<TranscriptItem>,
 ) -> Element {
-    let decided = use_kept_fold(agent, FoldKey::Explored(first));
+    let decided = use_kept_fold(agent, FoldKey::Explored(name));
     let open = decided.decided().unwrap_or(false);
     let summary = ExploredSummary::of(&calls);
     let title = summary.title();
@@ -125,12 +125,13 @@ pub fn ExploredView(
                     span { class: "tool-meta", "{summary.failed} failed" }
                 }
                 if !open {
-                    FoldChip { fold: FoldKey::Explored(first) }
+                    FoldChip { fold: FoldKey::Explored(name) }
                 }
                 span { class: if open { "chevron open" } else { "chevron" }, Icon { kind: IconKind::ChevronRight, size: 12 } }
             }
             if open {
-                div { class: decided.body_class("subagent-body"),
+                // `chat_scroll::GROUP_ROWS_ATTRIBUTE`, written out: an attribute name takes no constant.
+                div { class: decided.body_class("subagent-body"), "data-group-rows": "true",
                     for call in calls {
                         CompactItem { key: "{call.id.get()}", agent, folder: folder.clone(), item: call, nested: Vec::new(), awaits_approval: false }
                     }

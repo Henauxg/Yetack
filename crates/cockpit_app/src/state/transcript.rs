@@ -56,6 +56,28 @@ pub struct Transcript {
     /// The first item from which the app holds every item. The items before it are subagent
     /// calls that held items run under. `None` until a history page comes or a trim drops items.
     loaded_from: Option<ItemId>,
+    page_starts: PageStarts,
+}
+
+/// Where the loaded items started before each older page came. A group of rows that an older page
+/// extends keeps the name it had: see [`PageStarts::name`].
+#[derive(Debug, Clone, Default)]
+pub struct PageStarts(BTreeSet<ItemId>);
+
+impl PageStarts {
+    /// The item that names a group of `items`, in order: the one the group started with when its
+    /// first page came. `None` for a group without items.
+    pub fn name(&self, items: &[&TranscriptItem]) -> Option<ItemId> {
+        use std::ops::Bound;
+
+        let (first, last) = (items.first()?.id, items.last()?.id);
+        let Self(starts) = self;
+        let start = starts
+            .range((Bound::Excluded(first), Bound::Included(last)))
+            .next_back();
+        let named = start.and_then(|start| items.iter().find(|item| item.id >= *start));
+        Some(named.map_or(first, |item| item.id))
+    }
 }
 
 /// Names the state of a transcript's items, so that what the app works out from them is kept
@@ -152,6 +174,10 @@ impl Transcript {
         self.loaded_from.or_else(|| self.first_id())
     }
 
+    pub fn page_starts(&self) -> &PageStarts {
+        &self.page_starts
+    }
+
     pub fn last_id(&self) -> Option<ItemId> {
         self.items.keys().next_back().copied()
     }
@@ -222,6 +248,10 @@ impl Transcript {
     /// recent as the page, so it stays.
     pub fn merge_page(&mut self, page: HistoryPage) {
         if let Some(first) = page.items.first() {
+            if let Some(from) = self.loaded_from.filter(|from| first.id < *from) {
+                let PageStarts(starts) = &mut self.page_starts;
+                starts.insert(from);
+            }
             self.loaded_from = Some(self.loaded_from.map_or(first.id, |from| from.min(first.id)));
         }
         let items = page.items.into_iter().chain(page.ancestors);
@@ -448,6 +478,46 @@ mod tests {
         let held: Vec<u32> = transcript.items().map(|item| item.id.get()).collect();
         assert_eq!(held, [2, 3, 40, 41, 42]);
         assert_eq!(transcript.loaded_from(), Some(ItemId::new(40)));
+    }
+
+    /// Two older pages extend a group that started at item 10, then at item 8 once its page came.
+    #[test]
+    fn a_group_keeps_its_name_as_older_pages_extend_it() {
+        let mut transcript = Transcript::default();
+        let mut names = Vec::new();
+        for ids in [10..=12, 8..=9, 2..=7] {
+            transcript.merge_page(HistoryPage {
+                items: ids.map(|id| text(id, "work")).collect(),
+                older_items: OlderItems::Exist,
+                ancestors: Vec::new(),
+            });
+            let group: Vec<&TranscriptItem> = transcript.items().collect();
+            names.push(transcript.page_starts().name(&group));
+        }
+        let older: Vec<&TranscriptItem> = transcript.items().take(4).collect();
+
+        assert_eq!(names, [Some(ItemId::new(10)); 3]);
+        assert_eq!(
+            transcript.page_starts().name(&older),
+            Some(ItemId::new(2)),
+            "a group that no page extended has its first item's name"
+        );
+        assert_eq!(transcript.page_starts().name(&[]), None);
+    }
+
+    /// The live item started no group, so the group goes by its first item.
+    #[test]
+    fn a_first_page_that_ends_before_live_items_names_no_group_by_them() {
+        let mut transcript = Transcript::default();
+        transcript.append(text(10, "live"));
+        transcript.merge_page(HistoryPage {
+            items: (5..=9).map(|id| text(id, "work")).collect(),
+            older_items: OlderItems::Exist,
+            ancestors: Vec::new(),
+        });
+        let group: Vec<&TranscriptItem> = transcript.items().collect();
+
+        assert_eq!(transcript.page_starts().name(&group), Some(ItemId::new(5)));
     }
 
     #[test]

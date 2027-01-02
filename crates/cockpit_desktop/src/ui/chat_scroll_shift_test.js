@@ -1,8 +1,9 @@
 /// <reference lib="deno.ns" />
 import { assertEquals, loadPageScript } from "../../../cockpit_app/page_scripts/testing.js";
 
-const { shiftOf } = await loadPageScript(
+const { firstInside, shiftOf } = await loadPageScript(
   new URL("./chat_scroll_shift.js", import.meta.url),
+  "firstInside",
   "shiftOf",
 );
 
@@ -22,4 +23,31 @@ Deno.test("a scroll by the user is no shift", () => {
   assertEquals(shiftOf(0, 240, 800), 0, "no older rows came");
   assertEquals(shiftOf(800, 480, 800), 0, "as many rows as a view");
   assertEquals(shiftOf(1100, 750, 800), 0, "few rows");
+});
+
+// An element with the members `firstInside` reads. `box` holds the rows inside it.
+const element = (isEntry, box = null, next = null) => ({
+  nextElementSibling: next,
+  classList: { contains: (name) => isEntry && name === "entry" },
+  querySelector: (selector) => selector === "[data-rows]" ? box : null,
+});
+const rowsBox = (first) => ({ firstElementChild: first });
+const inside = (line) => firstInside(line, "data-rows", "entry");
+
+Deno.test("an open run's first row stands beside its line, and that of a run of reads in it", () => {
+  const row = element(true);
+  assertEquals(inside(element(true, null, element(false, rowsBox(row)))) === row, true);
+  assertEquals(inside(element(true, rowsBox(row))) === row, true);
+});
+
+Deno.test("an open run whose first row is an open run of reads holds the first read", () => {
+  const read = element(false);
+  const reads = element(true, rowsBox(read));
+  assertEquals(inside(element(true, null, element(false, rowsBox(reads)))) === read, true);
+});
+
+Deno.test("a closed run has no row inside, whatever the entry after it shows", () => {
+  const openReads = element(true, rowsBox(element(false)));
+  assertEquals(inside(element(true, null, openReads)), null);
+  assertEquals(inside(element(true)), null);
 });

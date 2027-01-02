@@ -14,6 +14,7 @@ use cockpit_protocol::{ItemBody, ItemId, NoticeKind, ToolCall, ToolKind, Transcr
 use super::call_stage::CallStage;
 use super::chat_rows::Row;
 use super::tool_shape::{self, ToolAction};
+use super::transcript::PageStarts;
 use super::{AgentEntry, AppState, actions};
 use crate::format;
 
@@ -111,6 +112,21 @@ fn is_task_notice(row: &Row<'_>) -> bool {
 
 fn holds(row: &Row<'_>, item: ItemId) -> bool {
     row.items().iter().any(|held| held.id == item)
+}
+
+/// The item that names the run of `rows`. The run keeps it when an older page extends it. The notice
+/// of a finished task and a skill's instructions name no run: a page can start with one, and the run
+/// then starts at the work after it.
+pub fn run_name(rows: &[Row<'_>], page_starts: &PageStarts) -> Option<ItemId> {
+    let work: Vec<&TranscriptItem> = rows
+        .iter()
+        .filter(|row| !is_task_notice(row))
+        .flat_map(|row| match row {
+            Row::Skill { call, .. } => vec![*call],
+            Row::Item(_) | Row::Explored { .. } => row.items(),
+        })
+        .collect();
+    page_starts.name(&work)
 }
 
 /// The index of the unit that ends the conversation's work: the last one, past the notices of
@@ -368,10 +384,11 @@ fn capitalized(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cockpit_protocol::{EditTexts, FileEdit, ToolCallStatus};
+    use cockpit_protocol::{EditTexts, FileEdit, HistoryPage, OlderItems, ToolCallStatus};
     use serde_json::json;
 
     use crate::state::chat_rows;
+    use crate::state::transcript::Transcript;
 
     use super::*;
 
@@ -457,6 +474,63 @@ mod tests {
                 kind,
             },
         )
+    }
+
+    /// The first page starts with a finished task's notice, which starts no run: the run there is
+    /// named by the work after it.
+    #[test]
+    fn a_page_that_starts_with_a_notice_names_the_run_by_its_work() {
+        let mut transcript = Transcript::default();
+        let done = task(10, NoticeKind::TaskDone, "Agent \"Bench\" finished");
+        let mut names = Vec::new();
+        for page in [vec![done, bash(11), bash(12)], vec![bash(8), bash(9)]] {
+            transcript.merge_page(HistoryPage {
+                items: page,
+                older_items: OlderItems::Exist,
+                ancestors: Vec::new(),
+            });
+            let rows: Vec<Row<'_>> = transcript.items().map(Row::Item).collect();
+            let units = units(&rows, &BTreeSet::new(), None);
+            let run = units.iter().find(|unit| matches!(unit, Unit::Run(_)));
+            names.push(run.and_then(|run| run_name(run.rows(&rows), transcript.page_starts())));
+        }
+
+        assert_eq!(names, [Some(ItemId::new(11)); 2]);
+    }
+
+    /// The first page starts with a skill's instructions, whose call the older page brings.
+    #[test]
+    fn a_page_that_starts_with_a_skills_instructions_names_the_run_by_its_work() {
+        let mut transcript = Transcript::default();
+        let mut skill = call(9, "Skill", "review", ToolCallStatus::Done);
+        if let ItemBody::ToolCall(call) = &mut skill.body {
+            call.input = json!({"skill": "review"});
+        }
+        let instructions = item(
+            10,
+            ItemBody::Notice {
+                text: cockpit_protocol::skill_instructions_title("review"),
+                detail: Some("Look for bugs.".to_owned()),
+                kind: NoticeKind::Plain,
+            },
+        );
+        let mut runs = Vec::new();
+        for page in [vec![instructions, bash(11), bash(12)], vec![bash(8), skill]] {
+            transcript.merge_page(HistoryPage {
+                items: page,
+                older_items: OlderItems::Exist,
+                ancestors: Vec::new(),
+            });
+            let items: Vec<&TranscriptItem> = transcript.items().collect();
+            let rows = chat_rows::rows(&items, &BTreeSet::new(), None);
+            let units = units(&rows, &BTreeSet::new(), None);
+            let run = units.iter().find(|unit| matches!(unit, Unit::Run(_)));
+            let held = run.map(|run| run.rows(&rows)).unwrap_or_default();
+            runs.push((run_name(held, transcript.page_starts()), held.len()));
+        }
+
+        let eleven = Some(ItemId::new(11));
+        assert_eq!(runs, [(eleven, 2), (eleven, 4)]);
     }
 
     /// While the turn works, the run before a finished task's notice still ends its work: it stays

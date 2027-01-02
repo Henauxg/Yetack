@@ -180,6 +180,11 @@ declare function isConcealed(cells: any[], background: number): boolean;
 /** `ui/chat_scroll_shift.js`: the chat's scroll logic that needs no page, in front of
  * `chat_scroll.js`. */
 declare function shiftOf(grown: number, moved: number, view: number): number;
+declare function firstInside(
+  line: Element,
+  rowsAttribute: string,
+  entryClass: string,
+): Element | null;
 
 /** `ui/find_stops.js`: the find's logic that needs no page, in front of `find.js`. */
 type FindRect = { top: number; bottom: number; width: number; height: number };

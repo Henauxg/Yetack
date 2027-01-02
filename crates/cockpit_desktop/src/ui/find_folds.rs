@@ -20,7 +20,7 @@ use cockpit_app::state::chat_rows::{self, Row, top_items, waits_for_answer};
 use cockpit_app::state::find::{FindPane, Needle};
 use cockpit_app::state::tool_shape::{self, ToolShape};
 use cockpit_app::state::work_runs::{self, Unit};
-use cockpit_app::state::{AgentEntry, Revision, actions, awaiting_approval, profiles};
+use cockpit_app::state::{AgentEntry, PageStarts, Revision, actions, awaiting_approval, profiles};
 use cockpit_protocol::{
     AgentId, EditTexts, ItemBody, ItemId, ToolCall, ToolCallStatus, TranscriptItem,
 };
@@ -35,7 +35,7 @@ use crate::ui::transcript::{
 };
 
 /// What closes over hidden matches: an item's own fold, a run of reads and searches, or a run of
-/// the agent's work, which its first item names.
+/// the agent's work, by the item that names it (`Row::name`, `work_runs::run_name`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FoldKey {
     Item(ItemId),
@@ -169,6 +169,7 @@ fn chat_fold_texts(
         &children,
         &awaiting,
         gathered.divider,
+        entry.transcript.page_starts(),
         &entry.summary.folder,
         previews,
     )
@@ -199,10 +200,12 @@ impl FoldTexts {
         children: &Children<'_>,
         awaiting: &BTreeSet<ItemId>,
         divider: Option<ItemId>,
+        page_starts: &PageStarts,
         folder: &Path,
         previews: &mut Previews,
     ) -> Self {
         let mut gatherer = Gatherer {
+            page_starts,
             children,
             awaiting,
             folder,
@@ -221,10 +224,10 @@ impl FoldTexts {
                 }
                 Unit::Run(range) => {
                     let run = rows.get(range).unwrap_or_default();
-                    let Some(first) = run.first() else {
+                    let Some(name) = work_runs::run_name(run, page_starts) else {
                         continue;
                     };
-                    gatherer.within(FoldKey::Run(first.first().id), |gatherer| {
+                    gatherer.within(FoldKey::Run(name), |gatherer| {
                         for row in run {
                             gatherer.run_line(row);
                             gatherer.row(row);
@@ -271,6 +274,7 @@ enum Place {
 struct Gatherer<'run, 'item> {
     children: &'run Children<'item>,
     awaiting: &'run BTreeSet<ItemId>,
+    page_starts: &'run PageStarts,
     folder: &'run Path,
     /// The previews of the last gathering, which this one takes from.
     kept_previews: HashMap<ItemId, Preview>,
@@ -312,7 +316,7 @@ impl Gatherer<'_, '_> {
                 });
             }
             Row::Explored { first, rest } => {
-                self.within(FoldKey::Explored(first.id), |gatherer| {
+                self.within(FoldKey::Explored(row.name(self.page_starts)), |gatherer| {
                     for call in std::iter::once(first).chain(rest) {
                         gatherer.shown(call);
                         gatherer.item(call, Place::Nested);
@@ -495,9 +499,10 @@ pub(crate) fn FoldChip(fold: FoldKey) -> Element {
 
 #[cfg(test)]
 mod tests {
+    use cockpit_app::state;
     use cockpit_protocol::{
-        AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts, FileEdit,
-        NoticeKind, PendingId, UserMessage,
+        AgentStatus, AllowOnce, AnswerState, Approval, ApprovalAnswer, ApprovalDecision, EditTexts,
+        FileEdit, HistoryPage, NoticeKind, OlderItems, PendingId, UserMessage,
     };
     use serde_json::{Value, json};
 
@@ -541,10 +546,47 @@ mod tests {
             &children,
             &awaiting,
             divider.map(ItemId::new),
+            &PageStarts::default(),
             Path::new("/work/app"),
             &mut Previews::default(),
         )
         .matches(&Needle::new(query, false).unwrap())
+    }
+
+    /// The chips of the chat go by the names the runs keep.
+    #[test]
+    fn a_run_that_an_older_page_extends_counts_under_its_name() {
+        let read = |id: u32| {
+            let read = call("Read", "src/cart.rs", json!({}), "");
+            item(id, None, ItemBody::ToolCall(read))
+        };
+        let bash = |id: u32| {
+            let bash = call("Bash", "cargo test", json!({}), "ok");
+            item(id, None, ItemBody::ToolCall(bash))
+        };
+        let mut entry = AgentEntry::new(state::summary(1, AgentStatus::Idle));
+        for items in [vec![read(10), read(11), bash(12)], vec![read(8), read(9)]] {
+            entry.transcript.merge_page(HistoryPage {
+                items,
+                older_items: OlderItems::Exist,
+                ancestors: Vec::new(),
+            });
+        }
+        let gathered = GatheredFor {
+            agent: entry.summary.id,
+            revision: entry.transcript.revision(),
+            divider: None,
+            sign_in_notice: None,
+        };
+
+        let found = chat_fold_texts(&entry, &gathered, &mut Previews::default())
+            .matches(&Needle::new("cart", false).unwrap());
+
+        let ten = ItemId::new(10);
+        assert_eq!(
+            found,
+            FoldMatches::from([(FoldKey::Explored(ten), 4), (FoldKey::Run(ten), 4)])
+        );
     }
 
     #[test]
@@ -899,6 +941,7 @@ mod tests {
                 &children_by_parent(&refs),
                 &awaiting,
                 None,
+                &PageStarts::default(),
                 Path::new("/work/app"),
                 &mut previews,
             )

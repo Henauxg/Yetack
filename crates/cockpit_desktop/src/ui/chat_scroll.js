@@ -5,15 +5,21 @@ let agent = null;
 // At the bottom, the view follows new entries; scrolled up, it keeps the first entry whose top is
 // in view, `anchor`, at the same height.
 let following = true;
+// An older page that adds rows to an open run sets `anchor.held`, a row that then stays in place
+// instead: the new rows above it take their real heights only as they are drawn. A scroll by the
+// user or a click on a fold clears it.
 let anchor = null;
+// The first row inside the anchor, when the anchor is the line of an open run, and its height in
+// the view. An older page can add rows between the two.
+let inside = null;
 let reported = "";
 let reportedView = "";
-// The agent and first entry the chat last asked older messages for.
+// The agent and first items drawn when the chat last asked for older messages.
 let reportedNearTop = "";
 // The height of the older rows that came within the last frames, and how many times some came.
 let grown = 0;
 let growths = 0;
-// The column's height and the entries older rows come before, at the last change.
+// The column's height and the first items drawn, at the last change.
 let heightKnown = 0;
 let firstKnown = "";
 // The scroll position the script set last. Its own scroll leaves the anchor as it was: measured
@@ -139,6 +145,15 @@ const anchorInView = () => {
     ? firstInView()
     : { id: entry.id, top: element.getBoundingClientRect().top - top };
 };
+const noteInside = () => {
+  const line = following || anchor === null ? null : document.getElementById(anchor.id);
+  const element = line === null
+    ? null
+    : firstInside(line, settings.group_rows_attribute, settings.entry_class);
+  inside = element === null
+    ? null
+    : { element, top: element.getBoundingClientRect().top - boxTop() };
+};
 // The last entry whose top is above the view's bottom.
 const lastInView = () => {
   const entries = column.getElementsByClassName(settings.entry_class);
@@ -165,15 +180,10 @@ const olderTop = () => {
 // An entry's id ends with its item's: see `entry_id`.
 const itemOf = (entry) =>
   entry === null ? null : Number(entry.id.slice(entry.id.lastIndexOf("-") + 1));
-// The entries older rows come before.
-const firstEntries = () => {
-  const entries = column.getElementsByClassName(settings.entry_class);
-  return `${itemOf(entries[0] ?? null)} ${itemOf(firstLate(entries))}`;
-};
 // Notes the height of older rows that just came, for `undoShift`.
 const noteGrowth = () => {
   const height = column.getBoundingClientRect().height;
-  const first = firstEntries();
+  const first = box.getAttribute(settings.drawn_from_attribute);
   const by = height - heightKnown;
   // `shiftOf` finds no shift by less than a view.
   if (first !== firstKnown && by >= box.clientHeight) {
@@ -230,7 +240,7 @@ const report = () => {
     reportedNearTop = "";
     return;
   }
-  const nearTop = `${agent} ${firstEntries()}`;
+  const nearTop = `${agent} ${box.getAttribute(settings.drawn_from_attribute)}`;
   if (nearTop !== reportedNearTop) {
     reportedNearTop = nearTop;
     dioxus.send({ type: "near_top", agent: Number(agent) });
@@ -257,6 +267,7 @@ const record = () => {
   gapKnown = gap;
   following = !leaving && (nearing || !wheelingUp) && gap <= settings.bottom_threshold_px;
   anchor = following ? null : anchorInView();
+  noteInside();
   if (agent === null && moved) {
     scrolledWhileDrawing = true;
   }
@@ -281,15 +292,23 @@ const settle = () => {
     }
     // A scroll up moves the anchor down by as much.
     if (anchor !== null) {
-      anchor = { id: anchor.id, top: anchor.top + scrolled };
+      const row = anchor.held;
+      anchor = {
+        ...anchor,
+        top: anchor.top + scrolled,
+        held: row && { ...row, top: row.top + scrolled },
+      };
     }
   }
   let delta = gap;
+  const held = !following && anchor?.held?.element.isConnected ? anchor.held : null;
   if (pinned !== null && !pinned.element.isConnected) {
     pinned = null;
   }
   if (!following && pinned !== null) {
     delta = pinned.element.getBoundingClientRect().top - boxTop() - pinned.top;
+  } else if (held !== null) {
+    delta = held.element.getBoundingClientRect().top - boxTop() - held.top;
   } else if (!following) {
     const entry = anchor === null ? null : document.getElementById(anchor.id);
     const element = entry === null ? null : shown(entry);
@@ -307,6 +326,8 @@ const settle = () => {
   }
   if (!following && pinned !== null) {
     anchor = anchorInView();
+  } else if (held !== null) {
+    anchor = { ...anchorInView(), held };
   }
   const after = gapBelow();
   gapSeen += after - gap;
@@ -319,8 +340,12 @@ const changed = () => {
   if (box === null) {
     return;
   }
-  noteGrowth();
   const shownAgent = box.dataset.agent ?? null;
+  const olderCame = box.getAttribute(settings.drawn_from_attribute) !== firstKnown;
+  if (olderCame && shownAgent === agent && !following && inside !== null) {
+    anchor = { ...anchor, held: anchor?.held ?? inside };
+  }
+  noteGrowth();
   if (shownAgent !== agent) {
     const scrolledMeanwhile = agent === null && scrolledWhileDrawing;
     scrolledWhileDrawing = false;
@@ -340,6 +365,7 @@ const changed = () => {
     }
   }
   settle();
+  noteInside();
   report();
 };
 const mutations = new MutationObserver(changed);
@@ -378,6 +404,7 @@ const attach = () => {
       if (following && box.scrollHeight > box.clientHeight) {
         following = false;
         anchor = anchorInView();
+        noteInside();
       }
     } else if (event.deltaY > 0) {
       // A wheel turned down can take the chat back to its bottom, where it follows again.
@@ -395,7 +422,7 @@ const attach = () => {
     childList: true,
     subtree: true,
     characterData: true,
-    attributeFilter: [settings.loads_older_attribute],
+    attributeFilter: [settings.loads_older_attribute, settings.drawn_from_attribute],
   });
   resizes.observe(column);
   resizes.observe(box);
@@ -434,6 +461,7 @@ const reveal = (entryId, place) => {
   pinned = null;
   following = gapBelow() <= settings.bottom_threshold_px;
   anchor = following ? null : { id: entry.id, top: element.getBoundingClientRect().top - boxTop() };
+  noteInside();
   // An entry that comes into view overlaps the others until the next frame lays it out.
   requestAnimationFrame(() => requestAnimationFrame(report));
   element.classList.remove(settings.revealed_class);
@@ -460,6 +488,7 @@ document.addEventListener(settings.find_reveal_event, (event) => {
   pinned = null;
   following = gapBelow() <= settings.bottom_threshold_px;
   anchor = following ? null : { id: entry.id, top: element.getBoundingClientRect().top - boxTop() };
+  noteInside();
   requestAnimationFrame(() => requestAnimationFrame(report));
 });
 document.addEventListener("click", (event) => {
@@ -469,6 +498,12 @@ document.addEventListener("click", (event) => {
   if (event.target.closest(`#${settings.jump_button_id}`) !== null) {
     jump();
     return;
+  }
+  // A row the user unfolds above the held one grows down, not up out of the view.
+  if (
+    anchor?.held && event.target.closest(`#${settings.chat_scroll_id} [aria-expanded]`) !== null
+  ) {
+    anchor = anchorInView();
   }
   // A held subagent call's fold stays where it is, open or closed: at the top, the anchor is the
   // entry past those calls, which would move the call up as it opens.
